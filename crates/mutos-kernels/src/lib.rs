@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! The shared computational parts of MUTOS (docs/ALGORITHMS.md): the FFT and the DCT, convolution,
+//! sample-rate conversion, the design and running of filters, fractional delays, antiderivative
+//! antialiasing and the parts of dynamics. The nodes are built of these parts, and none of them
+//! writes such an algorithm again.
+//!
+//! Each kernel comes first as a reference in portable Rust. A form in assembly is added only where
+//! a measurement shows the portable one slower; it is written as naked functions, in a file of its
+//! own for each architecture and level of instruction set (`src/x86_64/avx2.rs`,
+//! `src/aarch64/neon.rs` and so on), and is tested against the reference at every level
+//! (docs/DESIGN.md §7). A kernel promises an accuracy, not an order of operations (docs/DESIGN.md
+//! §6.1). Unsafe code is denied here and is to be allowed in the modules of each architecture
+//! alone.
+//!
+//! Nothing is here yet: the first parts come in milestone M1 (docs/DESIGN.md §14).
+#![deny(unsafe_code)]

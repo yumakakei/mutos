@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! The parts of numerical optimisation that the nodes of MUTOS share (docs/ALGORITHMS.md), each
+//! computed deterministically: the same problem and settings give the same result, whatever the
+//! timing of the threads.
+//!
+//! Nothing is here yet: the crate is filled with the first node that needs it.
+#![forbid(unsafe_code)]
