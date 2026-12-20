@@ -56,7 +56,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## ビルドとテスト
 
-Rust の最新の安定版と，Clang および LLD が必要です．リンクには，どの OS でも Clang と LLD を使います（`.cargo/config.toml`）．x86-64 向けのビルドは x86-64-v3（AVX2，FMA，BMI2）を，macOS 向けのビルドは Apple シリコンの macOS 26 以降を対象にしています．
+Rust の最新の安定版と，Clang および LLD が必要です．リンクには，どの OS でも Clang と LLD を使います（`.cargo/config.toml`）．x86-64 向けのビルドは x86-64-v3（AVX2，FMA，BMI2）を，macOS 向けのビルドは Apple シリコンの macOS 27 以降を対象にしています．
 
 ```bash
 cargo build --release --locked

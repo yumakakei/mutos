@@ -404,7 +404,7 @@ MUTOS（**MU**sic **TO**pology **S**ystem）は，信号の流れを有向グラ
 
 - 対応する OS は次のとおりである．
   - Windows 11 24H2 以降（x86-64，AArch64）
-  - macOS 26 以降（**AArch64 のみ**）
+  - macOS 27 以降（**AArch64 のみ**）．macOS 27 は，Apple シリコンのすべての Mac で動く．
   - Linux（x86-64，AArch64）：Ubuntu 26.04 以降，Fedora の最新版，openSUSE Tumbleweed，Arch Linux とその派生（§8.3）．
   - RHEL や AlmaLinux など RHEL 系は，libstdc++ のバージョンが古いので，当面は対象外とする．
 - OS に依存するコードは，**ソースファイルの単位で分離する**．他の OS 向けのコードが同じファイルに紛れ込んではならない．`#[cfg]` はモジュールの宣言にだけ付け，関数の内部では使わない．

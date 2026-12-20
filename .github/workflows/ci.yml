@@ -16,7 +16,13 @@
 # warning an error, the documentation with every warning of rustdoc an error,
 # and the tests in the dev and the release profile. ci/setup.sh, before it,
 # installs LLVM, whose Clang and LLD link on every system. The x86-64 builds
-# are for x86-64-v3, the macOS ones for macOS 26.0 and later.
+# are for x86-64-v3, the macOS ones for macOS 27.0 and later. The Windows
+# runners are named by the Visual Studio of their image, 2026 on both
+# architectures: the builds link against the libraries of MSVC and of the
+# Windows SDK that come with it, and a label without it, such as
+# windows-11-arm, moves to whichever Visual Studio GitHub makes the default.
+# GitHub names its image of macOS 27 by its Xcode, xcode-27; the tests, built
+# for macOS 27.0, run on no older system.
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,
 # and tests the build where the runner has AVX-512 (ci/targets.sh).
@@ -54,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025-vs2026, windows-11-arm, ubuntu-26.04, ubuntu-26.04-arm, macos-26]
+        os: [windows-2025-vs2026, windows-11-vs2026-arm, ubuntu-26.04, ubuntu-26.04-arm, xcode-27]
 
     steps:
       - name: Check out

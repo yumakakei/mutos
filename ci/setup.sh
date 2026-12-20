@@ -30,7 +30,9 @@ llvm_major=23
 
 # LLVM 23.1.8 (2026-12-15) came with no archive for Windows on x86-64, and no
 # release has had one for macOS since 23.1.5: Windows takes 23.1.7, the latest
-# release with archives for both of its architectures, and macOS 23.1.5.
+# release with archives for both of its architectures, and macOS 23.1.5. The
+# .tbd files of the macOS 27 SDK name a target, arm64e.x1, that ld64.lld reads
+# from 23.1.3 on: an older LLD links nothing against that SDK.
 windows_release=23.1.7
 windows_x64_archive=clang+llvm-$windows_release-x86_64-pc-windows-msvc.tar.zst
 windows_x64_sha256=525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
@@ -141,9 +143,18 @@ esac
 rustup update stable --no-self-update
 rustc --version
 
-echo "== the processor of this runner ($(uname -m))"
+# The processor, as the runner and the system name it. Git's bash on Windows is
+# an x86-64 program, which an ARM64 runner runs under emulation: there uname -m
+# and /proc/cpuinfo tell of the emulated processor (x86_64, "Virtual CPU"), so
+# the architecture is the runner's, and on Windows the processor's name comes
+# from WMI, a service of the system, which runs natively.
+echo "== the processor of this runner ($RUNNER_ARCH)"
 case "$RUNNER_OS" in
   macOS) sysctl -n machdep.cpu.brand_string ;;
+  Windows)
+    powershell.exe -NoLogo -NoProfile -NonInteractive -Command \
+      '(Get-CimInstance Win32_Processor | Select-Object -First 1).Name' | tr -d '\r'
+    ;;
   *) grep -m 1 -E '^(model name|CPU part)' /proc/cpuinfo || true ;;
 esac
 

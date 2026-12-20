@@ -404,7 +404,7 @@ Verification is divided into two layers.
 
 - MUTOS supports the following:
   - Windows 11 24H2 and later (x86-64 and AArch64)
-  - macOS 26 and later (**AArch64 alone**)
+  - macOS 27 and later (**AArch64 alone**): macOS 27 runs on every Mac with Apple silicon
   - Linux (x86-64 and AArch64): Ubuntu 26.04 and later, the latest Fedora, openSUSE Tumbleweed, and Arch Linux and its derivatives (§8.3).
   - RHEL and its family, such as AlmaLinux, have too old a libstdc++, and are not supported for now.
 - Code that depends on an operating system is **separated by source file**. Code for another system must not stray into the same file: `#[cfg]` goes on the declarations of modules alone, never inside functions.

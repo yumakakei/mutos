@@ -56,7 +56,7 @@ Each design document has a Japanese version beside it ([docs/DESIGN.ja.md](docs/
 
 ## Building and testing
 
-You need the latest stable Rust, and Clang and LLD, with which MUTOS links on every system (`.cargo/config.toml`). The builds for x86-64 are for x86-64-v3 (AVX2, FMA, BMI2), and those for macOS for Apple silicon and macOS 26 and later.
+You need the latest stable Rust, and Clang and LLD, with which MUTOS links on every system (`.cargo/config.toml`). The builds for x86-64 are for x86-64-v3 (AVX2, FMA, BMI2), and those for macOS for Apple silicon and macOS 27 and later.
 
 ```bash
 cargo build --release --locked
