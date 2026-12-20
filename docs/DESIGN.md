@@ -327,7 +327,7 @@ Verification is divided into two layers.
 
 - The guarantee is that **the same build, the same level of instruction set and the same project give the same output, whatever the timing of the threads**. Identical bits across machines are not required.
 - **The sum of each mixer is taken over a binary tree of fixed shape, not in the order in which threads finish.** The partial sums are scheduled as nodes of the graph, and any thread can compute one as soon as both of its children are ready.
-  - The parallelism is the same as summing in the order of completion, and the bound of the error falls from the $`O(N \varepsilon)`$ of sequential addition to $`O(\varepsilon \log N)`$.
+  - The parallelism is the same as summing in the order of completion, and the bound of the error falls from the $`O(N \varepsilon)`$ of sequential addition to $`O(\varepsilon\,\log\,N)`$.
   - Why not the order of completion: there is no atomic addition of f64, so it would need a lock or a CAS, and the cache line of the bus would move between cores N times. What it would save (the additions left after the last input) is about 0.1 % of a block's period.
 - The guarantee makes these checks possible:
   - Exporting one project twice is checked to give the same hash (projects that fuzzing generates included).
@@ -360,7 +360,7 @@ Verification is divided into two layers.
   - **No intrinsics (`core::arch`).** The portable forms leave optimization to the compiler, and the hand-written forms show exactly the instructions that they execute.
   - The parts in C, C++, C# and Swift (the frontends, the layout checks, the host of AUv3) hold no assembly.
   - **`.S` files** are allowed only where a naked function cannot do (none so far). They would then follow kiral's build.rs.
-  - Each kernel first has a portable form in Rust (its reference). A form in assembly is added only with **a measurement showing the portable form slower**, and is tested against the reference at each level of instruction set.
+  - Each kernel first has a portable form in Rust (its reference). A form in assembly is added only with **a measurement showing the portable form slower** (made in the dist profile, §9), and is tested against the reference at each level of instruction set.
   - Assembly pays most in resampling, the FFT and partitioned convolution, and the filters of oversampling. Sums and gains are bound by memory, and the compiler's automatic vectorization usually suffices for them.
 - **Unsafe code:** a call of assembly or of an operating system's function is one operation in one unsafe block, with a comment that says why it is sound. Crates that need no unsafe code forbid it at their roots.
 - **Lints:** those of kiral (`missing_docs`, `clippy::pedantic`, `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block`, `as_conversions` and others denied).
@@ -476,6 +476,8 @@ Verification is divided into two layers.
 
 - Rust and LLVM/Clang are used at their latest versions, which the CI fetches. C and C++ (the Qt frontend and the layout checks) are compiled with LLVM's toolchain on every system, and LLD is the linker (Swift is the exception of §7).
   - "The latest" means **the latest version, pinned, and moved up regularly**. Fetching the latest at every run would make builds unreproducible and bisecting impossible. `ci/setup.sh` (after kiral's) pins the versions and checks what it fetches by SHA-256 and by the fingerprints of signing keys.
+- **Panics abort** in the release builds (`panic = "abort"`). A panic means a broken invariant, and unwinding would carry on from it, perhaps as far as saving a project in that state; aborting leaves the project as it was last saved atomically (§11.5), and lets the system's crash reporter take the backtrace where the panic happened. On the audio thread a panic could not be caught in any case, as panicking allocates its payload (§5), and a panic that leaves an `extern "C"` function aborts whatever the setting. The processes that host plugins are restarted by the DAW when they crash (§10.1). The tests still unwind, as their harness needs.
+- **The distributed builds take the dist profile:** the release profile with fat LTO and one codegen unit, so that the nodes can inline the kernels across crates. LTO changes no result in floating point: Rust neither contracts floating-point operations by itself (§7.3) nor reorders them. The release profile, which the CI tests, leaves LTO out, as LTO would go through every test binary with the standard library, which takes far longer than the tests themselves. The measurements that decide on forms in assembly (§7) are made in the dist profile.
 - Dependencies are kept to a minimum for their own sake, but are not forbidden.
   - Every dependency is recorded in `docs/DEPENDENCIES.md`: what it does, what it saves over writing it, its license, and the version or commit that it is pinned to. A dependency is added in the same commit as its record.
   - Crates from crates.io may be used where there is a reason. cargo always runs with `--locked`.

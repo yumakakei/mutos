@@ -17,6 +17,15 @@
 # `as` conversions are denied in favour of checked ones, and every unsafe block
 # holds one operation and says why it is sound. Crates that need no unsafe code
 # forbid it in their roots.
+#
+# Release builds abort on a panic rather than unwind (docs/DESIGN.md §9): a
+# panic is a broken invariant, which unwinding would carry on with, and the
+# audio thread could not catch one anyway. Cargo builds the tests to unwind,
+# as their harness needs, whatever the profile says. The dist profile, for the
+# builds that are distributed and for the measurements that decide on forms in
+# assembly, adds fat LTO with one codegen unit; the release profile, which the
+# CI tests, leaves LTO out, as it would put every test binary through LTO with
+# the standard library.
 
 [workspace]
 members = ["crates/*"]
@@ -42,3 +51,11 @@ undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 cast_lossless = "deny"
 as_conversions = "deny"
+
+[profile.release]
+panic = "abort"
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

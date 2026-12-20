@@ -66,7 +66,7 @@ cargo build --release --locked
 bash ci/rust.sh
 ```
 
-`ci/rust.sh` checks the layout, clippy with every warning an error, and the documentation, and runs the tests in the dev and the release profile. `bash ci/targets.sh test` builds the workspace for x86-64-v4 with vectors of 512 bits, and tests it where the processor has AVX-512. `bash ci/reuse.sh` checks the licensing of every file with the REUSE tool, which it installs at the pinned version into an environment of its own.
+`cargo build --profile dist --locked` builds MUTOS as it is distributed, with link-time optimization across its crates. `ci/rust.sh` checks the layout, clippy with every warning an error, and the documentation, and runs the tests in the dev and the release profile. `bash ci/targets.sh test` builds the workspace for x86-64-v4 with vectors of 512 bits, and tests it where the processor has AVX-512. `bash ci/reuse.sh` checks the licensing of every file with the REUSE tool, which it installs at the pinned version into an environment of its own.
 
 ## License
 

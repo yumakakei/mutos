@@ -66,10 +66,10 @@ cargo build --release --locked
 bash ci/rust.sh
 ```
 
-`ci/rust.sh` は，コードの書式，clippy（警告はすべてエラーとして扱います），ドキュメントを検査し，dev と release の両方のプロファイルでテストを実行します．`bash ci/targets.sh test` は，512 ビット幅のベクトルを使う x86-64-v4 向けにワークスペースをビルドし，プロセッサーが AVX-512 を備えていればテストも実行します．`bash ci/reuse.sh` は，固定したバージョンの REUSE ツールを専用の環境に入れて，すべてのファイルの著作権とライセンスの表記を検査します．
+`cargo build --profile dist --locked` は，クレートをまたいだリンク時の最適化をかけて，配布するものと同じ形で MUTOS をビルドします．`ci/rust.sh` は，コードの書式，clippy（警告はすべてエラーとして扱います），ドキュメントを検査し，dev と release の両方のプロファイルでテストを実行します．`bash ci/targets.sh test` は，512 ビット幅のベクトルを使う x86-64-v4 向けにワークスペースをビルドし，プロセッサーが AVX-512 を備えていればテストも実行します．`bash ci/reuse.sh` は，固定したバージョンの REUSE ツールを専用の環境に入れて，すべてのファイルの著作権とライセンスの表記を検査します．
 
 ## ライセンス
 
-MUTOS は，GNU General Public License バージョン 3 またはそれ以降のバージョン（`LICENSES/GPL-3.0-or-later.txt`）のもとで配布するフリーソフトウェアです．各ファイルは，[REUSE](https://reuse.software/) 仕様の形式で著作権者とライセンスを示しています．
+MUTOS は，GNU General Public License バージョン 3 またはそれ以降のバージョン（`LICENSES/GPL-3.0-or-later.txt`）のもとで配布する自由ソフトウェアです．各ファイルは，[REUSE](https://reuse.software/) 仕様の形式で著作権者とライセンスを示しています．
 
 VST は Steinberg Media Technologies GmbH の登録商標です．

@@ -53,7 +53,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - 反微分によるアンチエイリアシング（ADAA）は，非線形の関数を，離散時間の信号を連続時間に補間したものに適用し，その結果を連続時間で畳み込んでから，サンプリングし直すと考える．1 次の場合は，非線形の関数 $`f`$ の反微分 $`F`$ の，入力の隣り合う 2 サンプルの間の差を，入力の差で割ったものを出力にする（Parker ら 2016，Bilbao ら 2017）．
 
 ```math
-y[n] = \frac{F\left(x[n]\right) - F\left(x[n-1]\right)}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u) \, \mathrm{d}u
+y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u) \, \mathrm{d}u
 ```
 
 - MUTOS は，非線形の関数をテーブルとして持ち，その反微分をテーブルの数値積分で求める（ADAA-LUT，Gabrielli と Squartini 2025）．解析的な反微分が要らないので，**利用者が描いた任意の伝達関数**にも，そのまま ADAA をかけられる．原則 5 と相性がよい．計算時間も，解析的な ADAA より短い．

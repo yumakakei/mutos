@@ -24,8 +24,9 @@
 # The reuse job checks with reuse lint that every file names its copyright
 # holder and license (ci/reuse.sh, REUSE.toml, LICENSES/).
 #
-# The checkout is plain git, and no action from elsewhere is used: every tool
-# comes from a script of ci/, pinned and checked there.
+# The checkout is plain git, in a repository of SHA-256 and reftable as this one
+# is, and no action from elsewhere is used: every tool comes from a script of
+# ci/, pinned and checked there.
 
 name: CI
 
@@ -59,8 +60,12 @@ jobs:
       - name: Check out
         run: |
           # The commit alone. Git keeps the files as committed on every runner.
+          # The repository names its objects by SHA-256 and keeps its refs in
+          # reftable, and the checkout is made in a repository of the same
+          # formats: one of git's default, SHA-1, cannot take the commit that
+          # GITHUB_SHA names.
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha256 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
@@ -85,7 +90,7 @@ jobs:
       - name: Check out
         run: |
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha256 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
@@ -106,7 +111,7 @@ jobs:
       - name: Check out
         run: |
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha256 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
