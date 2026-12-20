@@ -94,6 +94,25 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - 結果が非正規化数になる加算は正確なので，上界にアンダーフローの項は要らない．上界は，部分和がオーバーフローしない限り成り立つ．入力がないときの和は +0 で，1 つのときはその入力の複製である．
 - テストは，和を，カーネルとは別に組んだ木と，特殊な数とランダムなバイト列で比べる（ファズのターゲットが確かめる性質）．また，Shewchuk の展開による正確な和と，あらゆる大きさの数，打ち消し合う対，50 000 個の入力で比べ，上界に収まることを確かめる．
 
+### 2.8 離散フーリエ変換
+
+- $`n`$ 個の複素数の順変換は $`X_k = \sum_{m=0}^{n-1} x_m\,\mathrm{e}^{-2\pi\mathrm{j}\,km/n}`$ で，逆変換は同じ式の $`+2\pi\mathrm{j}`$ のものである．FFTW と同じく，どちらも正規化しないので，順変換の逆変換は入力の $`n`$ 倍になる．$`n`$ 個の実数の変換は 0 から $`\lfloor n/2\rfloor`$ までのビンを出し，その逆変換は，ビン 0 とビン $`n/2`$ については実部だけを使う（`mutos_kernels::fft`）．
+- **プランの選択**は，長さだけの関数である（§1）．長さは決まった順で基数に分ける．割り切れるだけの 4，残れば 1 つの 2，3 と 5，そのほかの素因数を小さい順に，である．各段は Stockham の自己整列の形で動き，バッファを順に読み書きするので，ビット反転の並べ替えは要らない．基数 2，3，4，5 のバタフライは個別に書き，それより大きい素数は素朴な和で計算する．
+- **Bluestein のアルゴリズム**は，5 より大きい素因数を持つ長さで，決まった演算の回数の見積もりがそのほうが軽いとするときに使う（Rabiner，Schafer，Rader 1969）．chirp $`w_m = \mathrm{e}^{-\pi\mathrm{j}\,m^2/n}`$ によって変換は畳み込みになり，それを，素因数が 2，3，5 だけの $`2n - 1`$ 以上で最小の長さ $`L`$ の変換で巡回的に計算する．各 $`w_m`$ の位相は，整数 $`m^2 \bmod 2n`$ から正確に取る．
+- **実数の変換**は，偶数の長さ $`n = 2h`$ では，長さ $`h`$ の $`z_m = x_{2m} + \mathrm{j}\,x_{2m+1}`$ の複素変換と，それを偶数の部分と奇数の部分に分ける 1 回の処理で計算する．奇数の長さでは，同じ長さの複素変換で計算する．
+- **回転因子**は，プランを作るときに double-double で計算する．1 回転の $`k/n`$ の角度を整数の演算だけで 8 分の 1 の円に還元し，その範囲の始めか終わりからの $`\pi/4`$ 以下の角度について，余弦と正弦をテイラー級数で求める．$`n`$ 個のテーブルは，約 $`2\sqrt{n}`$ 個のその値と，それらの積から作る．各回転因子は 1 回だけ丸め，真の値が中点から自身の $`2^{-100}`$ 以内にある場合を除いて，真の値に最も近い binary64 になる．誤差は自身の $`\mu = u\,(1 + 2^{-40})`$ 以下である（$`u = 2^{-53}`$）．libm を使わないので，プランはどのシステムでも同じビットになる．
+- **上界：** 各プランは自身の誤差の上界を持つ．オーバーフローしない限り，$`x`$ の変換の計算値 $`\hat{y}`$ は，正確な変換 $`y`$ から 2 ノルムで $`s\,\lVert x\rVert_2 + f`$ 以内にある．$`f`$ は，正規化数より小さいところでの丸めが加えるものの上界である．基数 $`R`$ の段の誤差は，その出力のノルムの $`\eta`$ 以下である．内訳は，回転因子の積（それぞれ $`2u`$ 以内，Jeannerod ら 2017）と，バタフライ（$`c(R)\,u`$ 以内）である．各段は $`\sqrt{R}`$ 倍のユニタリな写像なので，段の誤差は，変換のノルム $`\sqrt{n}\,\lVert x\rVert_2`$ の $`\varepsilon`$ に重なる（Higham 2002，§24.1）．
+
+```math
+\eta = 2u + \mu\,(1 + 2u) + c(R)\,u\,(1 + 2u + \mu\,(1 + 2u)), \qquad \varepsilon = \prod_i (1 + \eta_i) - 1, \qquad s = \varepsilon\,\sqrt{n}
+```
+
+- $`c(R)`$ は，基数 2，3，4，5 について 1，4.163332，2.121321，5.774946 で，`scripts/fft_constants.py` が各バタフライの演算から導く．丸めが丸める値の行列を $`W`$，その誤差が出力に届く道筋の行列を $`G`$ として，$`c(R) = \lVert G\rVert_2\,\lVert W\rVert_2/\sqrt{R}`$ である．素数 $`p`$ の素朴な和については，Parseval の等式から $`c(p) = 2\sqrt{(p - 1)(3p - 1)}`$ になる．2 次の項のために，$`\eta`$ を自身の $`2^{-30}`$ だけ上げる．
+- **Bluestein の上界**は，chirp の積と，長さ $`L`$ の変換の誤差を，畳み込みを通して加える．$`x_m w_m`$ の変換を $`\lVert x\rVert_1 \le \sqrt{n}\,\lVert x\rVert_2`$ で抑えるので，どの入力にも成り立つ代わりに，変換に対して $`\sqrt{n}`$ に比例して大きくなる．**実数の変換の上界**は，複素変換の上界に，偶数と奇数の部分に分ける処理の誤差を加える．
+- $`s/(\sqrt{n}\,u)`$ の例：$`n = 1024`$ で 25.6，65536 で 41.0，1000 で 35.4，素数 19 で 66.5．Bluestein のアルゴリズムでは，1009 で 2491，65537 で 27288．
+- プランの実行はメモリを確保しない．呼び出し側が作業用のバッファを渡すので，1 つの読み取り専用のプランを複数のノードで共有できる．
+- テストは，回転因子を 300 ビットの mpmath の値と比べ（`scripts/twiddle_references.py`），変換を double-double の参照と比べる．参照自体も素朴な和と突き合わせてある．300 までのすべての長さと，それより長い長さ（Bluestein のアルゴリズムを使う素数を含む）で，あらゆる大きさの数と非正規化数について，上界に収まることを確かめる．
+
 ## 3. 文献
 
 プランと実行：
@@ -130,3 +149,11 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - T. J. Dekker, "A Floating-Point Technique for Extending the Available Precision," *Numerische Mathematik*, 18, 224–242, 1971. https://doi.org/10.1007/BF01397083
 - J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates," *Discrete & Computational Geometry*, 18(3), 305–363, 1997. https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf
 - Rust RFC 3514, "Float semantics." https://rust-lang.github.io/rfcs/3514-float-semantics.html
+
+離散フーリエ変換：
+
+- M. Reinecke, pocketfft（NumPy と SciPy が使う，混合基数の FFT，実数の FFT，Bluestein のアルゴリズム）． https://gitlab.mpcdf.mpg.de/mtr/pypocketfft
+- C. Van Loan, *Computational Frameworks for the Fast Fourier Transform*, SIAM, 1992（§1.7，Stockham の自己整列の形）． https://doi.org/10.1137/1.9781611970999
+- L. R. Rabiner, R. W. Schafer, C. M. Rader, "The Chirp z-Transform Algorithm and Its Application," *Bell System Technical Journal*, 48(5), 1249–1292, 1969. https://doi.org/10.1002/j.1538-7305.1969.tb04268.x
+- C.-P. Jeannerod, P. Kornerup, N. Louvet, J.-M. Muller, "Error Bounds on Complex Floating-Point Multiplication with an FMA," *Mathematics of Computation*, 86(304), 881–898, 2017. https://doi.org/10.1090/mcom/3123
+- M. Joldes, J.-M. Muller, V. Popescu, "Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic," *ACM Transactions on Mathematical Software*, 44(2), 2017. https://doi.org/10.1145/3121432

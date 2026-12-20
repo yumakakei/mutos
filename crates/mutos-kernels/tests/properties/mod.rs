@@ -15,10 +15,13 @@
 #![allow(dead_code, reason = "each fuzz target takes the property of its own kernel")]
 
 pub mod exact;
+pub mod reference;
 
+use mutos_kernels::fft::{Complex, ComplexFft, PlanError, RealFft};
 use mutos_kernels::sum;
 
 use exact::Exact;
+use reference::Wide;
 
 /// The unit of rounding of binary64, u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -134,4 +137,194 @@ fn tree(column: &[f64]) -> f64 {
             tree(left) + tree(right)
         }
     }
+}
+
+/// The bytes from which [`fft`] reads its choice and the `numbers`.
+#[must_use]
+pub fn fft_input(choice: u8, numbers: &[f64]) -> Vec<u8> {
+    let mut bytes = vec![choice];
+    for number in numbers {
+        bytes.extend_from_slice(&number.to_le_bytes());
+    }
+    bytes
+}
+
+/// The FFT's plans (`mutos_kernels::fft`) on the numbers that any bytes give, held to what they
+/// promise.
+///
+/// The first byte chooses the transform: bit 0 the real transform, bit 1 the inverse, and bit 2 an
+/// odd length for the real inverse. Every eight bytes after it are a binary64 of any bits. The
+/// complex transforms take the numbers in pairs, the real part first; the real forward transform
+/// takes them as they are; and the real inverse takes them in pairs as its bins, whose number b
+/// makes a length of 2(b − 1), or of 2b − 1 for an odd one. A plan of length 0 is refused. Then:
+///
+/// - the transform taken twice gives the same numbers ([`same`]);
+/// - where the numbers are finite and below 2⁴⁰⁰ in size, the transform lies within its bound of the
+///   reference in double-double ([`reference`]), raised by 2⁻²⁰ of itself for the roundings of the
+///   measure.
+pub fn fft(bytes: &[u8]) {
+    let Some((&choice, rest)) = bytes.split_first() else {
+        return;
+    };
+    let numbers: Vec<f64> = rest
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| f64::from_le_bytes(*chunk))
+        .collect();
+    let pairs: Vec<Complex> = numbers
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| Complex::new(pair[0], pair[1]))
+        .collect();
+    let tame = numbers.iter().all(|x| x.is_finite() && x.abs() < 2.0f64.powi(400));
+    let (real, inverse, odd) = (choice & 1 != 0, choice & 2 != 0, choice & 4 != 0);
+    match (real, inverse) {
+        (false, _) => complex_fft(&pairs, inverse, tame),
+        (true, false) => real_forward(&numbers, tame),
+        (true, true) => {
+            let length = match pairs.len() {
+                0 => 0,
+                bins if odd => 2 * bins - 1,
+                bins => 2 * (bins - 1),
+            };
+            real_inverse(&pairs, length, tame);
+        }
+    }
+}
+
+/// The complex transform of `data`, forward or inverse, held to its promises.
+fn complex_fft(data: &[Complex], inverse: bool, tame: bool) {
+    let plan = match ComplexFft::new(data.len()) {
+        Ok(plan) => plan,
+        Err(PlanError::ZeroLength) if data.is_empty() => return,
+        Err(error) => panic!("a plan of length {} refused: {error}", data.len()),
+    };
+    let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
+    let mut runs = [data.to_vec(), data.to_vec()];
+    for run in &mut runs {
+        if inverse {
+            plan.inverse(run, &mut scratch);
+        } else {
+            plan.forward(run, &mut scratch);
+        }
+    }
+    assert!(
+        runs[0]
+            .iter()
+            .zip(&runs[1])
+            .all(|(a, b)| same(a.re, b.re) && same(a.im, b.im)),
+        "a transform of length {} taken twice gives other numbers",
+        data.len()
+    );
+    if tame {
+        let expected = reference::transform(data, inverse);
+        let bound = plan.error_bound();
+        within(&runs[0], &expected, bound.scale * norm(data) + bound.floor, data.len());
+    }
+}
+
+/// The real forward transform of `data`, held to its promises.
+fn real_forward(data: &[f64], tame: bool) {
+    let plan = match RealFft::new(data.len()) {
+        Ok(plan) => plan,
+        Err(PlanError::ZeroLength) if data.is_empty() => return,
+        Err(error) => panic!("a plan of length {} refused: {error}", data.len()),
+    };
+    let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
+    let mut runs = [vec![Complex::ZERO; plan.bins()], vec![Complex::ZERO; plan.bins()]];
+    for run in &mut runs {
+        plan.forward(data, run, &mut scratch);
+    }
+    assert!(
+        runs[0]
+            .iter()
+            .zip(&runs[1])
+            .all(|(a, b)| same(a.re, b.re) && same(a.im, b.im)),
+        "a real transform of length {} taken twice gives other numbers",
+        data.len()
+    );
+    if tame {
+        let complex: Vec<Complex> = data.iter().map(|&x| Complex::new(x, 0.0)).collect();
+        let expected = reference::transform(&complex, false);
+        let bound = plan.error_bound();
+        within(
+            &runs[0],
+            &expected[..plan.bins()],
+            bound.scale * norm(&complex) + bound.floor,
+            data.len(),
+        );
+    }
+}
+
+/// The real inverse transform of the bins `bins` to `length` numbers, held to its promises.
+fn real_inverse(bins: &[Complex], length: usize, tame: bool) {
+    let plan = match RealFft::new(length) {
+        Ok(plan) => plan,
+        Err(PlanError::ZeroLength) if length == 0 => return,
+        Err(error) => panic!("a plan of length {length} refused: {error}"),
+    };
+    let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
+    let mut runs = [vec![0.0; length], vec![0.0; length]];
+    for run in &mut runs {
+        plan.inverse(bins, run, &mut scratch);
+    }
+    assert!(
+        runs[0].iter().zip(&runs[1]).all(|(&a, &b)| same(a, b)),
+        "a real inverse transform of length {length} taken twice gives other numbers"
+    );
+    if tame {
+        // The spectrum that the bins stand for, the imaginary parts of bin 0 and of bin n/2 left out.
+        let mut taken = bins.to_vec();
+        taken[0].im = 0.0;
+        if length.is_multiple_of(2) {
+            taken[length / 2].im = 0.0;
+        }
+        let mut spectrum = vec![Complex::ZERO; length];
+        for (k, &bin) in taken.iter().enumerate() {
+            spectrum[k] = bin;
+            if k > 0 && k < length - k {
+                spectrum[length - k] = Complex::new(bin.re, -bin.im);
+            }
+        }
+        let expected: Vec<Wide> = reference::transform(&spectrum, true)
+            .into_iter()
+            .map(|value| Wide {
+                re: value.re,
+                im: mutos_kernels::dd::DoubleDouble::from_f64(0.0),
+            })
+            .collect();
+        let computed: Vec<Complex> = runs[0].iter().map(|&x| Complex::new(x, 0.0)).collect();
+        let bound = plan.inverse_error_bound();
+        within(&computed, &expected, bound.scale * norm(&taken) + bound.floor, length);
+    }
+}
+
+/// Panics unless `computed` lies within `bound` of `expected`, raised by 2⁻²⁰ of itself.
+fn within(computed: &[Complex], expected: &[Wide], bound: f64, length: usize) {
+    let error = reference::distance(computed, expected);
+    let allowed = bound * (1.0 + 2.0f64.powi(-20));
+    assert!(
+        error <= allowed,
+        "a transform of length {length}: an error of {error:e}, beyond its bound {allowed:e}"
+    );
+}
+
+/// The 2-norm of complex numbers, scaled by the largest part so that no square underflows or
+/// overflows.
+#[must_use]
+pub fn norm(x: &[Complex]) -> f64 {
+    let largest = x.iter().map(|z| z.re.abs().max(z.im.abs())).fold(0.0, f64::max);
+    if largest == 0.0 || !largest.is_finite() {
+        return largest;
+    }
+    let sum: f64 = x
+        .iter()
+        .map(|z| {
+            let (re, im) = (z.re / largest, z.im / largest);
+            re * re + im * im
+        })
+        .sum();
+    largest * sum.sqrt()
 }

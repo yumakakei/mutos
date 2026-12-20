@@ -795,9 +795,10 @@ crates/
   mutos-tools/          UI のないツール：書き出し（mutos-tools render），検証，ベンチマーク
   mutos-canvas/         レイアウト，当たり判定，描画リスト，アクセシビリティツリー
   mutos-capi/           フロントエンド向けの C ABI
-ci/                     setup.sh，rust.sh，targets.sh，reuse.sh，fuzz.sh：CI のスクリプト
+ci/                     setup.sh，rust.sh，targets.sh，reuse.sh，fuzz.sh，python.sh：CI のスクリプト
 docs/                   DESIGN，NODES，ALGORITHMS（それぞれ日本語版を持つ），DEPENDENCIES
 fuzz/                   ファズのターゲット（libfuzzer/．ワークスペースの外のクレート），そのシードの入力，以前にターゲットを失敗させた入力
+scripts/                定数を導き，テストの参照を書くスクリプト（mpmath を使う．ruff.toml で検査する）
 ```
 
 今後加わるディレクトリ：

@@ -30,6 +30,10 @@
 # The reuse job checks with reuse lint that every file names its copyright
 # holder and license (ci/reuse.sh, REUSE.toml, LICENSES/).
 #
+# The python job checks scripts/, which derive the FFT's constants and write
+# the references of the tests with mpmath, with ruff (ci/python.sh, ruff.toml),
+# pinned and installed apart from the system's Python by pipx.
+#
 # The fuzz job fuzzes each target of fuzz/libfuzzer with libFuzzer for a minute,
 # on Ubuntu, from its seed inputs and the inputs that once made it fail
 # (ci/fuzz.sh): the targets, outside the workspace, are built by a pinned
@@ -133,6 +137,30 @@ jobs:
 
       - name: Check the licensing of every file
         run: bash ci/reuse.sh
+
+  python:
+    name: python (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out
+        run: |
+          git config --global core.autocrlf false
+          git -c init.defaultBranch=main init --quiet --object-format=sha256 --ref-format=reftable
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      - name: Install ruff
+        run: |
+          # The latest release when the pin was set; pipx comes with the
+          # runner, and keeps ruff apart from the system's Python.
+          pipx install ruff==0.17.8
+
+      - name: Check the scripts
+        run: bash ci/python.sh
 
   fuzz:
     name: fuzz (ubuntu-26.04)

@@ -22,7 +22,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 現状
 
-計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．その最初の部品として，すべてのミキサーが使う固定形の二分木による合算が `mutos-kernels` に入りました．正確な和と比べてテストし，プッシュのたびと 1 日に 1 回，libFuzzer でファズしています．次は FFT，ハーフバンドと多段のリサンプリング，IIR フィルターです．ほかの 17 個のクレートはまだ空で，その周りに，プロジェクトの lint の設定，ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
+計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．`mutos-kernels` には 2 つの部品が入りました．すべてのミキサーが使う固定形の二分木による合算と，任意の長さの離散フーリエ変換（複素と実数）です．どちらも誤差の上界を持ち，テストでその上界に収まることを確かめ，プッシュのたびと 1 日に 1 回，libFuzzer でファズしています．次は，ハーフバンドと多段のリサンプリング，IIR フィルターです．ほかの 17 個のクレートはまだ空で，その周りに，プロジェクトの lint の設定，ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ bash ci/fuzz.sh setup
 bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 ```
 
-`ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．
+`ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．`bash ci/python.sh` は，mpmath で定数を導き，テストの参照を書く `scripts/` のスクリプトを，ruff で検査します．
 
 ## ライセンス
 

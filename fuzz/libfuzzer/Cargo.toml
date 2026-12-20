@@ -39,6 +39,13 @@ mutos-kernels = { path = "../../crates/mutos-kernels" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
+name = "fft"
+path = "fuzz_targets/fft.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "sum"
 path = "fuzz_targets/sum.rs"
 test = false

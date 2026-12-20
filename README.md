@@ -22,7 +22,7 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the shared computational parts, is under way. Its first part is in `mutos-kernels`: the sum by a binary tree of fixed shape that every mixer takes, tested against exact sums and fuzzed with libFuzzer on every push and once a day. The FFT, halfband and multistage resampling, and IIR filters come next. The other seventeen crates are still empty; around them are the project's lints, the toolchain's files, and the CI on Windows and Ubuntu (x86-64 and AArch64) and on macOS. Nothing plays yet.
+Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the shared computational parts, is under way. Two parts are in `mutos-kernels`: the sum by a binary tree of fixed shape that every mixer takes, and the discrete Fourier transform of any length, complex and real, each with a bound of its error that its tests hold it to, and both fuzzed with libFuzzer on every push and once a day. Halfband and multistage resampling, and IIR filters, come next. The other seventeen crates are still empty; around them are the project's lints, the toolchain's files, and the CI on Windows and Ubuntu (x86-64 and AArch64) and on macOS. Nothing plays yet.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ bash ci/fuzz.sh setup
 bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 ```
 
-`ci/fuzz.sh` fuzzes each target of `fuzz/libfuzzer` with libFuzzer for the seconds given, on x86-64 Linux, and keeps the corpora that it grows and the inputs that fail in the folders given. `setup` installs, through rustup, the nightly Rust and the cargo-fuzz that it pins.
+`ci/fuzz.sh` fuzzes each target of `fuzz/libfuzzer` with libFuzzer for the seconds given, on x86-64 Linux, and keeps the corpora that it grows and the inputs that fail in the folders given. `setup` installs, through rustup, the nightly Rust and the cargo-fuzz that it pins. `bash ci/python.sh` checks the scripts of `scripts/`, which derive constants and write the references of the tests with mpmath, with ruff.
 
 ## License
 

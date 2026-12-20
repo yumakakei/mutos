@@ -19,11 +19,14 @@
 //! §6.1). Unsafe code is denied here and is to be allowed in the modules of each architecture
 //! alone.
 //!
-//! The parts so far are the first of milestone M1 (docs/DESIGN.md §14): [`sum`], the sum of blocks
-//! by a binary tree of fixed shape, which every mixer takes, and [`eft`], the error-free
-//! transformations on which exact sums and double-length arithmetic rest. The FFT, halfband and
-//! multistage resampling, and IIR filters follow.
+//! The parts so far are those of milestone M1 (docs/DESIGN.md §14) that have come: [`sum`], the sum
+//! of blocks by a binary tree of fixed shape, which every mixer takes; [`fft`], the discrete Fourier
+//! transform of any length, complex and real; and [`eft`] and [`dd`], the error-free transformations
+//! and the double-double arithmetic on which exact sums, the plans' twiddles and the tests'
+//! references rest. Halfband and multistage resampling, and IIR filters, follow.
 #![deny(unsafe_code)]
 
+pub mod dd;
 pub mod eft;
+pub mod fft;
 pub mod sum;

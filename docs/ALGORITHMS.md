@@ -94,6 +94,25 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - An addition whose result is subnormal is exact, so the bound has no term for underflow; it holds wherever no partial sum overflows. With no input the sum is +0, and with one it is a copy of that input.
 - The tests compare the sum with the tree built apart from the kernel, on special numbers and on bytes at random (the property that the fuzz target checks), and with exact sums by Shewchuk's expansions within the bound, on numbers of every size, on pairs that cancel and on 50 000 inputs.
 
+### 2.8 The discrete Fourier transform
+
+- The forward transform of $`n`$ complex numbers is $`X_k = \sum_{m=0}^{n-1} x_m\,\mathrm{e}^{-2\pi\mathrm{j}\,km/n}`$, and the inverse is the same with $`+2\pi\mathrm{j}`$. Neither is normalized, as in FFTW: the inverse of the forward transform is $`n`$ times the input. The transform of $`n`$ real numbers gives the bins 0 to $`\lfloor n/2\rfloor`$, and its inverse takes the real parts of bin 0 and of bin $`n/2`$ alone (`mutos_kernels::fft`).
+- **The plan's choice** is a function of the length alone (§1). The length is split into radices in a fixed order: as many 4s as divide it, then a 2 if one is left, then its 3s and 5s, then its other prime factors from the least. The stages run in Stockham's self-sorting form, each reading and writing its buffers in order, with no bit-reversed permutation. Radices 2, 3, 4 and 5 have butterflies written out, and a larger prime takes a plain sum.
+- **Bluestein's algorithm** takes a length with a prime factor above 5 where a fixed count of operations finds it cheaper (Rabiner, Schafer and Rader 1969). With the chirp $`w_m = \mathrm{e}^{-\pi\mathrm{j}\,m^2/n}`$, the transform becomes a convolution, which transforms of the least length $`L \ge 2n - 1`$ whose prime factors are 2, 3 and 5 take circularly. Each $`w_m`$ takes its phase from the integer $`m^2 \bmod 2n`$, exactly.
+- **The real transform** of an even length $`n = 2h`$ takes the complex transform of $`z_m = x_{2m} + \mathrm{j}\,x_{2m+1}`$, of length $`h`$, and one pass that separates its even and odd parts; that of an odd length takes the complex transform of the same length.
+- **Twiddles** are computed when the plan is made, in double-double. The angle of $`k/n`$ of a turn is reduced to its octant with integers alone, and its distance from the octant's start or end, at most $`\pi/4`$, goes through the Taylor series of the cosine and the sine; a table of $`n`$ of them comes from about $`2\sqrt{n}`$ such values and their products. Rounded once, each twiddle is the binary64 nearest to its exact value unless that lies within $`2^{-100}`$ of itself of a midpoint, and errs by at most $`\mu = u\,(1 + 2^{-40})`$ of itself, $`u = 2^{-53}`$. libm takes no part, so that the plans hold the same bits on every system.
+- **The bound:** each plan bounds its own error. The computed transform $`\hat{y}`$ of $`x`$ lies within $`s\,\lVert x\rVert_2 + f`$ of the exact transform $`y`$ in the 2-norm wherever nothing overflows, $`f`$ bounding what roundings below the normal numbers add. A stage of radix $`R`$ errs by at most $`\eta`$ of its output's norm: its twiddles' products, each within $`2u`$ (Jeannerod et al. 2017), and its butterfly, within $`c(R)\,u`$. As each stage is $`\sqrt{R}`$ times a unitary map, the stages' errors compound to $`\varepsilon`$ of the transform's norm, $`\sqrt{n}\,\lVert x\rVert_2`$ (Higham 2002, §24.1).
+
+```math
+\eta = 2u + \mu\,(1 + 2u) + c(R)\,u\,(1 + 2u + \mu\,(1 + 2u)), \qquad \varepsilon = \prod_i (1 + \eta_i) - 1, \qquad s = \varepsilon\,\sqrt{n}
+```
+
+- $`c(R)`$ is 1, 4.163332, 2.121321 and 5.774946 for radices 2, 3, 4 and 5, which `scripts/fft_constants.py` derives from the operations of each butterfly: with $`W`$ the matrix of the values that its roundings round and $`G`$ that of the ways by which their errors reach its outputs, $`c(R) = \lVert G\rVert_2\,\lVert W\rVert_2/\sqrt{R}`$. For the plain sum of a prime $`p`$, Parseval's identity gives $`c(p) = 2\sqrt{(p - 1)(3p - 1)}`$. $`\eta`$ is raised by $`2^{-30}`$ of itself for the terms of second order.
+- **Bluestein's bound** adds the chirp's products and the errors of the transforms of length $`L`$, carried through the convolution. It bounds the transform of $`x_m w_m`$ by $`\lVert x\rVert_1 \le \sqrt{n}\,\lVert x\rVert_2`$, so that it holds for every input, at the price of growing as $`\sqrt{n}`$ against the transform. **The real transform's bound** adds the pass over its even and odd parts to the bound of its complex transform.
+- Examples of $`s/(\sqrt{n}\,u)`$: 25.6 for $`n = 1024`$, 41.0 for 65536, 35.4 for 1000 and 66.5 for the prime 19; through Bluestein's algorithm, 2491 for 1009 and 27288 for 65537.
+- Running a plan allocates nothing: the caller hands it a scratch buffer, so that one read-only plan can serve several nodes.
+- The tests check the twiddles against mpmath at 300 bits (`scripts/twiddle_references.py`), and the transforms against references in double-double, themselves checked against plain sums: at every length up to 300 and at longer ones, primes that Bluestein's algorithm takes among them, on numbers of every size and on subnormal ones, within the bounds.
+
 ## 3. Sources
 
 Planning and execution:
@@ -130,3 +149,11 @@ Sums and error-free transformations:
 - T. J. Dekker, "A Floating-Point Technique for Extending the Available Precision," *Numerische Mathematik*, 18, 224–242, 1971. https://doi.org/10.1007/BF01397083
 - J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates," *Discrete & Computational Geometry*, 18(3), 305–363, 1997. https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf
 - Rust RFC 3514, "Float semantics." https://rust-lang.github.io/rfcs/3514-float-semantics.html
+
+The discrete Fourier transform:
+
+- M. Reinecke, pocketfft (the mixed-radix FFT, real FFT and Bluestein's algorithm that NumPy and SciPy use). https://gitlab.mpcdf.mpg.de/mtr/pypocketfft
+- C. Van Loan, *Computational Frameworks for the Fast Fourier Transform*, SIAM, 1992 (§1.7, Stockham's self-sorting form). https://doi.org/10.1137/1.9781611970999
+- L. R. Rabiner, R. W. Schafer, C. M. Rader, "The Chirp z-Transform Algorithm and Its Application," *Bell System Technical Journal*, 48(5), 1249–1292, 1969. https://doi.org/10.1002/j.1538-7305.1969.tb04268.x
+- C.-P. Jeannerod, P. Kornerup, N. Louvet, J.-M. Muller, "Error Bounds on Complex Floating-Point Multiplication with an FMA," *Mathematics of Computation*, 86(304), 881–898, 2017. https://doi.org/10.1090/mcom/3123
+- M. Joldes, J.-M. Muller, V. Popescu, "Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic," *ACM Transactions on Mathematical Software*, 44(2), 2017. https://doi.org/10.1145/3121432

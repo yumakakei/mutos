@@ -795,9 +795,10 @@ crates/
   mutos-tools/          tools without a user interface: export (mutos-tools render), checks, benchmarks
   mutos-canvas/         layout, hit testing, display lists, accessibility trees
   mutos-capi/           the C ABI for the frontends
-ci/                     setup.sh, rust.sh, targets.sh, reuse.sh, fuzz.sh: the scripts of the CI
+ci/                     setup.sh, rust.sh, targets.sh, reuse.sh, fuzz.sh, python.sh: the scripts of the CI
 docs/                   DESIGN, NODES and ALGORITHMS (each with its Japanese version), DEPENDENCIES
 fuzz/                   the fuzz targets (libfuzzer/, a crate outside the workspace), their seed inputs, and the inputs that once made them fail
+scripts/                the scripts that derive constants and write the references of the tests, with mpmath (ruff.toml checks them)
 ```
 
 Directories to come:
