@@ -9,4 +9,11 @@
 # cargo's build tree
 target/
 
+# Fuzzing: what ci/fuzz.sh grows and finds where the CI runs it (fuzz-run/), and
+# what cargo-fuzz writes by itself when it is run by hand
+/fuzz-run/
+/fuzz/libfuzzer/artifacts/
+/fuzz/libfuzzer/corpus/
+/fuzz/libfuzzer/coverage/
+
 .DS_Store

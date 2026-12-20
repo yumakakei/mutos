@@ -22,7 +22,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 現状
 
-計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M0，ワークスペースの段階です．プロジェクトの lint の設定を適用した 18 個のクレート（中身はまだ空です），ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
+計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．その最初の部品として，すべてのミキサーが使う固定形の二分木による合算が `mutos-kernels` に入りました．正確な和と比べてテストし，プッシュのたびと 1 日に 1 回，libFuzzer でファズしています．次は FFT，ハーフバンドと多段のリサンプリング，IIR フィルターです．ほかの 17 個のクレートはまだ空で，その周りに，プロジェクトの lint の設定，ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
@@ -67,6 +67,16 @@ bash ci/rust.sh
 ```
 
 `cargo build --profile dist --locked` は，クレートをまたいだリンク時の最適化をかけて，配布するものと同じ形で MUTOS をビルドします．`ci/rust.sh` は，コードの書式，clippy（警告はすべてエラーとして扱います），ドキュメントを検査し，dev と release の両方のプロファイルでテストを実行します．`bash ci/targets.sh test` は，512 ビット幅のベクトルを使う x86-64-v4 向けにワークスペースをビルドし，プロセッサーが AVX-512 を備えていればテストも実行します．`bash ci/reuse.sh` は，固定したバージョンの REUSE ツールを専用の環境に入れて，すべてのファイルの著作権とライセンスの表記を検査します．
+
+```bash
+bash ci/fuzz.sh setup
+```
+
+```bash
+bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
+```
+
+`ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．
 
 ## ライセンス
 

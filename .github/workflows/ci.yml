@@ -30,9 +30,17 @@
 # The reuse job checks with reuse lint that every file names its copyright
 # holder and license (ci/reuse.sh, REUSE.toml, LICENSES/).
 #
+# The fuzz job fuzzes each target of fuzz/libfuzzer with libFuzzer for a minute,
+# on Ubuntu, from its seed inputs and the inputs that once made it fail
+# (ci/fuzz.sh): the targets, outside the workspace, are built by a pinned
+# nightly toolchain and cargo-fuzz with the address sanitizer. An input that
+# fails is kept as an artifact of the run. The long fuzzing, once a day, is a
+# workflow of its own (fuzz.yml).
+#
 # The checkout is plain git, in a repository of SHA-256 and reftable as this one
-# is, and no action from elsewhere is used: every tool comes from a script of
-# ci/, pinned and checked there.
+# is, and every tool comes from a script of ci/, pinned and checked there. The
+# one action used is GitHub's own actions/upload-artifact, in the fuzz job,
+# pinned to the commit of its release; no action from elsewhere is used.
 
 name: CI
 
@@ -125,3 +133,38 @@ jobs:
 
       - name: Check the licensing of every file
         run: bash ci/reuse.sh
+
+  fuzz:
+    name: fuzz (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out
+        run: |
+          git config --global core.autocrlf false
+          git -c init.defaultBranch=main init --quiet --object-format=sha256 --ref-format=reftable
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      - name: Set up the toolchain
+        run: bash ci/setup.sh
+
+      - name: Set up the fuzzing
+        run: bash ci/fuzz.sh setup
+
+      - name: Fuzz each target for a minute
+        run: bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
+
+      # An input that failed, for the commit that fixes what it found to put
+      # into fuzz/regressions.
+      - name: Keep the inputs that failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: fuzz-run/crashes/
+          if-no-files-found: ignore
+          retention-days: 90

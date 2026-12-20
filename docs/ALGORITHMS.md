@@ -27,6 +27,12 @@ It assumes every principle of [docs/DESIGN.md](DESIGN.md): principle 5 (no const
   - **Choices of implementation that in theory do not change the result** (the radices of an FFT and the order of its factorization, SIMD paths, the division of loops and so on) are not settings of users: they change only the rounding of the last bits and the speed, not the meaning of the sound. The plan chooses them deterministically, from the parameters and the level of the instruction set.
   - For benchmarks and verification, developers have a means to override the choice of implementation (an environment variable and the like, after Keptone's `KEPTONE_ISA`), which is not saved in projects.
 - Accuracy: computations inside are made in f64 (DESIGN §3.1).
+- **Accuracy promised:** each part states a bound of its error, derived from an analysis of its rounding errors, and its tests check that it lies within that bound of a reference (DESIGN §6.1). The bounds are given with each part in §2.
+- **References:** for running sums, FFTs, IIR filters and halfband stages, the tests compute the same definitions again, exactly or in double-double arithmetic built on the error-free transformations of Dekker and Knuth: precise enough to measure binary64 against, with no files of data, and for inputs of any length. Designs that involve transcendental functions (the poles of Bessel and elliptic filters, the Bessel function $`I_0`$ of the Kaiser window, the coefficients of elliptic halfbands and the like) are checked against values that mpmath computes at high precision, kept as the tests' data.
+- **State:** a part with state can be reset, and its state can be taken as a snapshot and restored (NODES §1.1). Its output does not depend on how its input is divided into blocks (DESIGN §6.2). After every sample, the rules of `engine.flush_below` and `engine.nonfinite_state`, given to it as arguments, apply to its recursive states (NODES §1.4); the delay lines of FIR filters, which only hold past inputs, are left as they are.
+- **No allocation in execution:** running a plan allocates nothing, which the tests check by counting the allocations of the thread that runs it.
+- **Fuzzing:** every part is fuzzed over the whole space of its settings and over any signal, NaN, infinities, subnormal numbers, huge values, and lengths of 0 and extreme lengths included (DESIGN §13). It must not panic, a failed allocation must be an error, and its output must not depend on how its input is divided.
+- **NaN:** Rust leaves unspecified the sign and the payload of a NaN that an operation produces (Rust RFC 3514), and a compiler may take the operands of an addition in either order. Where a part promises the same bits, it promises of a NaN only that it is NaN (DESIGN §6.2).
 
 ## 2. Settled parts
 
@@ -75,6 +81,19 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - **The output must be the same bit for bit before and after fusion.** Fusion removes only the round trips through memory, without changing the order of computation. This keeps the determinism of DESIGN §6.2, and lets the fused and unfused forms be tested against each other (the differential tests of DESIGN §13.4).
 - Fusion is a choice of implementation (§1), so it is not a setting of users. Developers have a means to turn fusion off for investigation, which is not saved in projects.
 
+### 2.7 The sum by a binary tree of fixed shape
+
+- Mixers sum their inputs element by element by a binary tree whose shape the number of inputs alone decides, not in the order in which the threads that compute the inputs finish (DESIGN §6.2). The tree over $`n \ge 2`$ inputs, in their order, sums the first $`\lceil n/2\rceil`$ in its left subtree and the rest in its right, each subtree shaped by the same rule, and each node adds its right subtree's sum to its left's.
+- Each node is one addition, so the sum is the same number however the nodes are scheduled: the engine makes each node a step that any thread can take once its two children are done (`mutos_kernels::sum`).
+- The depth of the tree is $`d = \lceil \log_2\,n\rceil`$, so that the computed sum $`\hat{s}`$ of $`x_1, \ldots, x_n`$ is within the bound below of the exact sum $`s`$, where adding one input after another would be within $`\gamma(n - 1)\sum_i \lvert x_i\rvert`$ (Higham 2002, §4.2).
+
+```math
+\lvert \hat{s} - s\rvert \le \gamma(d) \sum_{i=1}^{n} \lvert x_i\rvert, \qquad \gamma(d) = \frac{du}{1 - du}, \qquad u = 2^{-53}
+```
+
+- An addition whose result is subnormal is exact, so the bound has no term for underflow; it holds wherever no partial sum overflows. With no input the sum is +0, and with one it is a copy of that input.
+- The tests compare the sum with the tree built apart from the kernel, on special numbers and on bytes at random (the property that the fuzz target checks), and with exact sums by Shewchuk's expansions within the bound, on numbers of every size, on pairs that cancel and on 50 000 inputs.
+
 ## 3. Sources
 
 Planning and execution:
@@ -104,3 +123,10 @@ Antiderivative antialiasing:
 - J. D. Parker, V. Zavalishin, E. Le Bivic, "Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time Convolution," DAFx-2016. https://dafx.de/paper-archive/details/vem_XXF5qBbfiWOH2RVVAA
 - S. Bilbao, F. Esqueda, J. D. Parker, V. Välimäki, "Antiderivative Antialiasing for Memoryless Nonlinearities," *IEEE Signal Processing Letters*, 24(7), 2017. https://aaltodoc.aalto.fi/items/470aab15-1702-4ccf-a148-24e6173079fb
 - L. Gabrielli, S. Squartini, "Simplifying Antiderivative Antialiasing with Lookup Table Integration," DAFx-2025. https://dafx25.dii.univpm.it/wp-content/uploads/2025/08/DAFx25_paper_30.pdf
+
+Sums and error-free transformations:
+
+- N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM, 2002. https://doi.org/10.1137/1.9780898718027
+- T. J. Dekker, "A Floating-Point Technique for Extending the Available Precision," *Numerische Mathematik*, 18, 224–242, 1971. https://doi.org/10.1007/BF01397083
+- J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates," *Discrete & Computational Geometry*, 18(3), 305–363, 1997. https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf
+- Rust RFC 3514, "Float semantics." https://rust-lang.github.io/rfcs/3514-float-semantics.html

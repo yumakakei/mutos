@@ -27,6 +27,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
   - **理論上は結果を変えない実装の選択**（FFT の基数や分解の順序，SIMD の経路，ループの分割など）は，利用者の設定にはしない．丸めの末尾と速さが変わるだけで，音の意味は変わらないためである．プランが，パラメーターと命令セットのレベルから決定的に選ぶ．
   - ベンチマークと検証のために，実装の選択を上書きする開発者向けの手段（Keptone の `KEPTONE_ISA` に倣った環境変数など）は持つ．これはプロジェクトには保存しない．
 - 精度：内部の計算は f64 で行う（DESIGN §3.1）．
+- **精度の約束：** 各部品は，丸め誤差の解析から導いた誤差の上界を示す．テストは，参照との差がその上界に収まることを確かめる（DESIGN §6.1）．上界は，§2 の各部品の項に示す．
+- **参照：** 合算，FFT，IIR フィルター，ハーフバンドの段の実行は，テストが同じ定義の計算を，正確に，または Dekker と Knuth の誤差のない変換による double-double の演算でやり直す．binary64 を測るのに十分な精度があり，データのファイルが要らず，どの長さの入力にも使える．超越関数を含む設計（Bessel と楕円のフィルターの極，Kaiser 窓の Bessel 関数 $`I_0`$，楕円のハーフバンドの係数など）は，mpmath が高い精度で計算した値と比べる．その値は，テストのデータとして置く．
+- **状態：** 状態を持つ部品は，初期化でき，状態のスナップショットを取って復元できる（NODES §1.1）．出力は，入力をどうブロックに分けて与えるかによらない（DESIGN §6.2）．各サンプルの後で，引数で受け取った `engine.flush_below` と `engine.nonfinite_state` の規則を，再帰的な状態に適用する（NODES §1.4）．過去の入力を保持するだけの FIR のディレイラインには適用しない．
+- **実行中は確保しない：** プランの実行はメモリを確保しない．テストは，実行するスレッドの確保の回数を数えて，これを確かめる．
+- **ファズ：** すべての部品を，設定の空間全体と，任意の信号（NaN，無限大，非正規化数，巨大な値，長さ 0 と極端な長さを含む）でファズする（DESIGN §13）．パニックしないこと，確保の失敗がエラーになること，入力の分け方によらず同じ出力になることを確かめる．
+- **NaN：** 演算が作る NaN の符号とペイロードを，Rust は定めていない（Rust の RFC 3514）．また，コンパイラーは加算の 2 つのオペランドをどちらの順序でも計算しうる．そのため，部品が同じビットを約束するところでも，NaN については NaN であることだけを約束する（DESIGN §6.2）．
 
 ## 2. 決まっている部品
 
@@ -75,6 +81,19 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - **融合の前後で，出力はビット単位で一致しなければならない．** 融合は計算の順序を変えずに，メモリの往復だけを省く．これにより，DESIGN §6.2 の決定性を保ち，融合した実装と融合しない実装を突き合わせてテストできる（DESIGN §13.4 の差分のテスト）．
 - 融合は実装の選択（§1）なので，利用者の設定にはしない．調査のために融合を無効にする開発者向けの手段を持ち，これはプロジェクトには保存しない．
 
+### 2.7 固定形の二分木による合算
+
+- ミキサーは入力を要素ごとに合算する．入力を計算するスレッドが終わった順ではなく，入力の数だけで形が決まる二分木で足す（DESIGN §6.2）．$`n \ge 2`$ 個の入力の木は，入力の順序のまま，最初の $`\lceil n/2\rceil`$ 個を左の部分木で，残りを右の部分木で合算し，各部分木も同じ規則で形が決まる．各ノードは，左の部分木の和に右の部分木の和を加える．
+- 各ノードは 1 回の加算なので，ノードをどうスケジュールしても，和は同じ数になる．エンジンは，各ノードを，2 つの子がそろった時点でどのスレッドでも計算できる 1 つの処理にする（`mutos_kernels::sum`）．
+- 木の深さは $`d = \lceil \log_2\,n\rceil`$ なので，$`x_1, \ldots, x_n`$ の和の計算値 $`\hat{s}`$ と正確な和 $`s`$ の差は，次の上界に収まる．入力を 1 つずつ順に加えた場合の上界は，$`\gamma(n - 1)\sum_i \lvert x_i\rvert`$ になる（Higham 2002，§4.2）．
+
+```math
+\lvert \hat{s} - s\rvert \le \gamma(d) \sum_{i=1}^{n} \lvert x_i\rvert, \qquad \gamma(d) = \frac{du}{1 - du}, \qquad u = 2^{-53}
+```
+
+- 結果が非正規化数になる加算は正確なので，上界にアンダーフローの項は要らない．上界は，部分和がオーバーフローしない限り成り立つ．入力がないときの和は +0 で，1 つのときはその入力の複製である．
+- テストは，和を，カーネルとは別に組んだ木と，特殊な数とランダムなバイト列で比べる（ファズのターゲットが確かめる性質）．また，Shewchuk の展開による正確な和と，あらゆる大きさの数，打ち消し合う対，50 000 個の入力で比べ，上界に収まることを確かめる．
+
 ## 3. 文献
 
 プランと実行：
@@ -104,3 +123,10 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - J. D. Parker, V. Zavalishin, E. Le Bivic, "Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time Convolution," DAFx-2016. https://dafx.de/paper-archive/details/vem_XXF5qBbfiWOH2RVVAA
 - S. Bilbao, F. Esqueda, J. D. Parker, V. Välimäki, "Antiderivative Antialiasing for Memoryless Nonlinearities," *IEEE Signal Processing Letters*, 24(7), 2017. https://aaltodoc.aalto.fi/items/470aab15-1702-4ccf-a148-24e6173079fb
 - L. Gabrielli, S. Squartini, "Simplifying Antiderivative Antialiasing with Lookup Table Integration," DAFx-2025. https://dafx25.dii.univpm.it/wp-content/uploads/2025/08/DAFx25_paper_30.pdf
+
+合算と誤差のない変換：
+
+- N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM, 2002. https://doi.org/10.1137/1.9780898718027
+- T. J. Dekker, "A Floating-Point Technique for Extending the Available Precision," *Numerische Mathematik*, 18, 224–242, 1971. https://doi.org/10.1007/BF01397083
+- J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates," *Discrete & Computational Geometry*, 18(3), 305–363, 1997. https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf
+- Rust RFC 3514, "Float semantics." https://rust-lang.github.io/rfcs/3514-float-semantics.html

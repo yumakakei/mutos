@@ -22,7 +22,7 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-The workspace: milestone M0 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14). Eighteen crates, still empty, under the project's lints; the toolchain's files; and the CI on Windows and Ubuntu (x86-64 and AArch64) and on macOS. Nothing plays yet.
+Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the shared computational parts, is under way. Its first part is in `mutos-kernels`: the sum by a binary tree of fixed shape that every mixer takes, tested against exact sums and fuzzed with libFuzzer on every push and once a day. The FFT, halfband and multistage resampling, and IIR filters come next. The other seventeen crates are still empty; around them are the project's lints, the toolchain's files, and the CI on Windows and Ubuntu (x86-64 and AArch64) and on macOS. Nothing plays yet.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |
@@ -67,6 +67,16 @@ bash ci/rust.sh
 ```
 
 `cargo build --profile dist --locked` builds MUTOS as it is distributed, with link-time optimization across its crates. `ci/rust.sh` checks the layout, clippy with every warning an error, and the documentation, and runs the tests in the dev and the release profile. `bash ci/targets.sh test` builds the workspace for x86-64-v4 with vectors of 512 bits, and tests it where the processor has AVX-512. `bash ci/reuse.sh` checks the licensing of every file with the REUSE tool, which it installs at the pinned version into an environment of its own.
+
+```bash
+bash ci/fuzz.sh setup
+```
+
+```bash
+bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
+```
+
+`ci/fuzz.sh` fuzzes each target of `fuzz/libfuzzer` with libFuzzer for the seconds given, on x86-64 Linux, and keeps the corpora that it grows and the inputs that fail in the folders given. `setup` installs, through rustup, the nightly Rust and the cargo-fuzz that it pins.
 
 ## License
 

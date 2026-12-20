@@ -326,6 +326,7 @@ MUTOS（**MU**sic **TO**pology **S**ystem）は，信号の流れを有向グラ
 ### 6.2 グラフ：タイミングによらないことを保証する
 
 - 保証する範囲は，「**同じビルド，同じ命令セットのレベル，同じプロジェクトなら，スレッドのタイミングによらず同じ出力になる**」ことである．機械の間でのビット単位の一致は求めない．
+  - 出力が同じビットになると約束するところでも，NaN については NaN であることだけを約束する．Rust は，演算が作る NaN の符号とペイロードを定めておらず（Rust の RFC 3514），コンパイラーは加算の 2 つのオペランドをどちらの順序でも計算しうる．そのため，ベクトル化したループの本体と端の処理のように，コードの経路が違えば，同じ数から異なる NaN ができうる．既定では，ファイル出力とデバイス出力の直前で非有限の値を 0 に戻す（§13.3）ので，既定の設定で書き出したファイルは同じビットになる．
 - **各ミキサーの合算は，スレッドの完了の順ではなく，固定した形の二分木で行う．** 部分和はグラフ上のノードとしてスケジュールし，子が 2 つ揃った時点で，どのスレッドでも計算できるようにする．
   - 並列性は完了の順で合算する場合と変わらず，誤差の上界は，逐次加算の $`O(N \varepsilon)`$ から $`O(\varepsilon\,\log\,N)`$ に下がる．
   - 完了の順で合算しない理由：f64 のアトミックな加算は存在しないので，ロックか CAS が要るうえ，バスのキャッシュラインがコアの間を N 回移動する．得られる短縮（最後の入力の後に残る加算の分）は，ブロックの周期の 0.1 % 程度しかない．
@@ -794,8 +795,9 @@ crates/
   mutos-tools/          UI のないツール：書き出し（mutos-tools render），検証，ベンチマーク
   mutos-canvas/         レイアウト，当たり判定，描画リスト，アクセシビリティツリー
   mutos-capi/           フロントエンド向けの C ABI
-ci/                     setup.sh，rust.sh，targets.sh，reuse.sh：CI のスクリプト
+ci/                     setup.sh，rust.sh，targets.sh，reuse.sh，fuzz.sh：CI のスクリプト
 docs/                   DESIGN，NODES，ALGORITHMS（それぞれ日本語版を持つ），DEPENDENCIES
+fuzz/                   ファズのターゲット（libfuzzer/．ワークスペースの外のクレート），そのシードの入力，以前にターゲットを失敗させた入力
 ```
 
 今後加わるディレクトリ：
@@ -805,7 +807,6 @@ shell/
   winui/                C# / WinUI（Fluent 2）
   macos/                Swift / SwiftUI（HIG，Liquid Glass），AUv3 のホスト
   qt/                   C++26 / Qt（KDE HIG）
-fuzz/                   ファズのターゲット，コーパス，回帰の入力
 tests/layout/           C23 による，プラグインの ABI のレイアウトの検査
 thirdparty/             サブモジュール（CLAP のヘッダー，VST 3 C API のヘッダーなど．コミットで固定）
 ```
@@ -874,6 +875,7 @@ thirdparty/             サブモジュール（CLAP のヘッダー，VST 3 C A
 - **カバレッジ：** ファズはカバレッジに導かれる方式で行い，カバレッジの報告を定期的に作って，届いていない分岐を調べる（ADLplug-Next の `ci/coverage.sh` に倣う）．
 - **サニタイザー：** C と C++ の部分（Qt のフロントエンド，ABI のレイアウトの検査）は，AddressSanitizer，UndefinedBehaviorSanitizer，MemorySanitizer の下でファズする（ADLplug-Next の `ci/msan-libraries.sh` に倣う）．Rust のファズで，サニタイザーやファズのツールに nightly の Rust が要る場合は，ファズの CI に限って使い，そのバージョンを固定して `docs/DEPENDENCIES.md` に記録する（§9）．
 - **回帰：** ファズで見つかった入力は，内容が分かる名前を付けて `fuzz/regressions/` に残し，通常のテストとして毎回実行する（ADLplug-Next と同じ方式）．
+- **CI でのファズ：** プッシュのたびに各ターゲットを 1 分ずつファズし，1 日に 1 回，各ターゲットを 30 分ずつファズする．毎日のファズは，前回の実行が残したコーパスから始め，そのとき失敗した入力を先に再現する（`ci/fuzz.sh`，`.github/workflows/fuzz.yml`）．ターゲットは，ファズのためだけに固定した nightly の Rust で，AddressSanitizer を有効にしてビルドする．
 
 ## 14. 実装の段階
 

@@ -326,6 +326,7 @@ Verification is divided into two layers.
 ### 6.2 The graph: independent of timing
 
 - The guarantee is that **the same build, the same level of instruction set and the same project give the same output, whatever the timing of the threads**. Identical bits across machines are not required.
+  - Where outputs are promised to be the same bits, a NaN is promised only to be NaN. Rust leaves unspecified the sign and the payload of a NaN that an operation produces (Rust RFC 3514), and a compiler may take the operands of an addition in either order, so that two paths of code, such as the body of a vectorized loop and its remainder, can give different NaNs from the same numbers. By default, non-finite values are set back to 0 just before file outputs and device outputs (§13.3), so the files exported with the default settings are the same bits.
 - **The sum of each mixer is taken over a binary tree of fixed shape, not in the order in which threads finish.** The partial sums are scheduled as nodes of the graph, and any thread can compute one as soon as both of its children are ready.
   - The parallelism is the same as summing in the order of completion, and the bound of the error falls from the $`O(N \varepsilon)`$ of sequential addition to $`O(\varepsilon\,\log\,N)`$.
   - Why not the order of completion: there is no atomic addition of f64, so it would need a lock or a CAS, and the cache line of the bus would move between cores N times. What it would save (the additions left after the last input) is about 0.1 % of a block's period.
@@ -794,8 +795,9 @@ crates/
   mutos-tools/          tools without a user interface: export (mutos-tools render), checks, benchmarks
   mutos-canvas/         layout, hit testing, display lists, accessibility trees
   mutos-capi/           the C ABI for the frontends
-ci/                     setup.sh, rust.sh, targets.sh, reuse.sh: the scripts of the CI
+ci/                     setup.sh, rust.sh, targets.sh, reuse.sh, fuzz.sh: the scripts of the CI
 docs/                   DESIGN, NODES and ALGORITHMS (each with its Japanese version), DEPENDENCIES
+fuzz/                   the fuzz targets (libfuzzer/, a crate outside the workspace), their seed inputs, and the inputs that once made them fail
 ```
 
 Directories to come:
@@ -805,7 +807,6 @@ shell/
   winui/                C# / WinUI (Fluent 2)
   macos/                Swift / SwiftUI (HIG, Liquid Glass), and the host of AUv3
   qt/                   C++26 / Qt (KDE HIG)
-fuzz/                   fuzz targets, corpora, regression inputs
 tests/layout/           the checks of the plugins' ABI layouts, in C23
 thirdparty/             submodules (the headers of CLAP and of the VST 3 C API and so on), pinned to commits
 ```
@@ -874,6 +875,7 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **Coverage:** fuzzing is guided by coverage, and reports of coverage are made regularly to find the branches not reached (after ADLplug-Next's `ci/coverage.sh`).
 - **Sanitizers:** the parts in C and C++ (the Qt frontend, the layout checks) are fuzzed under AddressSanitizer, UndefinedBehaviorSanitizer and MemorySanitizer (after ADLplug-Next's `ci/msan-libraries.sh`). Where fuzzing Rust needs a nightly Rust for sanitizers or fuzzing tools, it is used in the CI of fuzzing alone, with its version pinned and recorded in `docs/DEPENDENCIES.md` (§9).
 - **Regressions:** the inputs that fuzzing finds are kept in `fuzz/regressions/` under names that say what they are, and run as ordinary tests every time (as in ADLplug-Next).
+- **Fuzzing in the CI:** every push fuzzes each target for a minute, and once a day each target is fuzzed for half an hour, from the corpus that the last day's run kept, after replaying the inputs that failed then (`ci/fuzz.sh`, `.github/workflows/fuzz.yml`). The targets are built with the address sanitizer by a nightly Rust pinned for the fuzzing alone.
 
 ## 14. Milestones
 
