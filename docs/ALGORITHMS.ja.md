@@ -40,6 +40,44 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 - 変換の比が 2 のべき乗のときは，**2 倍ずつの段を重ねる多段のハーフバンドフィルター**で行う．オーバーサンプリングの多くは，この場合に当たる．
 - ハーフバンドの FIR（線形位相）と IIR（低遅延，軽量）は選べる（原則 5）．既定は，クリップの読み込みとデバイス出力では FIR とし，ノードの内部のオーバーサンプリングでは，用途ごとに測定して決める．
+- **段**（`mutos_kernels::halfband`）．$`m`$ 段のプランは $`2^m`$ 倍のリサンプリングを行う．段 $`\ell`$ は，基本のレート $`f_{\mathrm{s}}`$ の側の 1 から最も高いレートの側の $`m`$ まであり，$`2^{\ell-1}f_{\mathrm{s}}`$ と $`2^{\ell}f_{\mathrm{s}}`$ の間で動く．通過域 $`p`$ は，高い方のレートの 1 サンプルあたりの周期数で表す．間引きの段は，1 サンプルおきに残すときに帯域 $`[1/2 - p, 1/2]`$ を通過域 $`[0, p]`$ に折り返し，補間の段は，各サンプルの後に 0 を挿入するときに通過域の像をそこに置くので，各段はその帯域を阻止する．基本のレートの 1 サンプルあたり $`p_0`$ の通過域に対して，段 $`\ell`$ は $`p_0/2^{\ell}`$ を通し，遷移帯域 $`1/2 - p_0/2^{\ell-1}`$ は段 1 で最も狭い．間引きでは最後の段が，補間では最初の段が最も急峻で，ほかの段は係数が少なくて済む（Crochiere と Rabiner 1976）．各段は自分の種類，通過域，減衰を持ち，プランはそれらをそのまま，あるいは段ごとに変えて受け取る．
+- **Kaiser 窓の段**（線形位相）は，$`d`$ を奇数として $`2d + 1`$ 個のタップを持ち，理想のハーフバンドのタップに Kaiser 窓を掛けたものである（Kaiser 1974）．$`h_0 = 1/2`$，ほかの偶数の $`n`$ では $`h_n = 0`$，$`h_{-n} = h_n`$ で，奇数の $`n`$ では次のとおりである．
+
+```math
+h_n = \frac{\sin(\pi n/2)}{\pi n}\,\frac{I_0\left(\beta\sqrt{1 - (n/d)^2}\right)}{I_0(\beta)}
+```
+
+- $`I_0`$ は，そのべき級数 $`\sum_j q^j/(j!)^2`$，$`q = x^2/4`$（DLMF 10.25.2）を double-double で足して求める．各タップの $`q`$ は $`(\beta/(2d))^2(d - n)(d + n)`$ とし，$`1 - (n/d)^2`$ を作らない．項の添字の平均は $`x/2`$ 未満なので（DLMF 10.37），1 回だけ丸めた各タップは，binary64 が $`I_0(\beta)`$ を表せる約 713.99 までのすべての $`\beta`$ で，自身の $`u\,(1 + 2^{-38})`$ 以内にある（$`u = 2^{-53}`$）．
+- $`\beta`$ と $`d`$ は，設計の減衰に対する Kaiser の推定から決める．設計の減衰は，求める減衰 $`A`$ から始め，次の阻止域の上界が $`10^{-A/20}`$ 以下になるまで 1 dB ずつ上げる．ただし，上界の床がそれより大きければ床までとする．床は，上界自身の丸めと，タップの丸めが応答を変えうる量の和の 4 倍を，上界の除数で割ったもので，上界が実際のタップについて保証できる最小の値である．設計の減衰を上げると長さとともに $`\beta`$ も上がり，$`A`$ の $`\beta`$ のまま長くするより少ないタップで $`A`$ を満たす．
+- **阻止域の上界**（Szegő の不等式，Totik 2012 の述べる形）．$`\theta = \pi - \omega`$ とすると阻止域は $`\theta \in [0, 2\pi p]`$ で，そこで応答は $`\sum_k c_k\cos\,k\theta`$（$`c_0 = h_0`$，$`c_k = 2(-1)^k h_k`$）である．$`\sin(\theta/2) = \sin(\psi/2)\,\sin\,\pi p`$ とおくと，これは $`[0, \pi]`$ の上の $`d`$ 次の余弦多項式 $`\tilde{H}(\psi)`$ になり，その最大の絶対値 $`\delta`$ が阻止域のものである．Szegő の不等式から $`\tilde{H}'^2 + d^2\tilde{H}^2 \le d^2\delta^2`$ なので，$`\lvert\tilde{H}\rvert`$ が $`\delta`$ に達する点から $`\rho \lt \pi/(2d)`$ 以内では，その値は $`\delta\cos\,d\rho`$ 以上である．点 $`\psi_i = i\pi/J`$（$`i = 0, \ldots, J = 8d`$）を double-double でそれぞれ $`1.001u`$ 以内に置き，Clenshaw の漸化式を Reinsch が変形したもので binary64 の和を自身の $`E`$ 以内に求めると，その最大の絶対値 $`M`$ から次の上界が得られる．$`S_1 = \sum_k k\lvert c_k\rvert`$，$`S_0 = \sum_k\lvert c_k\rvert`$，$`w = (6d + 8)u \le 1/2`$ である．上界は実際のタップについて $`\delta`$ 以上で，$`E`$ を除けば $`\delta`$ の 2 % 以内にあり，計算には $`8d^2`$ ステップかかる．
+
+```math
+\delta \le \frac{M + E}{\cos(\pi/16 + 1.01ud)}, \qquad E = (u\,(4.9S_1 + 4.5S_0) + (d + 1)\,2^{-1073})(1 + 2w)
+```
+
+- **楕円の段**（2 本のオールパスの経路，Valenzuela と Constantinides 1983）は，de Soras の HIIR の式で，ノームを正確に求めて，double-double で設計する．係数は経路に交互に属し，奇数番目が $`A_0`$ に，偶数番目が $`A_1`$ に入る．各 $`a_c`$ は $`(0, 1)`$ にある．
+
+```math
+H(z) = \frac{A_0(z^2) + z^{-1}A_1(z^2)}{2}, \qquad A_i(z) = \prod_c \frac{a_c + z^{-1}}{1 + a_c z^{-1}}
+```
+
+- 選択度は $`k = \tan^2\,\pi p`$ で，$`k' = \sqrt{\sin\,\pi\Delta}/\cos^2\,\pi p`$（$`\Delta = 1/2 - 2p`$）は，$`\Delta`$ が小さくなるときの打ち消しなしに $`\sqrt{1 - k^2}`$ に等しい．ノーム $`q = \mathrm{e}^{-\pi K(k')/K(k)}`$（DLMF 22.2.1）と補母数のノーム $`q'`$ は $`\ln\,q\,\ln\,q' = \pi^2`$ を満たすので，小さい方は $`\mathrm{e}^{-\pi}`$ 以下である．それを，Jacobi の $`\lambda = (1 - \sqrt{k'})/(2(1 + \sqrt{k'}))`$ あるいは補母数の $`\lambda`$ から，次の式を 7 回反復して求める（DLMF 20.2，22.2.2）．各反復は誤差を $`8q^4 \le 2^{-15}`$ 倍以下に縮め，7 回で $`q`$ の $`2^{-123}`$ が残る．$`p = 2^{-100}`$ 未満では，ノームは $`(\pi p)^4/16`$ である．
+
+```math
+q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
+```
+
+- 次数 $`N`$ は，阻止域の電力のピークの上界 $`4q^{N/2}/(1 + 4q^{N/2})`$ が $`10^{-A/10}`$ 以下になる最小の奇数である（DLMF 20.2，22.2.2）．すなわち，$`\varepsilon = 10^{-A/10}`$ として，$`2(\log_2\,\varepsilon - 2 - \log_2(1 - \varepsilon))/\log_2\,q`$ 以上の最小の奇数である．
+- 係数は $`a_c = (1 - x_c)/(1 + x_c)`$（$`c = 1, \ldots, (N - 1)/2`$）で，$`w_c = \sqrt{k}\,\mathrm{sn}(2cK/N, k)`$ の $`x_c = \mathrm{dn}\,\mathrm{cn}/(1 + w_c^2)`$ を，小さい方のノームのテータ関数で求める（DLMF 20.2，22.2）．それが $`q'`$ のときは Jacobi の虚変換を通す（DLMF 20.7）．こうして，sn が 1 に近づくときに打ち消し合う $`1 - kw^2`$ と $`1 - w^2/k`$ を作らない．角度はすべて 1 回転の $`4N`$ 分の整数で，正確に還元する．符号の混じる和は，最初の項から 2 番目の項へ $`3\mathrm{e}^{-\pi} \lt 0.13`$ 倍以下に小さくなるので，どれも打ち消し合わない．各係数は真の値から $`u\lvert a\rvert + 2^{-90}`$ 以内にあり，$`[0, 1 - u]`$ に収めるので，どのセクションの極も単位円に届かない．
+- 段の 0 Hz での群遅延は，高い方のレートのサンプル数で，各セクションの $`2(1 - a_c)/(1 + a_c)`$ と 1 の和の半分である．Kaiser 窓の段は，どの周波数でも $`d`$ だけ遅れる．プランの遅延は，基本のレートのサンプル数で，各段の遅延を $`2^{\ell}`$ で割った和である．
+- **減衰が** $`20\,\log_{10}\,2^{53} \approx 319.09`$ dB（$`u`$ の減衰）**を超えるときは**，binary64 ではどの阻止域についても保証できないので，どちらの種類の段もその値として扱う．
+- **実行．** 間引きと補間は 1 チャンネルの状態を持ち，読み取り専用のプランとともに動く．プランは，それを使うすべてのチャンネルとノードで共有する．各段はサンプルを 1 つずつ受け取るので，出力は入力の分け方によらない．状態は，メモリを確保せずに，初期化し，スナップショットを取り，復元できる．
+  - 間引きの段は，偶数の入力 $`n = 2k`$ ごとに出力を出す．Kaiser 窓の段は $`\sum_j h_j(x_{2k-d+j} + x_{2k-d-j})`$ を奇数の $`j`$ について $`d`$ から 1 まで計算し，各対の和を丸めて 1 回の融合積和で加え，最後に $`h_0 x_{2k-d}`$ を加える．楕円の段は，偶数の入力 $`e_k = x_{2k}`$ と奇数の入力 $`o_k = x_{2k-1}`$ から $`((A_0e)_k + (A_1o)_k)/2`$ を出し，各経路は入力の半分のレートで動く．
+  - 補間の段は，入力 1 つにつき 2 つの出力を出す．出力は，0 を挿入した入力に対するフィルターの応答の 2 倍で，通過域の利得を 1 にする．Kaiser 窓の段は $`y_{2k} = \sum_j 2h_j(x_{k-(d-j)/2} + x_{k-(d+j)/2})`$ と $`y_{2k+1} = x_{k-(d-1)/2}`$ を，楕円の段は $`y_{2k} = (A_0x)_k`$ と $`y_{2k+1} = (A_1x)_k`$ を出す．
+  - セクションは $`y = a(x - y_1) + x_1`$ を計算し，差を丸め，残りを 1 回の融合積和で計算する．`engine.flush_below` と `engine.nonfinite_state` の規則は，各セクションの状態に，そのサンプルごとに適用する（NODES §1.4）．Kaiser 窓の段のディレイラインには適用しない．
+- **実行の上界．** Kaiser 窓の段の出力は，同じ入力に対する真の値から $`\gamma(K)\sum_m\lvert h_m\rvert\lvert x_m\rvert`$ 以内にある．$`K = (d + 1)/2 + 2`$ は，各項が経る丸めの回数である．楕円のセクションは $`a(x - y_1)`$ と $`y`$ をそれぞれ $`u`$ 以内に丸め，その誤差は $`G_s(z) = (1 + a_s z^{-1})^{-1}`$ と，経路の後のセクションを通って経路の出力に届く．出力は真の値から $`\sum_s\lVert G_s\rVert_1\,u\,(T_s + Y_s)`$ 以内にある．$`T_s`$ と $`Y_s`$ は，セクション $`s`$ の $`\lvert a_s(x - y_1)\rvert`$ と $`\lvert y\rvert`$ の最大値である．間引きでは，経路の平均でもう 1 回丸める．テストが計算する事後の上界である．
+- **応答．** 各段の応答と，その積であるプランの応答を，double-double で計算して 1 回だけ丸める．最も高いレートの 1 サンプルあたり $`t`$ の周波数で，段 $`\ell`$ はその高い方のレートの 1 サンプルあたり $`t\,2^{m-\ell}`$ の周波数を受け取る．各部分は，自身の $`u`$ と，double-double の誤差の上界の和の以内にある．
+- テストは，mpmath（`scripts/halfband_references.py`）と比べて，楕円の段のノーム（どれも真の値に最も近い binary64），次数，係数，遅延，応答と，Kaiser 窓の段のタップ，阻止域のピーク（上界はそれを 3 % 以内で抑える），応答，上界の点を確かめる．また，どの設計も条件を満たすこと，そして実行する段が，系列全体で計算する素朴な実装とビット単位で一致して上の演算を行うこと，double-double で計算する同じ段から上界以内にあること，入力の分け方とスナップショットによらないこと，規則どおりに状態を 0 にすること，メモリを確保しないことを確かめる．ファズのターゲットは，任意のパラメーターの 3 段までのプランと任意の信号で，同じことを確かめる．
 
 ### 2.2 分割畳み込み
 
@@ -113,6 +151,13 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - プランの実行はメモリを確保しない．呼び出し側が作業用のバッファを渡すので，1 つの読み取り専用のプランを複数のノードで共有できる．
 - テストは，回転因子を 300 ビットの mpmath の値と比べ（`scripts/twiddle_references.py`），変換を double-double の参照と比べる．参照自体も素朴な和と突き合わせてある．300 までのすべての長さと，それより長い長さ（Bluestein のアルゴリズムを使う素数を含む）で，あらゆる大きさの数と非正規化数について，上界に収まることを確かめる．
 
+### 2.9 プランの初等関数
+
+- 初等関数を使うプランは，それを double-double で計算する（`mutos_kernels::elementary`）．$`2^x`$，$`2^x - 1`$，$`\log_2\,x`$，$`\log_2(1 + x)`$ と，$`x`$ 回転の余弦と正弦で，引数は binary64 と double-double の両方を取る．libm は使わない．その結果はシステムによって違い，精度も定められていないが，プランはパラメーターの関数だからである（§1）．
+- 各関数は引数を正確に還元し，級数を double-double で Horner の方法で足す．$`2^x`$ は，$`f = x - \mathrm{round}(x)`$ の $`t = f\,\ln\,2`$ について，$`\mathrm{e}^t`$ をテイラー級数の $`t^{23}/23!`$ まで足す．$`2^x - 1`$ は，$`\lvert x\rvert \le 1/2`$ では同じ級数から最初の項を除いて足し，$`2^x`$ と 1 の打ち消しを避ける．$`\log_2\,x`$ は，$`x`$ の指数と，$`[1/\sqrt{2}, \sqrt{2}]`$ にとった仮数 $`m`$ の $`s = (m - 1)/(m + 1)`$ の $`2\,\mathrm{atanh}\,s`$ から求める．$`m - 1`$ は正確なので，1 に近い $`x`$ でも相対精度を保つ．余弦と正弦は，$`x`$ からそれに最も近い整数と 4 分の 1 回転の倍数を正確に引き，$`\pi/4`$ 以下の角度にする．
+- double-double の演算の誤差は，結果に対して次の上界以内にある．和は $`3u^2/(1 - 4u)`$（Joldes，Muller，Popescu 2017），積は $`5u^2/(1 + u)^2`$（Muller と Rideau 2022），binary64 との積と商は $`2u^2`$ と $`3u^2`$（Joldes，Muller，Popescu 2017），2 つの商は $`10u^2 + 2u^3`$（除数の最初の部分による商に，1 から除数の部分の商を引いたものを掛ける），平方根は $`6u^2`$ である．このため，各関数の double-double は真の値から $`u^2`$ の数十倍以内にある．1 回だけ丸めた binary64 の結果は，真の値が中点から自身の約 $`2^{-90}`$ 以内にある場合を除いて，真の値に最も近い binary64 になり，誤差は自身の $`\mu = u\,(1 + 2^{-40})`$ 以下である．正規化数より小さいところでは $`2^{-1074}`$ の個数として 1 回だけ丸め，誤差は $`2^{-1074}`$ 以下である．返す 0 はすべて +0 である．
+- テストは，5552 個の引数で関数を 300 ビットの mpmath と比べ（`scripts/elementary_references.py`），binary64 の結果がすべて真の値に最も近い binary64 であること，double-double の結果がすべて上界以内にあることを確かめる．特殊な点と，計算の形が切り替わる境目も確かめる．
+
 ## 3. 文献
 
 プランと実行：
@@ -124,6 +169,10 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - R. E. Crochiere, L. R. Rabiner, "Further Considerations in the Design of Decimators and Interpolators," *IEEE Transactions on Acoustics, Speech, and Signal Processing*, ASSP-24(4), 296–311, 1976. https://web.ece.ucsb.edu/Faculty/Rabiner/ece259/Reprints/105_further%20considerations.pdf
 - "Optimizing the Half-band Filters in Multistage Decimation and Interpolation," DSPRelated. https://www.dsprelated.com/showarticle/903/optimizing-the-half-band-filters-in-multistage-decimation-and-interpolation.php
 - L. de Soras, HIIR（ポリフェーズのオールパスによるハーフバンドの IIR）． http://ldesoras.free.fr/prod.html#src_hiir
+- R. A. Valenzuela, A. G. Constantinides, "Digital Signal Processing Schemes for Efficient Interpolation and Decimation," *IEE Proceedings G*, 130(6), 225–235, 1983. https://doi.org/10.1049/ip-g-1.1983.0044
+- J. F. Kaiser, "Nonrecursive Digital Filter Design Using the I₀-sinh Window Function," *Proceedings of the 1974 IEEE International Symposium on Circuits and Systems*, 20–23, 1974（推定の式は MathWorks の `kaiserord` の説明による）． https://www.mathworks.com/help/signal/ref/kaiserord.html
+- G. Szegő, "Über einen Satz des Herrn Serge Bernstein," *Schriften der Königsberger Gelehrten Gesellschaft* 5, 59–70, 1928（V. Totik, "Bernstein-Type Inequalities," *Journal of Approximation Theory*, 164(10), 1390–1401, 2012 の (2.1) の形）． https://doi.org/10.1016/j.jat.2012.03.002
+- *NIST Digital Library of Mathematical Functions*：§10.25 と §10.37（変形 Bessel 関数），§20.2 と §20.7（テータ関数と Jacobi の虚変換），§22.2（Jacobi の楕円関数とノーム）． https://dlmf.nist.gov/
 
 分割畳み込み：
 
@@ -157,3 +206,4 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - L. R. Rabiner, R. W. Schafer, C. M. Rader, "The Chirp z-Transform Algorithm and Its Application," *Bell System Technical Journal*, 48(5), 1249–1292, 1969. https://doi.org/10.1002/j.1538-7305.1969.tb04268.x
 - C.-P. Jeannerod, P. Kornerup, N. Louvet, J.-M. Muller, "Error Bounds on Complex Floating-Point Multiplication with an FMA," *Mathematics of Computation*, 86(304), 881–898, 2017. https://doi.org/10.1090/mcom/3123
 - M. Joldes, J.-M. Muller, V. Popescu, "Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic," *ACM Transactions on Mathematical Software*, 44(2), 2017. https://doi.org/10.1145/3121432
+- J.-M. Muller, L. Rideau, "Formalization of Double-Word Arithmetic, and Comments on 'Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic'," *ACM Transactions on Mathematical Software*, 48(1), 1–24, 2022. https://doi.org/10.1145/3484514

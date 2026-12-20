@@ -21,12 +21,16 @@
 //!
 //! The parts so far are those of milestone M1 (docs/DESIGN.md §14) that have come: [`sum`], the sum
 //! of blocks by a binary tree of fixed shape, which every mixer takes; [`fft`], the discrete Fourier
-//! transform of any length, complex and real; and [`eft`] and [`dd`], the error-free transformations
-//! and the double-double arithmetic on which exact sums, the plans' twiddles and the tests'
-//! references rest. Halfband and multistage resampling, and IIR filters, follow.
+//! transform of any length, complex and real; [`halfband`], resampling by powers of 2 through
+//! cascades of halfband stages, Kaiser-windowed and elliptic; [`elementary`], the elementary
+//! functions that plans take, in double-double; and [`eft`] and [`dd`], the error-free
+//! transformations and the double-double arithmetic on which exact sums, the plans and the tests'
+//! references rest. IIR filters follow.
 #![deny(unsafe_code)]
 
 pub mod dd;
 pub mod eft;
+pub mod elementary;
 pub mod fft;
+pub mod halfband;
 pub mod sum;

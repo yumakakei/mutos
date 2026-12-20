@@ -22,7 +22,7 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the shared computational parts, is under way. Two parts are in `mutos-kernels`: the sum by a binary tree of fixed shape that every mixer takes, and the discrete Fourier transform of any length, complex and real, each with a bound of its error that its tests hold it to, and both fuzzed with libFuzzer on every push and once a day. Halfband and multistage resampling, and IIR filters, come next. The other seventeen crates are still empty; around them are the project's lints, the toolchain's files, and the CI on Windows and Ubuntu (x86-64 and AArch64) and on macOS. Nothing plays yet.
+Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the shared computational parts, is under way. Three parts are in `mutos-kernels`: the sum by a binary tree of fixed shape that every mixer takes; the discrete Fourier transform of any length, complex and real; and resampling by powers of 2 through cascades of halfband stages, Kaiser-windowed and elliptic, designed in double-double. Each has a bound of its error that its tests hold it to, and all are fuzzed with libFuzzer on every push and once a day. IIR filters come next. The other seventeen crates are still empty; around them are the project's lints, the toolchain's files, and the CI on Windows and Ubuntu (x86-64 and AArch64) and on macOS. Nothing plays yet.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |

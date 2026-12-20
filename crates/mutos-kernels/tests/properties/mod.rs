@@ -16,6 +16,7 @@
 
 pub mod exact;
 pub mod reference;
+pub mod resample;
 
 use mutos_kernels::fft::{Complex, ComplexFft, PlanError, RealFft};
 use mutos_kernels::sum;

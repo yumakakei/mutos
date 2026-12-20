@@ -21,6 +21,7 @@ use std::collections::TryReserveError;
 
 use super::Complex;
 use crate::dd::{DoubleDouble, QUARTER_PI};
+use crate::elementary::cos_sin_series;
 
 /// The largest n that the reduction takes, below 2⁵³, so that n and every remainder below it are
 /// exact binary64.
@@ -128,24 +129,4 @@ fn place(octant: u8, cosine: DoubleDouble, sine: DoubleDouble) -> (DoubleDouble,
 fn cos_sin_eighth(numerator: u64, n: u64) -> (DoubleDouble, DoubleDouble) {
     let theta = DoubleDouble::ratio(numerator, n) * QUARTER_PI;
     cos_sin_series(theta)
-}
-
-/// The cosine and sine of θ in [0, π/4] by their Taylor series in double-double: the sine to its
-/// term in θ²⁷/27! and the cosine to its term in θ²⁸/28!, after which the terms left out are below
-/// 2⁻¹¹² of the sums; each term is the one before it times −θ² over the next two factorial factors.
-fn cos_sin_series(theta: DoubleDouble) -> (DoubleDouble, DoubleDouble) {
-    let square = theta * theta;
-    let mut term = theta;
-    let mut sine = theta;
-    for k in 1..=13u32 {
-        term = (term * square).div_f64(f64::from((2 * k) * (2 * k + 1)));
-        sine = if k % 2 == 1 { sine - term } else { sine + term };
-    }
-    let mut term = DoubleDouble::from_f64(1.0);
-    let mut cosine = term;
-    for k in 1..=14u32 {
-        term = (term * square).div_f64(f64::from((2 * k - 1) * (2 * k)));
-        cosine = if k % 2 == 1 { cosine - term } else { cosine + term };
-    }
-    (cosine, sine)
 }
