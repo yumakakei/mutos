@@ -14,40 +14,7 @@
 use std::collections::TryReserveError;
 
 use super::{Plan, Stage};
-
-/// What becomes of a recursive state that is not finite (`engine.nonfinite_state`, NODES §1.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Nonfinite {
-    /// It is set to 0, and counted ([`Decimator::take_resets`], [`Interpolator::take_resets`]).
-    Zero,
-    /// It is kept.
-    Keep,
-}
-
-/// The rules for the recursive states of the elliptic stages, applied to each after each of its
-/// samples (`engine.flush_below` and `engine.nonfinite_state`, NODES §1.4). A windowed stage's delay
-/// line only holds past inputs, and is left as it is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Flush {
-    /// A finite state of magnitude below this is set to 0; 0 sets none.
-    pub below: f64,
-    /// What becomes of a state that is not finite.
-    pub nonfinite: Nonfinite,
-}
-
-impl Flush {
-    /// The rules applied to one state; a reset counted.
-    fn apply(self, state: &mut f64, resets: &mut u64) {
-        if !state.is_finite() {
-            if self.nonfinite == Nonfinite::Zero {
-                *state = 0.0;
-                *resets += 1;
-            }
-        } else if state.abs() < self.below {
-            *state = 0.0;
-        }
-    }
-}
+use crate::flush::Flush;
 
 /// The state of one stage.
 #[derive(Clone, Debug, PartialEq)]

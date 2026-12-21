@@ -22,15 +22,18 @@
 //! The parts so far are those of milestone M1 (docs/DESIGN.md §14) that have come: [`sum`], the sum
 //! of blocks by a binary tree of fixed shape, which every mixer takes; [`fft`], the discrete Fourier
 //! transform of any length, complex and real; [`halfband`], resampling by powers of 2 through
-//! cascades of halfband stages, Kaiser-windowed and elliptic; [`elementary`], the elementary
-//! functions that plans take, in double-double; and [`eft`] and [`dd`], the error-free
-//! transformations and the double-double arithmetic on which exact sums, the plans and the tests'
-//! references rest. IIR filters follow.
+//! cascades of halfband stages, Kaiser-windowed and elliptic; [`iir`], IIR filters as cascades of
+//! second-order sections in three structures, with the cookbook's designs; [`elementary`], the
+//! elementary functions that plans take, in double-double; [`flush`], the rules for recursive
+//! states; and [`eft`] and [`dd`], the error-free transformations and the double-double arithmetic
+//! on which exact sums, the plans and the tests' references rest.
 #![deny(unsafe_code)]
 
 pub mod dd;
 pub mod eft;
 pub mod elementary;
 pub mod fft;
+pub mod flush;
 pub mod halfband;
+pub mod iir;
 pub mod sum;

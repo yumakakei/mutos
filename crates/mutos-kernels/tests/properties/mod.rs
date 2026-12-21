@@ -15,6 +15,7 @@
 #![allow(dead_code, reason = "each fuzz target takes the property of its own kernel")]
 
 pub mod exact;
+pub mod filter;
 pub mod reference;
 pub mod resample;
 

@@ -91,6 +91,38 @@ q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
 - **パラメーターを時間とともに変える場合は，状態変数フィルター（SVF）を既定にする．** 台形積分（TPT，ゼロ遅延フィードバック）による SVF は，パラメーターを速く動かしても安定で，オートメーションや変調に向く（Zavalishin，Simper）．
 - **係数の補間は，SVF のパラメーター（$`g`$ と $`k`$）の空間で行う．** 直接形の係数（$`b`$ と $`a`$）を線形補間すると，途中の係数が不安定な極を持ちうる．SVF のパラメーターの補間には，この問題がない．
 - **周波数応答の評価：** すべての線形時不変（LTI）のノードは，任意の周波数での複素の周波数応答を返す関数を持つ．2 次セクションなら，閉じた式で評価できる．
+- **セクション**（`mutos_kernels::iir`）．セクションは次の伝達関数で，1 次のものは $`b_2 = a_2 = 0`$ である．プランは，カスケードのセクションをその順に，それを実行する構造とともに持つ．プランは有限の係数だけを受け付け，SVF は極が単位円の内側にあるセクションだけを受け付ける．すなわち $`\lvert a_2\rvert \lt 1`$ かつ $`\lvert a_1\rvert \lt 1 + a_2`$，1 次では $`\lvert a_1\rvert \lt 1`$ で，どの比較も正確に行う．
+
+```math
+H(z) = \frac{b_0 + b_1 z^{-1} + b_2 z^{-2}}{1 + a_1 z^{-1} + a_2 z^{-2}}
+```
+
+- **構造．** 直接形 I は $`y = b_0x + b_1x_1 + b_2x_2 - a_1y_1 - a_2y_2`$ を，最後の積から最初の積へ，それぞれ融合積和で加えて計算する．転置直接形 II は $`y = b_0x + s_1`$ を計算し，次に $`s_1 \leftarrow b_1x - a_1y + s_2`$，$`s_2 \leftarrow b_2x - a_2y`$ とする．SVF は台形積分による Simper の形で，同じ伝達関数を実現するように，係数をセクションの係数から求める．$`c_1 = (1 - a_1 + a_2)/4`$，$`c_3 = (1 + a_1 + a_2)/4`$，$`c_2 = \sqrt{c_1c_3}`$ は，Simper の $`1/(1 + g(g + k))`$ と，その $`g^2`$ 倍と $`g`$ 倍である．混合の係数は，ナイキスト周波数と 0 Hz での応答 $`m_0 = H(-1)`$，$`m_0 + m_2 = H(1)`$ と，$`m_1 = (b_0 - b_2 - m_0(1 - a_2))/(2c_2)`$ で決める．
+
+```math
+v_3 = x - s_2, \qquad v_1 = c_1s_1 + c_2v_3, \qquad v_2 = s_2 + c_2s_1 + c_3v_3
+```
+
+```math
+s_1 \leftarrow 2v_1 - s_1, \qquad s_2 \leftarrow 2v_2 - s_2, \qquad y = m_0x + m_1v_1 + m_2v_2
+```
+
+- 1 次のセクションの SVF は，$`G = (1 + a_1)/2`$，$`v = G(x - s)`$，$`\ell = v + s`$ を求め，次に $`s \leftarrow \ell + v`$，$`y = m_0x + m_1\ell`$ とする．ここで $`m_0 = (b_0 - b_1)/(1 - a_1)`$，$`m_1 = (b_0 + b_1)/(1 + a_1) - m_0`$ である．
+- **実行．** フィルターは 1 チャンネルの状態を持ち，読み取り専用のプランとともに動く．プランは，それを使うすべてのチャンネルとノードで共有する．フィルターはサンプルを 1 つずつ受け取るので，出力は入力の分け方によらない．状態は，メモリを確保せずに，初期化し，スナップショットを取り，復元できる．`engine.flush_below` と `engine.nonfinite_state` の規則は，各セクションの再帰的な状態に，そのサンプルごとに適用する（NODES §1.4）．対象は，直接形 I の直前の出力（その前の出力は，直前の出力だったときに適用済みである），転置直接形 II の 2 つの状態，SVF の 2 つ（1 次なら 1 つ）の状態である．
+- **実行の上界．** 各演算は結果を $`u`$ 以内に丸め（$`u = 2^{-53}`$），その誤差は，結果が入る点からカスケードに入り，その点から先の応答を通って出力に届く．したがって出力は，同じ入力に対する正確な漸化式の出力から $`\sum_p\lVert h_p\rVert_1\,u\,V_p`$ 以内にある．$`h_p`$ は丸めの点 $`p`$ から出力までのインパルス応答，$`V_p`$ はそこで丸める値の最大の大きさである．これは事後の上界で，テストが double-double で計算する．
+- **応答．** セクションの応答は，1 サンプルあたり $`t`$ の周波数で，正確な引数 $`t`$ と $`2t`$ の余弦と正弦から double-double で計算し，その誤差の上界も求める．1 回だけ丸めた各部分は，自身の $`u`$ とその上界の和の以内にある．プランの応答は，セクションの応答の積である．
+- **RBJ の Cookbook の 2 次の設計**（`mutos_kernels::iir::design::cookbook`）．ローパス，ハイパス，ピークで 0 dB のバンドパス，ノッチ，オールパス，ピーキング，2 種類のシェルフを，$`\omega_0 = 2\pi f_0`$，$`\alpha = \sin\,\omega_0/(2Q)`$，ゲイン $`G`$ dB に対する $`A = 10^{G/40}`$ で求める．double-double で計算し，$`1 - \cos\,\omega_0`$ を $`2\,\sin^2(\omega_0/2)`$，$`1 + \cos\,\omega_0`$ を $`2\,\cos^2(\omega_0/2)`$ として，帯域の端で打ち消しが起きないようにする．$`a_0`$ で割って 1 回だけ丸めた各係数は，真の値から $`u\lvert c\rvert + 2^{-90}s`$ 以内にある．$`s`$ は，その係数を作る項を $`a_0`$ で割ったものの最大の大きさで，$`8\,\mathrm{max}(1, A)^2`$ 以下である．
+- **整合（matched）の設計**（`design::matched`，Vicanek 2016）．2 次のローパス，ハイパス，バンドパス，ピーキングで，極はアナログのフィルターの極をインパルス不変法で写したもの，$`a_2 = \mathrm{e}^{-2q\omega_0}`$，$`a_1 = -2\mathrm{e}^{-q\omega_0}\,\cos(\sqrt{1 - q^2}\,\omega_0)`$ である（$`q \gt 1`$ では余弦は双曲線余弦になる）．$`q = 1/(2Q)`$ で，ゲイン $`G`$ のピーキングでは $`1/(2Q\sqrt{G})`$ である．分子は，選んだ周波数でアナログのフィルターの振幅に合わせる Vicanek の閉じた式から求めるので，ナイキスト周波数の近くで応答が縮まない．$`(1 - q^2)\,\omega_0^2`$ が 4 以内のときは，余弦をその級数で求めるので，$`q = 1`$ での平方根の傾きが上界に届かない．各値は double-double で計算し，その誤差の上界を計算とともに求め（running error analysis，Higham 2002，§3.3），設計はセクションとともに各係数の上界を返す．
+- **アナログの原型**（`mutos_kernels::iir::prototype`）．$`2^{20}`$ までの任意の次数で，零点，極，ゲインを double-double で求める．$`H(s) = k\prod_i(s - z_i)/\prod_i(s - p_i)`$ で，遮断周波数はどれも 1 rad/s である．複素の根は，その共役（正確な鏡像）とともに持つ．$`\theta_k = \pi(2k - 1)/(2N)`$ として，次のとおりである．
+  - Butterworth の極は $`-\sin\,\theta_k \pm \mathrm{j}\cos\,\theta_k`$ である．偶数次 $`N`$ の Linkwitz–Riley（Linkwitz 1976）は，$`N/2`$ 次の Butterworth の各極を 2 回ずつ持つので，そのローパスとハイパスの和はオールパスになる．
+  - リップル $`R`$ dB の Chebyshev I 型の極は $`-\sinh\,\mu\,\sin\,\theta_k \pm \mathrm{j}\cosh\,\mu\,\cos\,\theta_k`$ で，$`\mu = \mathrm{asinh}(1/\varepsilon)/N`$，$`\varepsilon = \sqrt{10^{R/10} - 1}`$ である．減衰 $`A`$ dB の II 型は，零点 $`\pm\mathrm{j}/\cos\,\theta_k`$ と，$`\varepsilon = 1/\sqrt{10^{A/10} - 1}`$ の I 型の極の逆数を持つ．
+  - $`[0, 1]`$ でリップル $`A_\mathrm{p}`$ dB，$`1/k`$ から先で減衰 $`A_\mathrm{s}`$ dB の楕円の原型は，Orfanidis の方法による（2006）．$`k_1 = \varepsilon_\mathrm{p}/\varepsilon_\mathrm{s}`$ の次数の方程式 $`NK'/K = K_1'/K_1`$ から，ノームを通して選択度 $`k`$ を求める（$`\log\,q = (\log\,q_1)/N`$）．$`q_1`$ はハーフバンドのノームと同じく Jacobi の $`\lambda`$ から求め（§2.1），$`k`$ は $`q`$ からテータ関数で求める（DLMF 22.2.2）．$`u_i = (2i - 1)/N`$ として，零点は $`\pm\mathrm{j}/(k\,\mathrm{cd}(u_iK, k))`$，極は $`\mathrm{j}\,\mathrm{cd}((u_i - \mathrm{j}v_0)K, k)`$ とその共役で，奇数の $`N`$ ではさらに極 $`\mathrm{j}\,\mathrm{sn}(\mathrm{j}v_0K, k)`$ を持つ．ここで $`v_0 = 2\,\mathrm{asinh}(y)/(\pi N)`$ で，$`y`$ は $`1/\varepsilon_\mathrm{p}`$ を $`k_1`$ の Landen 変換で写したものである．cd と sn は，円関数の値から下降 Landen 変換で求める（DLMF 22.7）．各母数は $`k_{n+1} = k_n^2/(1 + k_n')^2`$ とし，これは $`(1 - k_n')/(1 + k_n')`$ を打ち消しなしに求めたものである．
+  - Bessel の極（Thomson 1949）は，$`N`$ 次の逆 Bessel 多項式 $`\theta`$ の根で（DLMF 18.34），double-double での Aberth の反復（Aberth 1973）で求める．多項式は漸化式 $`\theta_k = (2k - 1)\,\theta_{k-1} + s^2\theta_{k-2}`$ で評価する．その項は，単項式の和と違って，根の近くで打ち消し合わない．原型は，0 Hz での群遅延が 1 秒になるように，あるいは Newton 法で 1 rad/s での振幅が $`1/\sqrt{2}`$ になるように正規化する．次数は 25 以下とする．根は次数とともに条件が悪くなり，反復は，25 次までは根を自身の $`2^{-64}`$ 以内に収めるが，30 次では $`2^{-55}`$ より近づかない．
+  - ゲイン $`k = \prod_i(-p_i)/\prod_i(-z_i)`$ は 0 Hz での応答を 1 にし，I 型と楕円の偶数次では，さらに通過域の最小値 $`10^{-R/20}`$ を掛ける（$`R`$ はリップル）．積は極と零点を交互に掛けて求めるので，比があふれない限りあふれない．
+  - リップルと減衰は $`\log_2(10^{x/10} - 1)`$ を通して扱うので，根とゲインを binary64 で表せる有限の仕様は，どれも原型を持つ．それ以外の仕様は拒む．楕円の仕様に対して次数が高すぎ，選択度が 1 に丸まる場合も拒む．
+- **帯域と双一次変換**（`mutos_kernels::iir::transform::sections`）．帯域の端を $`\Omega = 2\,\tan\,\pi f`$ に事前に歪ませ，原型の遮断周波数をそこへ移す．ローパスは $`s \to s/\Omega`$，ハイパスは $`s \to \Omega/s`$，バンドパスは $`s \to (s^2 + \Omega_0^2)/(Bs)`$，バンドストップは $`s \to Bs/(s^2 + \Omega_0^2)`$ で（$`\Omega_0 = \sqrt{\Omega_\mathrm{l}\Omega_\mathrm{h}}`$，$`B = \Omega_\mathrm{h} - \Omega_\mathrm{l}`$），無限遠の零点は 0 か $`\pm\mathrm{j}\Omega_0`$ に移る．次に $`z = (2 + s)/(2 - s)`$ ですべての根を移し，無限遠の零点は $`-1`$ に移る．ゲインは応答を保つように決める．変換は，根とゲインが有限で，複素の根がその共役とともにあり，零点が極より多くない原型だけを受け付ける．
+- **根からセクションへの分け方**は，固定の規則とする．複素の極とその共役が 1 つの組になり，実数の極は原点から遠いものから順に 2 つずつ組み，奇数個なら 1 つ残る．零点も同じである．極の組は，単位円に近いものから順に，同じ種類（根が 1 つか否か）の残っている零点の組のうち，根が自身の根に最も近いものを取る．等しく近いものが複数あれば，順序が最初のものを取る．探索は零点の組を根の実部で掃き，同じ根は 1 回だけ見るので，原型の設計では時間がおよそ $`N\,\log\,N`$ で増え，$`N^2`$ では増えない．セクションは，単位円から最も遠い極の組から最も近い組へ並び，最初のセクションがゲインをすべて持つ．各係数は，double-double での根の和または積を 1 回だけ丸めたものである．こうして丸めたセクションの極が単位円の内側に収まらないか，係数が有限でないときは，設計が binary64 で成り立たないので拒む．
+- テストは，mpmath（`scripts/iir_references.py`）と比べて，Cookbook の係数とセクションの応答が上界以内にあること，原型の根とゲインが自身の $`2^{-90}`$ 以内（Bessel は $`2^{-60}`$ 以内）にあること，設計の応答が係数の丸めで変わりうる量の以内にあること，整合の設計のセクションが計算とともに求めた上界以内にあることを確かめる．また，各設計が定義を満たすこと（Butterworth と振幅で正規化した Bessel の半電力点，Linkwitz–Riley のクロスオーバーでの半分の振幅，Chebyshev の通過域と阻止域，楕円の両方の帯域の等リップル，Cookbook の $`f_0`$ での値），SVF がセクションの伝達関数を実現すること，そして実行するフィルターが double-double での正確な漸化式から上界以内にあること，どの構造でも同じ応答を与えること，入力の分け方とスナップショットによらないこと，規則どおりに状態を 0 にすること，メモリを確保しないことを確かめる．ファズのターゲットは，任意の係数と任意のパラメーターの設計のカスケードと，任意の信号について，同じことを確かめる．
 
 ### 2.4 テーブルによる反微分アンチエイリアシング
 
@@ -173,6 +205,16 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - J. F. Kaiser, "Nonrecursive Digital Filter Design Using the I₀-sinh Window Function," *Proceedings of the 1974 IEEE International Symposium on Circuits and Systems*, 20–23, 1974（推定の式は MathWorks の `kaiserord` の説明による）． https://www.mathworks.com/help/signal/ref/kaiserord.html
 - G. Szegő, "Über einen Satz des Herrn Serge Bernstein," *Schriften der Königsberger Gelehrten Gesellschaft* 5, 59–70, 1928（V. Totik, "Bernstein-Type Inequalities," *Journal of Approximation Theory*, 164(10), 1390–1401, 2012 の (2.1) の形）． https://doi.org/10.1016/j.jat.2012.03.002
 - *NIST Digital Library of Mathematical Functions*：§10.25 と §10.37（変形 Bessel 関数），§20.2 と §20.7（テータ関数と Jacobi の虚変換），§22.2（Jacobi の楕円関数とノーム）． https://dlmf.nist.gov/
+
+IIR フィルター：
+
+- R. Bristow-Johnson, "Audio EQ Cookbook," ed. R. Toy, W3C Working Group Note, 2021. https://www.w3.org/TR/audio-eq-cookbook/
+- M. Vicanek, "Matched Second Order Digital Filters," 2016. https://www.vicanek.de/articles/BiquadFits.pdf
+- S. J. Orfanidis, "Lecture Notes on Elliptic Filter Design," Rutgers University, 2006（アーカイブ）． https://web.archive.org/web/20220626012950/https://www.ece.rutgers.edu/~orfanidi/ece521/notes.pdf
+- O. Aberth, "Iteration Methods for Finding All Zeros of a Polynomial Simultaneously," *Mathematics of Computation*, 27(122), 339–344, 1973. https://doi.org/10.1090/S0025-5718-1973-0329236-7
+- W. E. Thomson, "Delay Networks Having Maximally Flat Frequency Characteristics," *Proceedings of the IEE, Part III*, 96(44), 487–490, 1949. https://doi.org/10.1049/pi-3.1949.0101
+- S. H. Linkwitz, "Active Crossover Networks for Noncoincident Drivers," *Journal of the Audio Engineering Society*, 24(1), 2–8, 1976. https://aes2.org/publications/elibrary-page/?id=2649
+- *NIST Digital Library of Mathematical Functions*：§18.34（Bessel 多項式），§22.7（Landen 変換）． https://dlmf.nist.gov/
 
 分割畳み込み：
 

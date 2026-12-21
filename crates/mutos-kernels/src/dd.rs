@@ -269,3 +269,136 @@ impl Div for DoubleDouble {
         quotient * Self { hi, lo }
     }
 }
+
+/// A complex number of double-doubles, for the poles and zeros of designs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Complex {
+    /// The real part.
+    pub re: DoubleDouble,
+    /// The imaginary part.
+    pub im: DoubleDouble,
+}
+
+impl Complex {
+    /// re + i·im.
+    #[must_use]
+    pub const fn new(re: DoubleDouble, im: DoubleDouble) -> Self {
+        Self { re, im }
+    }
+
+    /// A real number.
+    #[must_use]
+    pub const fn real(re: DoubleDouble) -> Self {
+        Self {
+            re,
+            im: DoubleDouble::from_f64(0.0),
+        }
+    }
+
+    /// The conjugate.
+    #[must_use]
+    pub fn conj(self) -> Self {
+        Self {
+            re: self.re,
+            im: -self.im,
+        }
+    }
+
+    /// |self|², re² + im².
+    #[must_use]
+    pub fn norm(self) -> DoubleDouble {
+        self.re * self.re + self.im * self.im
+    }
+
+    /// |self|.
+    #[must_use]
+    pub fn abs(self) -> DoubleDouble {
+        self.norm().sqrt()
+    }
+
+    /// self·y for a double-double y.
+    #[must_use]
+    pub fn scale(self, y: DoubleDouble) -> Self {
+        Self {
+            re: self.re * y,
+            im: self.im * y,
+        }
+    }
+
+    /// The principal square root: √((|z| + re)/2) and im over twice that where re ≥ 0, and else
+    /// |im| over twice √((|z| − re)/2) and that with the sign of im, so that no part cancels.
+    #[must_use]
+    pub fn sqrt(self) -> Self {
+        let zero = DoubleDouble::from_f64(0.0);
+        if self.re.hi == 0.0 && self.im.hi == 0.0 {
+            return Self::real(zero);
+        }
+        let size = self.abs();
+        if self.re.hi >= 0.0 {
+            let root = (size + self.re).scaled(-1).sqrt();
+            Self::new(root, self.im / root.scaled(1))
+        } else {
+            let root = (size - self.re).scaled(-1).sqrt();
+            let im = if self.im.hi < 0.0 { -root } else { root };
+            Self::new(self.im.abs() / root.scaled(1), im)
+        }
+    }
+}
+
+impl Neg for Complex {
+    type Output = Self;
+
+    fn neg(self) -> Self {
+        Self {
+            re: -self.re,
+            im: -self.im,
+        }
+    }
+}
+
+impl Add for Complex {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            re: self.re + other.re,
+            im: self.im + other.im,
+        }
+    }
+}
+
+impl Sub for Complex {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self {
+            re: self.re - other.re,
+            im: self.im - other.im,
+        }
+    }
+}
+
+impl Mul for Complex {
+    type Output = Self;
+
+    fn mul(self, other: Self) -> Self {
+        Self {
+            re: self.re * other.re - self.im * other.im,
+            im: self.re * other.im + self.im * other.re,
+        }
+    }
+}
+
+impl Div for Complex {
+    type Output = Self;
+
+    /// self/other, as self times other's conjugate over |other|².
+    fn div(self, other: Self) -> Self {
+        let size = other.norm();
+        let product = self * other.conj();
+        Self {
+            re: product.re / size,
+            im: product.im / size,
+        }
+    }
+}

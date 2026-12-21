@@ -32,7 +32,8 @@ pub mod elliptic;
 pub mod kaiser;
 mod run;
 
-pub use run::{Decimator, Flush, Interpolator, Nonfinite};
+pub use crate::flush::{Flush, Nonfinite};
+pub use run::{Decimator, Interpolator};
 
 /// 20 log₁₀ 2⁵³ ≈ 319.09 decibels, the attenuation of u = 2⁻⁵³: binary64 attests no stopband below
 /// it, and a design asked for more is the design for this.

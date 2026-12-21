@@ -46,6 +46,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "filter"
+path = "fuzz_targets/filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "halfband"
 path = "fuzz_targets/halfband.rs"
 test = false

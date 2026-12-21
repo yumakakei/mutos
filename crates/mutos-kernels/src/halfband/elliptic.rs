@@ -107,7 +107,7 @@ fn selectivity(passband: f64) -> Selectivity {
 /// 2⁻¹⁶² of q; the first step leaves 2q⁴ ≤ 2⁻¹⁷ of it, and each step contracts by at most
 /// 8q⁴ ≤ 2⁻¹⁵, so that seven leave 2⁻¹²³. Each step's roundings, some 30u², are contracted alike
 /// but the last one's.
-fn jacobi(lambda: DoubleDouble) -> DoubleDouble {
+pub(crate) fn jacobi(lambda: DoubleDouble) -> DoubleDouble {
     let one = DoubleDouble::from_f64(1.0);
     let mut q = lambda;
     for _ in 0..7 {
