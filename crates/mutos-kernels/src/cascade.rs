@@ -152,20 +152,31 @@ fn ruled<K: Step<C>, const C: usize>(
     y
 }
 
+/// A number for each of L sections, at the start of a cache line. Where rows of 2 or 4 numbers followed
+/// one another without a gap, the compiler would hold several of them in one vector of AVX-512, and
+/// take it apart at every step, which the next step would wait for.
+#[derive(Clone, Copy)]
+#[repr(align(64))]
+struct Row<const L: usize>([f64; L]);
+
+impl<const L: usize> Row<L> {
+    const ZERO: Self = Self([0.0; L]);
+}
+
 /// L sections side by side, each LAG samples behind the one before it.
 struct Lanes<const L: usize, const LAG: usize> {
     /// Each of the four states, side by side over the sections.
-    states: [[f64; L]; 4],
+    states: [Row<L>; 4],
     /// The sections' outputs of the last LAG steps, the last step's first: each section takes the one
     /// that the section before it gave LAG steps ago.
-    past: [[f64; L]; LAG],
+    past: [Row<L>; LAG],
 }
 
 impl<const L: usize, const LAG: usize> Lanes<L, LAG> {
     /// Makes `state` section l's; the states that it had.
     fn exchange(&mut self, l: usize, state: [f64; 4]) -> [f64; 4] {
-        let had = self.states.map(|states| states[l]);
-        for (states, state) in self.states.iter_mut().zip(state) {
+        let had = self.states.map(|Row(states)| states[l]);
+        for (Row(states), state) in self.states.iter_mut().zip(state) {
             states[l] = state;
         }
         had
@@ -194,8 +205,8 @@ fn together<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
     }
     let side_by_side = core::array::from_fn(|k| core::array::from_fn(|l| coefficients[l][k]));
     let mut lanes = Lanes::<L, LAG> {
-        states: [[0.0; L]; 4],
-        past: [[0.0; L]; LAG],
+        states: [Row::ZERO; 4],
+        past: [Row::ZERO; LAG],
     };
     let mut low = [f64::INFINITY; L];
     let mut now = [[0.0; 4]; L];
@@ -269,15 +280,15 @@ fn swift<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
         let (mut before, mut out) = (first, 0.0);
         for l in 0..L {
             let x = before;
-            before = past[LAG - 1][l];
-            let states = [s[0][l], s[1][l], s[2][l], s[3][l]];
+            before = past[LAG - 1].0[l];
+            let states = [s[0].0[l], s[1].0[l], s[2].0[l], s[3].0[l]];
             let (y, next) = step.step(core::array::from_fn(|k| c[k][l]), states, x);
             for d in (1..LAG).rev() {
-                past[d][l] = past[d - 1][l];
+                past[d].0[l] = past[d - 1].0[l];
             }
-            past[0][l] = y;
+            past[0].0[l] = y;
             for k in 0..4 {
-                s[k][l] = next[k];
+                s[k].0[l] = next[k];
             }
             for &k in K::RULED {
                 let size = next[k].abs();

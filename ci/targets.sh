@@ -61,8 +61,9 @@ missing() {
 
 # Fails unless a program takes registers of 512 bits, and no gather or scatter.
 check_vectors() {
-    local program=$1 wide spread
-    read -r wide spread < <(count_vectors "$program")
+    local program=$1 counts wide spread
+    counts=$(count_vectors "$program")
+    read -r wide spread <<<"$counts"
     echo "$program: $wide instructions on 512 bits, $spread gathers and scatters"
     if ((wide == 0 || spread > 0)); then
         echo "error: the tunings of .cargo/config.toml did not reach LLVM" >&2

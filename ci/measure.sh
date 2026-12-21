@@ -12,15 +12,16 @@
 #
 # Times the shared computational parts in several builds on one processor with
 # AVX-512, for .github/workflows/measure.yml and for any such machine at hand:
-# what the vectors of 512 bits bring, and what the gathers and scatters that the
-# builds keep LLVM from making (docs/DESIGN.md §7.3) would. It is for x86-64
-# Linux.
+# what x86-64-v4 brings with vectors of 512 bits and with vectors of 256, and
+# what the gathers and scatters that the builds keep LLVM from making
+# (docs/DESIGN.md §7.3) would. It is for x86-64 Linux.
 #
 # `build` builds mutos-tools in the dist profile, as it is measured and
 # distributed, into the directory PROGRAMS: v3, for x86-64-v3; v4, for x86-64-v4
-# with the tunings of .cargo/config.toml; and v4-gathers, the same but that LLVM
-# may make gathers and scatters. It fails unless v4 has none and v4-gathers has
-# some, as there would be nothing to compare.
+# with the tunings of .cargo/config.toml; v4-256, the same but that LLVM keeps to
+# vectors of 256 bits where it can; and v4-gathers, as v4 but that LLVM may make
+# gathers and scatters. It fails unless they differ in what they are to, as there
+# would be nothing to compare.
 #
 # `run` writes the processor's name to the directory RESULTS, and, where it has
 # AVX-512, runs `mutos-tools bench` of each build in turn, ROUNDS times over and
@@ -30,10 +31,10 @@
 # alike. scripts/measure_summary.py makes tables of the results.
 set -euo pipefail
 
-builds=(v3 v4 v4-gathers)
+builds=(v3 v4 v4-256 v4-gathers)
 
 build() {
-    local programs=$1 triple=x86_64-unknown-linux-gnu name flags wide spread
+    local programs=$1 triple=x86_64-unknown-linux-gnu name flags counts wide spread most=0
     # shellcheck source=ci/vectors.sh
     source "$(dirname "$0")/vectors.sh"
     mkdir -p "$programs"
@@ -43,6 +44,7 @@ build() {
         case $name in
         v3) flags='"-C", "target-cpu=x86-64-v3"' ;;
         v4) flags='"-C", "target-cpu=x86-64-v4"' ;;
+        v4-256) flags='"-C", "target-cpu=x86-64-v4", "-C", "target-feature=+prefer-256-bit"' ;;
         v4-gathers)
             flags='"-C", "target-cpu=x86-64-v4", "-C", "target-feature=-prefer-no-gather,-prefer-no-scatter"'
             ;;
@@ -50,11 +52,13 @@ build() {
         cargo build --locked --profile dist --package mutos-tools --target "$triple" \
             --target-dir "target/measure/$name" --config "target.$triple.rustflags=[$flags]"
         cp "target/measure/$name/$triple/dist/mutos-tools" "$programs/$name"
-        read -r wide spread < <(count_vectors "$programs/$name")
+        counts=$(count_vectors "$programs/$name")
+        read -r wide spread <<<"$counts"
         echo "$name: $wide instructions on 512 bits, $spread gathers and scatters"
         case $name in
         v3) ((wide == 0 && spread == 0)) ;;
-        v4) ((wide > 0 && spread == 0)) ;;
+        v4) ((wide > 0 && spread == 0 && (most = wide))) ;;
+        v4-256) ((10 * wide < most && spread == 0)) ;;
         v4-gathers) ((wide > 0 && spread > 0)) ;;
         esac || {
             echo "error: $name is not the build that it is to be" >&2

@@ -17,8 +17,9 @@
 # AVX-512 has nothing to compare and is given back at once.
 #
 #  - The build job builds the programs that ci/measure.sh compares: for
-#    x86-64-v3, for x86-64-v4, and for x86-64-v4 with the gathers and scatters
-#    that the builds keep LLVM from making (docs/DESIGN.md §7.3).
+#    x86-64-v3, for x86-64-v4, and for x86-64-v4 with vectors of 256 bits and
+#    with the gathers and scatters that the builds keep LLVM from making
+#    (docs/DESIGN.md §7.3).
 #  - Each machine job runs them in turn, some rounds over, and keeps their times.
 #  - The summary job writes a table for each kind of processor into the run's
 #    summary (scripts/measure_summary.py).

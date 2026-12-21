@@ -14,7 +14,9 @@
 # gathers and scatters, on one line.
 count_vectors() {
     local program=$1
-    [[ -f $program ]] || program+=.exe
+    # On Windows, MSYS2's bash finds a program by its name without .exe too, as
+    # llvm-objdump does not.
+    [[ ! -f $program.exe ]] || program+=.exe
     llvm-objdump --disassemble --no-show-raw-insn "$program" |
         awk '/%zmm/ { wide++ } /\tvp?(gather|scatter)/ { spread++ } END { print wide + 0, spread + 0 }'
 }

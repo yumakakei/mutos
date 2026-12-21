@@ -13,8 +13,8 @@
 Each of RESULTS is the directory of one machine: the processor's name in processor.txt and, where it was measured, what
 `mutos-tools bench --json` wrote in each round for each build, in BUILD-ROUND.json. A part's time in a build is the
 median over the rounds of a machine and then over the machines of the same processor. So is the ratio of two builds,
-which is taken within each round, where the two ran one after the other: x86-64-v4's time over x86-64-v3's, and that of
-x86-64-v4 with gathers and scatters over x86-64-v4's without them.
+which is taken within each round, where they ran in turn: x86-64-v4's time over x86-64-v3's, and over x86-64-v4's those
+of x86-64-v4 with vectors of 256 bits and with gathers and scatters.
 """
 
 import json
@@ -25,8 +25,8 @@ from math import exp, log
 from pathlib import Path
 from statistics import fmean, median
 
-BUILDS = ("v3", "v4", "v4-gathers")
-RATIOS = (("v4", "v3"), ("v4-gathers", "v4"))
+BUILDS = ("v3", "v4", "v4-256", "v4-gathers")
+RATIOS = (("v4", "v3"), ("v4-256", "v4"), ("v4-gathers", "v4"))
 
 # The time of each part in each build, in one round.
 type Round = dict[str, dict[str, float]]

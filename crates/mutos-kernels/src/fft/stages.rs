@@ -310,10 +310,30 @@ fn side_by_side<const W: usize, const L: usize, const R: usize, const M: usize, 
     let mut outputs = [[[0.0; L]; 2]; W];
     let made = outputs.first_chunk_mut::<R>().expect("a block of at least R places");
     radix.lanes(x, One, made.each_mut().map(<[_; 2]>::each_mut));
-    for lane in 0..L {
-        for part in 0..2 {
+    let (fours, ones) = y.as_chunks_mut::<4>();
+    let after = 4 * fours.len();
+    for (four, y) in fours.iter_mut().enumerate() {
+        exchange(&outputs, 4 * four, y);
+    }
+    for (one, y) in ones.as_chunks_mut::<1>().0.iter_mut().enumerate() {
+        exchange(&outputs, after + one, y);
+    }
+}
+
+/// N blocks out of the outputs of L butterflies, those from `from`: few enough at a time that the
+/// compiler sees the whole exchange of rows and columns, and makes one of vectors.
+#[inline(always)]
+fn exchange<const W: usize, const L: usize, const N: usize>(
+    outputs: &[[[f64; L]; 2]; W],
+    from: usize,
+    y: &mut [Block<W>; N],
+) {
+    for part in 0..2 {
+        let rows: [&[f64; N]; W] =
+            std::array::from_fn(|r| outputs[r][part][from..].first_chunk().expect("N of the L butterflies"));
+        for lane in 0..N {
             for r in 0..W {
-                y[lane][part][r] = outputs[r][part][lane];
+                y[lane][part][r] = rows[r][lane];
             }
         }
     }
@@ -345,6 +365,7 @@ pub fn middle<const W: usize, const R: usize, const M: usize, K: Radix<R, M>>(
     if let [w] = w {
         for (a, y) in y.as_chunks_mut::<R>().0[..stride].iter_mut().enumerate() {
             radix.lanes(x.map(|x| x[a].each_ref()), w, y.each_mut().map(<[_; 2]>::each_mut));
+            apart_from_the_next();
         }
         return;
     }
@@ -386,6 +407,14 @@ pub fn last<const W: usize, const R: usize, const M: usize, K: Radix<R, M>>(
     group(radix, x, w, y);
 }
 
+/// Ends one block's butterflies in a loop over blocks. The lanes of a block fill the vectors, and the
+/// compiler has no part of its own to take in that loop: of a few blocks at a time it would make
+/// vectors that hold numbers of each, which it takes out of the blocks one by one and puts back.
+#[inline(always)]
+fn apart_from_the_next() {
+    std::hint::black_box(());
+}
+
 /// Blocks that the outputs of a group fill, those of each r one after another.
 trait Row<const W: usize> {
     /// Block b.
@@ -418,6 +447,7 @@ fn group<const W: usize, const R: usize, const M: usize, K: Radix<R, M>, Y: Row<
     let x = x.map(|x| &x[..w.len()]);
     for (b, w) in w.iter().enumerate() {
         radix.lanes(x.map(|x| x[b].each_ref()), w, y.each_mut().map(|y| y.at(b)));
+        apart_from_the_next();
     }
 }
 
