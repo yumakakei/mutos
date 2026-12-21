@@ -16,8 +16,9 @@ level is the median over the rounds of a machine and then over the machines of t
 level's time to that of the level before it, which is taken within each round, where the two took turns: the last level
 is the one that plans take on the processor. The parts that have no kernels have one time each.
 
-Machines of one name have tables of their own where they do not have the same levels, as a virtual machine may hide some
-of its processor's. The times are in nanoseconds, and those of loops in assembler in cycles, which have no levels.
+Machines of one name have tables of their own where they did not time the same, as a virtual machine may hide some
+levels of its processor's. The times are in nanoseconds, and those of loops in assembler in cycles, which have no
+levels.
 """
 
 import json
@@ -77,10 +78,11 @@ def main() -> None:
     for machine in map(Path, sys.argv[1:]):
         lengths = rounds(machine)
         first = next(iter(lengths.values()))[0]
-        levels = dict.fromkeys(level for times in first.values() for level in times if level)
-        processors[(machine / "processor.txt").read_text(encoding="utf-8").strip(), *levels].append(lengths)
-    for (processor, *levels), machines in sorted(processors.items(), key=lambda item: -len(item[1])):
-        has = f", with the levels {', '.join(levels)}" if levels else ""
+        timed = tuple((name, *times) for name, times in first.items())
+        processors[(machine / "processor.txt").read_text(encoding="utf-8").strip(), timed].append(lengths)
+    for (processor, timed), machines in sorted(processors.items(), key=lambda item: -len(item[1])):
+        levels = ", ".join(dict.fromkeys(level for _, *levels in timed for level in levels if level))
+        has = f", with the levels {levels}" if levels else ""
         print(f"# {processor}\n\nMachines: {len(machines)}{has}\n")
         for length, first in machines[0].items():
             print(f"## Blocks of {length} samples, {len(first)} rounds\n")

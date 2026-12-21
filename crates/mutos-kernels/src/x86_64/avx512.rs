@@ -11,136 +11,58 @@
 use core::arch::naked_asm;
 
 use super::cascade::{self, Rows};
+use super::halfbands::joined;
 use super::side_by_side::side_by_side;
-use super::{Kernel, avx2, several as signals, windowed};
+use super::{avx2, several as signals, windowed};
 use crate::iir::Structure;
 
-/// One windowed halfband kernel, of the vectors of outputs in `$v`, `$inputs` bytes from the inputs of
-/// one of them to those of the next: AVX2's form, whose inputs are operands in memory here, handed to
-/// all lanes, so that but for the rows, which lie at a boundary, no vector is read. Masks keep the sums
-/// of the lanes that do not take a row as they are.
-///
-/// rsi the rows, rdx the inputs, rcx the middle ones, r8 the outputs, r9 the rows of every lane, r10 the
-/// permutations; zmm0 up the sums, zmm24 a row, k1 its lanes.
-macro_rules! windowed {
-    ($name:ident, $v:literal, $inputs:literal, $setup:literal, $finish:literal) => {
-        #[unsafe(naked)]
-        unsafe extern "sysv64" fn $name(call: *const windowed::Call) {
-            naked_asm!(
-                "mov rsi, [rdi]",
-                "mov rdx, [rdi + 8]",
-                "mov rcx, [rdi + 16]",
-                "mov r8, [rdi + 24]",
-                "mov r9, [rdi + 32]",
-                "mov r10, [rdi + 40]",
-                concat!(".irp v, ", $v),
-                "vpxorq zmm\\v, zmm\\v, zmm\\v",
-                ".endr",
-                // Lane 0 alone, then lanes 0 and 1, and so on up to 0 to 6.
-                "mov eax, 1",
-                "2:",
-                "kmovd k1, eax",
-                "vmovupd zmm24, [rsi]",
-                concat!(".irp v, ", $v),
-                concat!(
-                    "vfmadd231pd zmm\\v{{k1}}, zmm24, qword ptr [rdx + ",
-                    $inputs,
-                    "*\\v]{{1to8}}"
-                ),
-                ".endr",
-                "add rsi, 64",
-                concat!("add rdx, ", $inputs, "/8"),
-                "lea eax, [rax + rax + 1]",
-                "cmp eax, 255",
-                "jne 2b",
-                ".p2align 6",
-                "3:",
-                "vmovupd zmm24, [rsi]",
-                concat!(".irp v, ", $v),
-                concat!(
-                    "vfmadd231pd zmm\\v, zmm24, qword ptr [rdx + ",
-                    $inputs,
-                    "*\\v]{{1to8}}"
-                ),
-                ".endr",
-                "add rsi, 64",
-                concat!("add rdx, ", $inputs, "/8"),
-                "dec r9",
-                "jnz 3b",
-                // All lanes but 0, then all but 0 and 1, and so on down to 7.
-                "mov eax, 254",
-                "4:",
-                "kmovd k1, eax",
-                "vmovupd zmm24, [rsi]",
-                concat!(".irp v, ", $v),
-                concat!(
-                    "vfmadd231pd zmm\\v{{k1}}, zmm24, qword ptr [rdx + ",
-                    $inputs,
-                    "*\\v]{{1to8}}"
-                ),
-                ".endr",
-                "add rsi, 64",
-                concat!("add rdx, ", $inputs, "/8"),
-                "add eax, eax",
-                "and eax, 255",
-                "jnz 4b",
-                $setup,
-                concat!(".irp v, ", $v),
-                $finish,
-                ".endr",
-                "vzeroupper",
-                "ret",
-            )
-        }
+halfbands!(one_group: halfband_8 1);
+halfbands!(two_groups: halfband_8 2);
+halfbands!(three_groups: halfband_8 3);
+halfbands!(four_groups: halfband_8 4);
+
+/// The kernels on vectors of 8 numbers, for processors that read as many of them in a cycle as they multiply.
+pub fn windowed(taps: usize) -> Option<windowed::Kernels> {
+    const ALONE: windowed::Kernels = windowed::Kernels {
+        lanes: 8,
+        down: &one_group::DOWN,
+        up: &one_group::UP,
+        others: &PLACES,
     };
+    const GROUPED: windowed::Kernels = windowed::Kernels {
+        down: &joined(one_group::DOWN, two_groups::DOWN, 12),
+        up: &joined(one_group::UP, two_groups::UP, 12),
+        ..ALONE
+    };
+    match taps {
+        0..8 => avx2::windowed(taps),
+        8..32 => Some(ALONE),
+        32.. => Some(GROUPED),
+    }
 }
 
-/// The kernels of each count of vectors in `$v`, down and up, as AVX2's. zmm25 and zmm26 take the
-/// permutations: every second number of two vectors, or the numbers of two vectors in turn.
-macro_rules! windowed_both {
-    ($($down:ident $up:ident $v:literal),+) => {
-        $(
-            windowed!(
-                $down,
-                $v,
-                "128",
-                "vmovupd zmm25, [r10]
-                 vbroadcastsd zmm26, [rdi + 48]",
-                "vmovapd zmm27, zmm25
-                 vmovupd zmm28, [rcx + 128*\\v]
-                 vpermi2pd zmm27, zmm28, [rcx + 128*\\v + 64]
-                 vfmadd231pd zmm\\v, zmm26, zmm27
-                 vmovupd [r8 + 64*\\v], zmm\\v"
-            );
-            windowed!(
-                $up,
-                $v,
-                "64",
-                "vmovupd zmm25, [r10 + 64]
-                 vmovupd zmm26, [r10 + 128]",
-                "vaddpd zmm\\v, zmm\\v, zmm\\v
-                 vmovupd zmm28, [rcx + 64*\\v]
-                 vmovapd zmm27, zmm25
-                 vpermi2pd zmm27, zmm\\v, zmm28
-                 vpermt2pd zmm\\v, zmm26, zmm28
-                 vmovupd [r8 + 128*\\v], zmm27
-                 vmovupd [r8 + 128*\\v + 64], zmm\\v"
-            );
-        )+
-        /// Down by 2, for 1 vector of outputs, 2 and so on.
-        const DOWN: &[Kernel<windowed::Call>] = &[$($down),+];
-        /// Up by 2.
-        const UP: &[Kernel<windowed::Call>] = &[$($up),+];
+/// Those for processors that read hardly more than one of them in a cycle, but multiply two: as many groups as the
+/// vectors fill, and vectors of 4 numbers for fewer rows.
+pub fn windowed_by_few_reads(taps: usize) -> Option<windowed::Kernels> {
+    const GROUPED: windowed::Kernels = windowed::Kernels {
+        lanes: 8,
+        down: &joined(
+            joined(joined(one_group::DOWN, two_groups::DOWN, 4), three_groups::DOWN, 9),
+            four_groups::DOWN,
+            16,
+        ),
+        up: &joined(
+            joined(joined(one_group::UP, two_groups::UP, 4), three_groups::UP, 9),
+            four_groups::UP,
+            16,
+        ),
+        others: &PLACES,
     };
+    match taps {
+        0..32 => avx2::windowed(taps),
+        32.. => Some(GROUPED),
+    }
 }
-
-/// The kernels of the windowed stages.
-pub const WINDOWED: windowed::Kernels = windowed::Kernels {
-    lanes: 8,
-    down: DOWN,
-    up: UP,
-    others: &PLACES,
-};
 
 /// The permutations of the numbers of two vectors: every second of them, and the numbers of the two in turn, the
 /// first eight and the last.
@@ -149,25 +71,6 @@ static PLACES: [u64; 24] = [
     0, 8, 1, 9, 2, 10, 3, 11, //
     4, 12, 5, 13, 6, 14, 7, 15,
 ];
-
-windowed_both! {
-    down_1 up_1 "0",
-    down_2 up_2 "0, 1",
-    down_3 up_3 "0, 1, 2",
-    down_4 up_4 "0, 1, 2, 3",
-    down_5 up_5 "0, 1, 2, 3, 4",
-    down_6 up_6 "0, 1, 2, 3, 4, 5",
-    down_7 up_7 "0, 1, 2, 3, 4, 5, 6",
-    down_8 up_8 "0, 1, 2, 3, 4, 5, 6, 7",
-    down_9 up_9 "0, 1, 2, 3, 4, 5, 6, 7, 8",
-    down_10 up_10 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9",
-    down_11 up_11 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
-    down_12 up_12 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11",
-    down_13 up_13 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12",
-    down_14 up_14 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13",
-    down_15 up_15 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14",
-    down_16 up_16 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15"
-}
 
 /// Where a kernel keeps the least magnitude of a state: in a row for each state.
 fn least(rows: Rows, place: usize, state: usize) -> (usize, u32) {
@@ -221,7 +124,7 @@ const fn several(vectors: usize, signals: usize) -> Rows {
 }
 
 /// The kernels of a structure's sections for two signals side by side, four sections a vector, or for four, two
-/// sections a vector; and AVX2's where the sections would leave half a vector empty.
+/// sections a vector; none for so few sections that one vector of 256 bits has room for them.
 pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels> {
     let kernel = |run, vectors, [lag, period]: [usize; 2]| {
         Some(signals::Kernel {
@@ -234,11 +137,10 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
             from: 1,
         })
     };
-    let [one, two, ..] = avx2::signals(structure, signals, 1).unwrap_or_default();
     Some(match (structure, signals) {
         (Structure::DirectI, 2) => [
-            one,
-            two,
+            None,
+            None,
             kernel(direct_3_of_2, 1, [4, 6]),
             kernel(direct_4_of_2, 1, [4, 6]),
             kernel(direct_5_of_2, 2, [4, 12]),
@@ -247,7 +149,7 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
             kernel(direct_8_of_2, 2, [4, 12]),
         ],
         (Structure::DirectI, 4) => [
-            one,
+            None,
             kernel(direct_2_of_4, 1, [4, 6]),
             kernel(direct_3_of_4, 2, [4, 12]),
             kernel(direct_4_of_4, 2, [4, 12]),
@@ -257,8 +159,8 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
             kernel(direct_8_of_4, 4, [2, 16]),
         ],
         (Structure::TransposedII, 2) => [
-            one,
-            two,
+            None,
+            None,
             kernel(transposed_3_of_2, 1, [2, 4]),
             kernel(transposed_4_of_2, 1, [2, 4]),
             kernel(transposed_5_of_2, 2, [2, 4]),
@@ -267,18 +169,18 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
             kernel(transposed_8_of_2, 2, [2, 4]),
         ],
         (Structure::TransposedII, 4) => [
-            one,
+            None,
             kernel(transposed_2_of_4, 1, [2, 4]),
             kernel(transposed_3_of_4, 2, [2, 4]),
             kernel(transposed_4_of_4, 2, [2, 4]),
-            kernel(transposed_5_of_4, 3, [1, 3]),
-            kernel(transposed_6_of_4, 3, [1, 3]),
-            kernel(transposed_7_of_4, 4, [1, 3]),
-            kernel(transposed_8_of_4, 4, [1, 3]),
+            kernel(transposed_5_of_4, 3, [1, 6]),
+            kernel(transposed_6_of_4, 3, [1, 6]),
+            kernel(transposed_7_of_4, 4, [1, 6]),
+            kernel(transposed_8_of_4, 4, [1, 6]),
         ],
         (Structure::StateVariable, 2) => [
-            one,
-            two,
+            None,
+            None,
             kernel(variable_3_of_2, 1, [2, 2]),
             kernel(variable_4_of_2, 1, [2, 2]),
             kernel(variable_5_of_2, 2, [2, 2]),
@@ -287,60 +189,61 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
             kernel(variable_8_of_2, 2, [2, 2]),
         ],
         (Structure::StateVariable, 4) => [
-            one,
+            None,
             kernel(variable_2_of_4, 1, [2, 2]),
             kernel(variable_3_of_4, 2, [2, 2]),
             kernel(variable_4_of_4, 2, [2, 2]),
-            kernel(variable_5_of_4, 3, [1, 1]),
-            kernel(variable_6_of_4, 3, [1, 1]),
-            kernel(variable_7_of_4, 4, [1, 1]),
-            kernel(variable_8_of_4, 4, [1, 1]),
+            kernel(variable_5_of_4, 3, [1, 2]),
+            kernel(variable_6_of_4, 3, [1, 2]),
+            kernel(variable_7_of_4, 4, [1, 2]),
+            kernel(variable_8_of_4, 4, [1, 2]),
         ],
         _ => return None,
     })
 }
 
-// The kernels by their sections and signals, each with the outputs of its last section and the vector where this lies.
-direct_in_1!(quarters_512: direct_3_of_2 third 0 (1 1 1), direct_4_of_2 fourth 0 (1 1 1 1));
+// The kernels by their sections and signals, each with the outputs of its last section and the vector where this lies;
+// the samples of four signals come for two steps at once.
+direct_in_1!(quarters_512 r32 ones: direct_3_of_2 third 0 (1 1 1), direct_4_of_2 fourth 0 (1 1 1 1));
 direct_in_2!(
-    quarters_512:
+    quarters_512 r32 ones:
     direct_5_of_2 third 0 (1 1 1 1 1),
     direct_6_of_2 third 1 (1 1 1 1 1 1),
     direct_7_of_2 fourth 0 (1 1 1 1 1 1 1),
     direct_8_of_2 fourth 1 (1 1 1 1 1 1 1 1)
 );
-direct_in_1!(halves_512: direct_2_of_4 high 0 (1 1));
-direct_in_2!(halves_512: direct_3_of_4 high 0 (1 1 1), direct_4_of_4 high 1 (1 1 1 1));
-direct_in_3!(halves_512 apart: direct_5_of_4 high 1 (1 1 1 1 1), direct_6_of_4 high 2 (1 1 1 1 1 1));
-direct_in_4!(halves_512: direct_7_of_4 high 2 (1 1 1 1 1 1 1), direct_8_of_4 high 3 (1 1 1 1 1 1 1 1));
-transposed_in_1!(quarters_512: transposed_3_of_2 third 0 (1 1 1), transposed_4_of_2 fourth 0 (1 1 1 1));
+direct_in_1!(halves_512 r32 pairs: direct_2_of_4 high 0 (1 1));
+direct_in_2!(halves_512 r32 pairs: direct_3_of_4 high 0 (1 1 1), direct_4_of_4 high 1 (1 1 1 1));
+direct_in_3!(halves_512 r32 pairs: direct_5_of_4 high 1 (1 1 1 1 1), direct_6_of_4 high 2 (1 1 1 1 1 1));
+direct_in_4!(halves_512 r32 pairs: direct_7_of_4 high 2 (1 1 1 1 1 1 1), direct_8_of_4 high 3 (1 1 1 1 1 1 1 1));
+transposed_in_1!(quarters_512 r32 ones: transposed_3_of_2 third 0 (1 1 1), transposed_4_of_2 fourth 0 (1 1 1 1));
 transposed_in_2!(
-    quarters_512:
+    quarters_512 r32 ones:
     transposed_5_of_2 third 0 (1 1 1 1 1),
     transposed_6_of_2 third 1 (1 1 1 1 1 1),
     transposed_7_of_2 fourth 0 (1 1 1 1 1 1 1),
     transposed_8_of_2 fourth 1 (1 1 1 1 1 1 1 1)
 );
-transposed_in_1!(halves_512: transposed_2_of_4 high 0 (1 1));
-transposed_in_2!(halves_512: transposed_3_of_4 high 0 (1 1 1), transposed_4_of_4 high 1 (1 1 1 1));
-transposed_in_3!(halves_512: transposed_5_of_4 high 1 (1 1 1 1 1), transposed_6_of_4 high 2 (1 1 1 1 1 1));
+transposed_in_1!(halves_512 r32 pairs: transposed_2_of_4 high 0 (1 1));
+transposed_in_2!(halves_512 r32 pairs: transposed_3_of_4 high 0 (1 1 1), transposed_4_of_4 high 1 (1 1 1 1));
+transposed_in_3!(halves_512 r32 pairs: transposed_5_of_4 high 1 (1 1 1 1 1), transposed_6_of_4 high 2 (1 1 1 1 1 1));
 transposed_in_4!(
-    halves_512 apart:
+    halves_512 r32 pairs:
     transposed_7_of_4 high 2 (1 1 1 1 1 1 1),
     transposed_8_of_4 high 3 (1 1 1 1 1 1 1 1)
 );
-variable_in_1!(quarters_512: variable_3_of_2 third 0 (1 1 1), variable_4_of_2 fourth 0 (1 1 1 1));
+variable_in_1!(quarters_512 r32 ones: variable_3_of_2 third 0 (1 1 1), variable_4_of_2 fourth 0 (1 1 1 1));
 variable_in_2!(
-    quarters_512:
+    quarters_512 r32 ones:
     variable_5_of_2 third 0 (1 1 1 1 1),
     variable_6_of_2 third 1 (1 1 1 1 1 1),
     variable_7_of_2 fourth 0 (1 1 1 1 1 1 1),
     variable_8_of_2 fourth 1 (1 1 1 1 1 1 1 1)
 );
-variable_in_1!(halves_512: variable_2_of_4 high 0 (1 1));
-variable_in_2!(halves_512: variable_3_of_4 high 0 (1 1 1), variable_4_of_4 high 1 (1 1 1 1));
-variable_in_3!(halves_512: variable_5_of_4 high 1 (1 1 1 1 1), variable_6_of_4 high 2 (1 1 1 1 1 1));
-variable_in_4!(halves_512 apart: variable_7_of_4 high 2 (1 1 1 1 1 1 1), variable_8_of_4 high 3 (1 1 1 1 1 1 1 1));
+variable_in_1!(halves_512 r32 pairs: variable_2_of_4 high 0 (1 1));
+variable_in_2!(halves_512 r32 pairs: variable_3_of_4 high 0 (1 1 1), variable_4_of_4 high 1 (1 1 1 1));
+variable_in_3!(halves_512 r32 pairs: variable_5_of_4 high 1 (1 1 1 1 1), variable_6_of_4 high 2 (1 1 1 1 1 1));
+variable_in_4!(halves_512 r32 pairs: variable_7_of_4 high 2 (1 1 1 1 1 1 1), variable_8_of_4 high 3 (1 1 1 1 1 1 1 1));
 
 // The parts of the kernels of sections side by side, all in one vector, which take the registers by their numbers,
 // as AVX2's do. zmm6 and zmm7 hold the least magnitudes of the states, zmm8 the inputs, zmm9 what is of no

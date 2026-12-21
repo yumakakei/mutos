@@ -11,128 +11,35 @@
 use core::arch::naked_asm;
 
 use super::cascade::{self, Rows};
+use super::halfbands::joined;
 use super::side_by_side::side_by_side;
-use super::{Kernel, paths, several as signals, windowed};
+use super::{paths, several as signals, windowed};
 use crate::iir::Structure;
 
-/// One windowed halfband kernel, of the vectors of outputs in `$v`, `$inputs` bytes from the inputs of
-/// one of them to those of the next. Each input goes to every lane of a vector at once, times a row
-/// of taps, a lane's each the one with which its output takes that input: no vector of inputs is
-/// read, which would lie across two cache lines more often than not, and the sums stay in
-/// registers. The first three rows and the last three are not every lane's: the masks give the
-/// other lanes an input of 0, whose product with the row's −1 there, a zero of negative sign,
-/// changes no sum.
-///
-/// rsi the rows, rdx the inputs, rcx the middle ones, r8 the outputs, r9 the rows of every lane, r10 the
-/// masks; ymm0 up the sums, ymm12 a row, ymm13 a mask, ymm14 an input.
-macro_rules! windowed {
-    ($name:ident, $v:literal, $inputs:literal, $finish:literal) => {
-        #[unsafe(naked)]
-        unsafe extern "sysv64" fn $name(call: *const windowed::Call) {
-            naked_asm!(
-                "mov rsi, [rdi]",
-                "mov rdx, [rdi + 8]",
-                "mov rcx, [rdi + 16]",
-                "mov r8, [rdi + 24]",
-                "mov r9, [rdi + 32]",
-                "mov r10, [rdi + 40]",
-                concat!(".irp v, ", $v),
-                "vxorpd ymm\\v, ymm\\v, ymm\\v",
-                ".endr",
-                "mov eax, 3",
-                "2:",
-                "vmovupd ymm12, [rsi]",
-                "vmovupd ymm13, [r10]",
-                concat!(".irp v, ", $v),
-                concat!("vbroadcastsd ymm14, [rdx + ", $inputs, "*\\v]"),
-                "vandpd ymm14, ymm14, ymm13",
-                "vfmadd231pd ymm\\v, ymm12, ymm14",
-                ".endr",
-                "add rsi, 32",
-                concat!("add rdx, ", $inputs, "/4"),
-                "add r10, 32",
-                "dec eax",
-                "jnz 2b",
-                ".p2align 5",
-                "3:",
-                "vmovupd ymm12, [rsi]",
-                concat!(".irp v, ", $v),
-                concat!("vbroadcastsd ymm14, [rdx + ", $inputs, "*\\v]"),
-                "vfmadd231pd ymm\\v, ymm12, ymm14",
-                ".endr",
-                "add rsi, 32",
-                concat!("add rdx, ", $inputs, "/4"),
-                "dec r9",
-                "jnz 3b",
-                "mov eax, 3",
-                "4:",
-                "vmovupd ymm12, [rsi]",
-                "vmovupd ymm13, [r10]",
-                concat!(".irp v, ", $v),
-                concat!("vbroadcastsd ymm14, [rdx + ", $inputs, "*\\v]"),
-                "vandpd ymm14, ymm14, ymm13",
-                "vfmadd231pd ymm\\v, ymm12, ymm14",
-                ".endr",
-                "add rsi, 32",
-                concat!("add rdx, ", $inputs, "/4"),
-                "add r10, 32",
-                "dec eax",
-                "jnz 4b",
-                "vbroadcastsd ymm15, [rdi + 48]",
-                concat!(".irp v, ", $v),
-                $finish,
-                ".endr",
-                "vzeroupper",
-                "ret",
-            )
-        }
-    };
-}
+halfbands!(one_group: halfband_4 1);
+halfbands!(two_groups: halfband_4 2);
 
-/// The kernels of each count of vectors in `$v`: `$down`, whose outputs take every second input from one
-/// to the next, and at last the middle input, among the others in turn, times ymm15; and `$up`, whose
-/// outputs, doubled, alternate with the middle inputs.
-macro_rules! windowed_both {
-    ($($down:ident $up:ident $v:literal),+) => {
-        $(
-            windowed!(
-                $down,
-                $v,
-                "64",
-                "vmovupd ymm12, [rcx + 64*\\v]
-                 vunpcklpd ymm12, ymm12, [rcx + 64*\\v + 32]
-                 vpermpd ymm12, ymm12, 0xd8
-                 vfmadd231pd ymm\\v, ymm15, ymm12
-                 vmovupd [r8 + 32*\\v], ymm\\v"
-            );
-            windowed!(
-                $up,
-                $v,
-                "32",
-                "vaddpd ymm\\v, ymm\\v, ymm\\v
-                 vmovupd ymm12, [rcx + 32*\\v]
-                 vunpcklpd ymm13, ymm\\v, ymm12
-                 vunpckhpd ymm12, ymm\\v, ymm12
-                 vperm2f128 ymm14, ymm13, ymm12, 0x20
-                 vperm2f128 ymm13, ymm13, ymm12, 0x31
-                 vmovupd [r8 + 64*\\v], ymm14
-                 vmovupd [r8 + 64*\\v + 32], ymm13"
-            );
-        )+
-        /// Down by 2, for 1 vector of outputs, 2 and so on.
-        const DOWN: &[Kernel<windowed::Call>] = &[$($down),+];
-        /// Up by 2.
-        const UP: &[Kernel<windowed::Call>] = &[$($up),+];
+/// The kernels on vectors of 4 numbers for a stage of this many taps besides the middle one. Two groups gain on
+/// processors that read as many inputs in a cycle as they multiply, and take as long as one on those that
+/// read more; but the second one begins and ends later, which counts where there are few vectors or rows.
+pub fn windowed(taps: usize) -> Option<windowed::Kernels> {
+    const ALONE: windowed::Kernels = windowed::Kernels {
+        lanes: 4,
+        down: &one_group::DOWN,
+        up: &one_group::UP,
+        others: &TAKEN,
     };
+    const GROUPED: windowed::Kernels = windowed::Kernels {
+        down: &joined(one_group::DOWN, two_groups::DOWN, 8),
+        up: &joined(one_group::UP, two_groups::UP, 8),
+        ..ALONE
+    };
+    match taps {
+        0..4 => None,
+        4..16 => Some(ALONE),
+        16.. => Some(GROUPED),
+    }
 }
-
-/// The kernels of the windowed stages.
-pub const WINDOWED: windowed::Kernels = windowed::Kernels {
-    lanes: 4,
-    down: DOWN,
-    up: UP,
-    others: &TAKEN,
-};
 
 /// The lanes that take each of the first three rows, and each of the last three, all bits set.
 static TAKEN: [u64; 24] = {
@@ -147,23 +54,6 @@ static TAKEN: [u64; 24] = {
     }
     out
 };
-
-// Twelve sums take the two fused operations that a processor starts in a cycle for longer than one of
-// them takes, and leave the registers for the row and the input.
-windowed_both! {
-    down_1 up_1 "0",
-    down_2 up_2 "0, 1",
-    down_3 up_3 "0, 1, 2",
-    down_4 up_4 "0, 1, 2, 3",
-    down_5 up_5 "0, 1, 2, 3, 4",
-    down_6 up_6 "0, 1, 2, 3, 4, 5",
-    down_7 up_7 "0, 1, 2, 3, 4, 5, 6",
-    down_8 up_8 "0, 1, 2, 3, 4, 5, 6, 7",
-    down_9 up_9 "0, 1, 2, 3, 4, 5, 6, 7, 8",
-    down_10 up_10 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9",
-    down_11 up_11 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
-    down_12 up_12 "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11"
-}
 
 /// A level's two fused steps, y = (x₁ + ax) − ay₁, the output in the place of x1.
 macro_rules! level {
@@ -642,7 +532,7 @@ paths_each! {
 }
 
 /// How the sections of this many signals lie in vectors.
-const fn several(vectors: usize, signals: usize) -> Rows {
+pub const fn several(vectors: usize, signals: usize) -> Rows {
     Rows {
         vectors,
         lanes: 4 / signals,
@@ -736,32 +626,33 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
 }
 
 // The kernels by their sections and signals, each with the outputs of its last section and the vector where this lies.
-direct_in_1!(halves_256: direct_1_of_2 low 0 (1), direct_2_of_2 high 0 (1 1));
-direct_in_2!(halves_256: direct_3_of_2 high 0 (1 1 1), direct_4_of_2 high 1 (1 1 1 1));
-direct_in_3!(halves_256 merged: direct_5_of_2 high 1 (1 1 1 1 1), direct_6_of_2 high 2 (1 1 1 1 1 1));
-direct_in_1!(whole_256: direct_1_of_4 all 0 (1));
-direct_in_2!(whole_256: direct_2_of_4 all 1 (1 1));
-direct_in_3!(whole_256 merged: direct_3_of_4 all 2 (1 1 1));
-transposed_in_1!(halves_256: transposed_1_of_2 low 0 (1), transposed_2_of_2 high 0 (1 1));
-transposed_in_2!(halves_256: transposed_3_of_2 high 0 (1 1 1), transposed_4_of_2 high 1 (1 1 1 1));
-transposed_in_3!(halves_256: transposed_5_of_2 high 1 (1 1 1 1 1), transposed_6_of_2 high 2 (1 1 1 1 1 1));
+// The samples of four signals come for two steps at once where that takes less time.
+direct_in_1!(halves_256 r16 ones: direct_1_of_2 low 0 (1), direct_2_of_2 high 0 (1 1));
+direct_in_2!(halves_256 r16 ones: direct_3_of_2 high 0 (1 1 1), direct_4_of_2 high 1 (1 1 1 1));
+direct_in_3!(halves_256 r16 ones: direct_5_of_2 high 1 (1 1 1 1 1), direct_6_of_2 high 2 (1 1 1 1 1 1));
+direct_in_1!(whole_256 r16 pairs: direct_1_of_4 all 0 (1));
+direct_in_2!(whole_256 r16 pairs: direct_2_of_4 all 1 (1 1));
+direct_in_3!(whole_256 r16 ones: direct_3_of_4 all 2 (1 1 1));
+transposed_in_1!(halves_256 r16 ones: transposed_1_of_2 low 0 (1), transposed_2_of_2 high 0 (1 1));
+transposed_in_2!(halves_256 r16 ones: transposed_3_of_2 high 0 (1 1 1), transposed_4_of_2 high 1 (1 1 1 1));
+transposed_in_3!(halves_256 r16 ones: transposed_5_of_2 high 1 (1 1 1 1 1), transposed_6_of_2 high 2 (1 1 1 1 1 1));
 transposed_in_4!(
-    halves_256 merged:
+    halves_256 r16 ones:
     transposed_7_of_2 high 2 (1 1 1 1 1 1 1),
     transposed_8_of_2 high 3 (1 1 1 1 1 1 1 1)
 );
-transposed_in_1!(whole_256: transposed_1_of_4 all 0 (1));
-transposed_in_2!(whole_256: transposed_2_of_4 all 1 (1 1));
-transposed_in_3!(whole_256: transposed_3_of_4 all 2 (1 1 1));
-transposed_in_4!(whole_256 merged: transposed_4_of_4 all 3 (1 1 1 1));
-variable_in_1!(halves_256: variable_1_of_2 low 0 (1), variable_2_of_2 high 0 (1 1));
-variable_in_2!(halves_256: variable_3_of_2 high 0 (1 1 1), variable_4_of_2 high 1 (1 1 1 1));
-variable_in_3!(halves_256: variable_5_of_2 high 1 (1 1 1 1 1), variable_6_of_2 high 2 (1 1 1 1 1 1));
-variable_in_4!(halves_256 merged: variable_7_of_2 high 2 (1 1 1 1 1 1 1), variable_8_of_2 high 3 (1 1 1 1 1 1 1 1));
-variable_in_1!(whole_256: variable_1_of_4 all 0 (1));
-variable_in_2!(whole_256: variable_2_of_4 all 1 (1 1));
-variable_in_3!(whole_256: variable_3_of_4 all 2 (1 1 1));
-variable_in_4!(whole_256 merged: variable_4_of_4 all 3 (1 1 1 1));
+transposed_in_1!(whole_256 r16 pairs: transposed_1_of_4 all 0 (1));
+transposed_in_2!(whole_256 r16 pairs: transposed_2_of_4 all 1 (1 1));
+transposed_in_3!(whole_256 r16 ones: transposed_3_of_4 all 2 (1 1 1));
+transposed_in_4!(whole_256 r16 ones: transposed_4_of_4 all 3 (1 1 1 1));
+variable_in_1!(halves_256 r16 ones: variable_1_of_2 low 0 (1), variable_2_of_2 high 0 (1 1));
+variable_in_2!(halves_256 r16 ones: variable_3_of_2 high 0 (1 1 1), variable_4_of_2 high 1 (1 1 1 1));
+variable_in_3!(halves_256 r16 ones: variable_5_of_2 high 1 (1 1 1 1 1), variable_6_of_2 high 2 (1 1 1 1 1 1));
+variable_in_4!(halves_256 r16 ones: variable_7_of_2 high 2 (1 1 1 1 1 1 1), variable_8_of_2 high 3 (1 1 1 1 1 1 1 1));
+variable_in_1!(whole_256 r16 ones: variable_1_of_4 all 0 (1));
+variable_in_2!(whole_256 r16 ones: variable_2_of_4 all 1 (1 1));
+variable_in_3!(whole_256 r16 ones: variable_3_of_4 all 2 (1 1 1));
+variable_in_4!(whole_256 r16 ones: variable_4_of_4 all 3 (1 1 1 1));
 
 /// Up to two sections in half a vector, up to four in one, and up to eight in two.
 const TWO: Rows = Rows {

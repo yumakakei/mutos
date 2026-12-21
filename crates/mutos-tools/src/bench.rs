@@ -48,8 +48,8 @@ options:
     --time MS       the least time of each timed run, in milliseconds (1)
     --block N       the samples of a block that the parts running on blocks take (512)
     --level NAMES   the levels at which the parts with kernels run, of those that this
-                    processor has: portable, neon, avx2, avx512 and avx512-halves, with
-                    commas between them, or all (the one that plans take)
+                    processor has: portable, neon, avx2, avx512, avx512-halves and
+                    avx512-slowed, with commas between them, or all (the one that plans take)
     --json PATH     the results as JSON, written to PATH beside the table
     --help          this text";
 

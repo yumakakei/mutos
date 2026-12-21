@@ -18,9 +18,9 @@ use crate::arch::Set;
 
 /// A level that this processor has: the portable forms in Rust alone, which are the reference of the
 /// others, or the kernels for a set of instructions, `neon` on AArch64, `avx2` for x86-64-v3 and, for
-/// x86-64-v4, `avx512` and `avx512-halves`, the latter for processors that run vectors of 512 bits in
-/// two halves. There is no value for a level that the processor does not have, so that who holds one may
-/// run its kernels.
+/// x86-64-v4, `avx512`, `avx512-halves` for processors on which vectors of 512 bits do no more arithmetic
+/// than those of 256, and `avx512-slowed` for those whose clock falls for them. There is no value for a
+/// level that the processor does not have, so that who holds one may run its kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Level(Set);
 

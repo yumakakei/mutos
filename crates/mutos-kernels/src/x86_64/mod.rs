@@ -9,9 +9,12 @@
 //! The kernels for x86-64: functions of `extern "sysv64"`, the same on every system.
 
 #[macro_use]
+mod halfbands;
+#[macro_use]
 mod signals;
 mod avx2;
 mod avx512;
+mod avx512vl;
 mod side_by_side;
 mod wide;
 
@@ -28,11 +31,14 @@ pub enum Set {
     Portable,
     /// x86-64-v3's AVX2 and FMA.
     Avx2,
-    /// x86-64-v4's AVX-512 F, BW, CD, DQ and VL besides, for processors that run vectors of 512 bits whole.
+    /// x86-64-v4's AVX-512 F, BW, CD, DQ and VL besides, for processors that gain by vectors of 512 bits.
     Avx512,
-    /// The same instructions, for processors that run such vectors in two halves: AVX2's kernels, but where those of
-    /// AVX-512 take less time there too.
+    /// The same instructions, for processors on which such vectors do no more arithmetic in a cycle than those of 256
+    /// bits ([`Wide::Halves`]): vectors of 256 bits for the recursive filters, as far as the registers go.
     Avx512Halves,
+    /// The same instructions, for processors whose clock falls for vectors of 512 bits ([`Wide::Slowed`]): such vectors
+    /// where most of what a kernel works on stays in registers, and AVX2's kernels elsewhere.
+    Avx512Slowed,
 }
 
 impl Set {
@@ -50,15 +56,33 @@ impl Set {
     }
 
     /// The sets of a processor that has x86-64-v3 or not, and x86-64-v4 with vectors of 512 bits of a kind or not,
-    /// the most preferred last. Both sets for AVX-512 serve wherever one does, so that every processor that
-    /// has it can test and time both.
+    /// the most preferred last. All sets for AVX-512 serve wherever one does, so that every processor that
+    /// has it can test and time them all.
     fn preferred(v3: bool, v4: Option<Wide>) -> &'static [Self] {
         match v4 {
             None if v3 => &[Self::Portable, Self::Avx2],
             None => &[Self::Portable],
-            Some(Wide::Whole) => &[Self::Portable, Self::Avx2, Self::Avx512Halves, Self::Avx512],
-            Some(Wide::Halves) => &[Self::Portable, Self::Avx2, Self::Avx512, Self::Avx512Halves],
-            Some(Wide::Few) => &[Self::Portable, Self::Avx512, Self::Avx512Halves, Self::Avx2],
+            Some(Wide::Whole) => &[
+                Self::Portable,
+                Self::Avx2,
+                Self::Avx512Halves,
+                Self::Avx512Slowed,
+                Self::Avx512,
+            ],
+            Some(Wide::Halves) => &[
+                Self::Portable,
+                Self::Avx2,
+                Self::Avx512Slowed,
+                Self::Avx512,
+                Self::Avx512Halves,
+            ],
+            Some(Wide::Slowed) => &[
+                Self::Portable,
+                Self::Avx2,
+                Self::Avx512Halves,
+                Self::Avx512,
+                Self::Avx512Slowed,
+            ],
         }
     }
 
@@ -69,15 +93,17 @@ impl Set {
             Self::Avx2 => "avx2",
             Self::Avx512 => "avx512",
             Self::Avx512Halves => "avx512-halves",
+            Self::Avx512Slowed => "avx512-slowed",
         }
     }
 
     /// The kernels of a windowed halfband stage of this many taps besides the middle one.
     pub fn windowed(self, taps: usize) -> Option<windowed::Kernels> {
         match self {
-            Self::Avx512 | Self::Avx512Halves if taps >= 8 => Some(avx512::WINDOWED),
-            Self::Avx512 | Self::Avx512Halves | Self::Avx2 if taps >= 4 => Some(avx2::WINDOWED),
-            _ => None,
+            Self::Portable => None,
+            Self::Avx2 => avx2::windowed(taps),
+            Self::Avx512 | Self::Avx512Halves => avx512::windowed(taps),
+            Self::Avx512Slowed => avx512::windowed_by_few_reads(taps),
         }
     }
 
@@ -91,7 +117,7 @@ impl Set {
     pub fn cascade(self, structure: Structure) -> Option<cascade::Kernels> {
         match self {
             Self::Portable => None,
-            Self::Avx2 | Self::Avx512Halves => Some(avx2::cascade(structure)),
+            Self::Avx2 | Self::Avx512Halves | Self::Avx512Slowed => Some(avx2::cascade(structure)),
             Self::Avx512 => Some(avx512::cascade(structure)),
         }
     }
@@ -99,19 +125,21 @@ impl Set {
     /// The kernels of the sections of a cascade of so many for this many signals side by side, where they take less
     /// time than those for fewer.
     pub fn signals(self, structure: Structure, signals: usize, sections: usize) -> Option<several::Kernels> {
-        // In halves, vectors of 512 bits gain only where AVX2 has too few registers for the sections, and its kernels
-        // would take some of them after the others.
-        let many = match (structure, signals) {
-            (Structure::DirectI, 2) => sections > 6,
-            (_, 2) => false,
-            _ => sections > 4,
+        // For AVX-512, vectors of 256 bits serve where one of them has room for all sections, or up to four of them
+        // where vectors of 512 bits do no more arithmetic.
+        let narrow = match self {
+            Self::Portable => return None,
+            Self::Avx2 => return avx2::signals(structure, signals, sections),
+            Self::Avx512 | Self::Avx512Slowed => 4 / signals,
+            Self::Avx512Halves => 16 / signals,
         };
-        match self {
-            Self::Portable => None,
-            Self::Avx512 => avx512::signals(structure, signals),
-            Self::Avx512Halves if many => avx512::signals(structure, signals),
-            Self::Avx2 | Self::Avx512Halves => avx2::signals(structure, signals, sections),
-        }
+        let (narrower, wider) = (
+            avx512vl::signals(structure, signals)?,
+            avx512::signals(structure, signals)?,
+        );
+        Some(core::array::from_fn(|index| {
+            if index < narrow { narrower[index] } else { wider[index] }
+        }))
     }
 }
 
@@ -130,12 +158,12 @@ mod tests {
             (true, None, Set::Avx2),
             (true, Some(Wide::Whole), Set::Avx512),
             (true, Some(Wide::Halves), Set::Avx512Halves),
-            (true, Some(Wide::Few), Set::Avx2),
+            (true, Some(Wide::Slowed), Set::Avx512Slowed),
         ] {
             let sets = Set::preferred(v3, v4);
             assert_eq!(sets.first(), Some(&Set::Portable), "the reference comes first");
             assert_eq!(sets.last(), Some(&best), "with x86-64-v3 {v3} and x86-64-v4 {v4:?}");
-            assert_eq!(sets.len(), 1 + usize::from(v3) + 2 * usize::from(v4.is_some()));
+            assert_eq!(sets.len(), 1 + usize::from(v3) + 3 * usize::from(v4.is_some()));
         }
     }
 }

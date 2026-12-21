@@ -8,9 +8,10 @@
 
 //! That the kernels take what they are for: where they leave the samples to the portable form for nothing, the
 //! results are the same and the time alone tells, so that the tests of the results do not. And that they
-//! leave them where a rule for the states has work to do.
+//! leave them where a rule for the states has work to do. The kernels of the windowed halfbands, of which there
+//! is one for each number of vectors, are compared with the plain sums for every one of them.
 
-use super::{Cascade, Signals, paths};
+use super::{Cascade, Signals, Windowed, paths};
 use crate::flush::{Flush, Nonfinite};
 use crate::iir::{Section, Structure};
 use crate::level::Level;
@@ -219,7 +220,7 @@ fn the_kernels_of_several_signals_take_noise_and_silence() {
 /// The most signals that this level's kernels run side by side.
 fn widest(level: Level) -> usize {
     match level.name() {
-        "avx512" | "avx512-halves" | "avx2" => 4,
+        "avx512" | "avx512-halves" | "avx512-slowed" | "avx2" => 4,
         _ => 2,
     }
 }
@@ -281,6 +282,74 @@ fn the_kernels_of_the_paths_take_noise_and_silence() {
                     USUAL,
                 );
                 assert!(!taken && sections == before, "{what} from a small state");
+            }
+        }
+    }
+}
+
+/// The sums of a windowed stage without its middle input, `taps` being those of the inputs from the oldest on, whose
+/// inputs begin `stride` numbers after those of the output before and lie as far apart.
+fn sums(taps: &[f64], inputs: &[f64], stride: usize, count: usize) -> Vec<f64> {
+    (0..count)
+        .map(|output| {
+            let inputs = inputs[stride * output..].iter().step_by(stride);
+            taps.iter()
+                .zip(inputs)
+                .fold(0.0, |sum, (&tap, &input)| tap.mul_add(input, sum))
+        })
+        .collect()
+}
+
+/// Whether two outputs are the same bits, or both of them no number.
+fn same(one: &[f64], other: &[f64]) -> bool {
+    one.len() == other.len()
+        && one
+            .iter()
+            .zip(other)
+            .all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan())
+}
+
+#[test]
+fn the_kernels_of_the_windowed_stages_give_the_plain_sums() {
+    const STRIDE: usize = Windowed::STRIDE;
+    // An output reaches no further back than its oldest input, and no further on than its newest, whatever else its
+    // vector takes: an input that is not finite reaches the outputs that take it alone.
+    let mut inputs = noise(2 * STRIDE * 300);
+    inputs[STRIDE * 95] = f64::NAN;
+    inputs[STRIDE * 211] = f64::INFINITY;
+    let middle = noise(STRIDE * 200);
+    for level in Level::available() {
+        // From fewer inputs than a vector has lanes to more than the groups of vectors run ahead of each other.
+        for count in [2, 4, 6, 8, 14, 16, 18, 30, 32, 34, 48, 80] {
+            let taps = noise(count);
+            let windowed = Windowed::new(level, &taps).expect("its memory");
+            let Some(windowed) = windowed else {
+                assert!(
+                    count < 4 || level.name() == "portable",
+                    "{} and {count} inputs",
+                    level.name()
+                );
+                continue;
+            };
+            let in_turn: Vec<f64> = (0..count).map(|age| taps[(count - 1).abs_diff(2 * age)]).collect();
+            for outputs in 1..=140 {
+                let what = format!("{} with {count} inputs, {outputs} outputs", level.name());
+                let mut out = vec![0.0; outputs];
+                windowed.down(&inputs, &middle, &mut out);
+                let mut plain = sums(&in_turn, &inputs, STRIDE, outputs);
+                for (sum, &middle) in plain.iter_mut().zip(middle.iter().step_by(STRIDE)) {
+                    *sum = taps[0].mul_add(middle, *sum);
+                }
+                assert!(same(&out, &plain), "down by {what}");
+                let mut out = vec![0.0; 2 * outputs];
+                windowed.up(&inputs, &middle, &mut out);
+                let sums = sums(&in_turn, &inputs, 1, outputs);
+                let plain: Vec<f64> = sums
+                    .iter()
+                    .zip(&middle)
+                    .flat_map(|(&sum, &middle)| [2.0 * sum, middle])
+                    .collect();
+                assert!(same(&out, &plain), "up by {what}");
             }
         }
     }
