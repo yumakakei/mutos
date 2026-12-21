@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! `mutos-tools bench` as a program: every part runs once, the table and the JSON give each a time
+//! above 0, a filter takes the parts that it names, and arguments that it does not take are
+//! refused. How long the parts take is not checked, as it differs with the machine.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+/// The program with these arguments.
+fn run(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mutos-tools"))
+        .args(arguments)
+        .output()
+        .expect("the program")
+}
+
+/// The values of a key in the JSON that the program writes: a line for each measurement.
+fn values(json: &str, key: &str) -> Vec<String> {
+    json.lines()
+        .filter_map(|line| line.split_once(&format!("\"{key}\": ")))
+        .map(|(_, rest)| rest.trim_start_matches('"').to_owned())
+        .map(|rest| {
+            let end = rest.find(['"', ',', '}']).unwrap_or(rest.len());
+            rest[..end].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn every_part_runs_and_is_timed() {
+    let json = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bench.json");
+    let path = json.to_str().expect("a path of characters");
+    let output = run(&[
+        "bench",
+        "--samples",
+        "1",
+        "--time",
+        "0",
+        "--block",
+        "16",
+        "--json",
+        path,
+    ]);
+    let table = String::from_utf8(output.stdout).expect("a table");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = std::fs::read_to_string(&json).expect("the JSON");
+    let (heading, text) = text.split_once("\"measurements\": [").expect("the measurements");
+    let reference: f64 = values(heading, "median")[0].parse().expect("a time");
+    assert!(reference > 0.0 && reference.is_finite(), "{reference}");
+    let names = values(text, "name");
+    for kind in [
+        "sum ",
+        "fft complex ",
+        "fft real ",
+        "fft real inverse ",
+        "halfband windowed ",
+        "halfband elliptic ",
+        "iir direct form I ",
+        "iir state variable ",
+    ] {
+        assert!(names.iter().any(|name| name.starts_with(kind)), "{kind}");
+        assert!(table.contains(kind), "{kind}");
+    }
+    let medians: Vec<f64> = values(text, "median")
+        .iter()
+        .map(|value| value.parse().expect("a time"))
+        .collect();
+    assert_eq!(medians.len(), names.len());
+    assert!(
+        medians.iter().all(|&median| median > 0.0 && median.is_finite()),
+        "{medians:?}"
+    );
+}
+
+#[test]
+fn a_filter_takes_the_parts_it_names() {
+    let output = run(&["bench", "--samples", "1", "--time", "0", "--filter", "fft real 64"]);
+    let table = String::from_utf8(output.stdout).expect("a table");
+    assert!(output.status.success());
+    // Two lines of heading, the part's, and the reference loop's.
+    let lines: Vec<&str> = table.lines().skip(2).collect();
+    assert_eq!(lines.len(), 2, "{table}");
+    assert!(lines[0].starts_with("fft real 64 "), "{table}");
+    assert!(lines[1].starts_with("reference loop: "), "{table}");
+    let output = run(&["bench", "--filter", "no such part"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn arguments_it_does_not_take_are_refused() {
+    for arguments in [
+        &["bench", "--samples", "0"][..],
+        &["bench", "--fast"],
+        &["unknown"],
+        &[],
+    ] {
+        assert_eq!(run(arguments).status.code(), Some(2), "{arguments:?}");
+    }
+    let output = run(&["bench", "--help"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("--filter"));
+}

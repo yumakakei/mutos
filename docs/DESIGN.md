@@ -361,7 +361,7 @@ Verification is divided into two layers.
   - **No intrinsics (`core::arch`).** The portable forms leave optimization to the compiler, and the hand-written forms show exactly the instructions that they execute.
   - The parts in C, C++, C# and Swift (the frontends, the layout checks, the host of AUv3) hold no assembly.
   - **`.S` files** are allowed only where a naked function cannot do (none so far). They would then follow kiral's build.rs.
-  - Each kernel first has a portable form in Rust (its reference). A form in assembly is added only with **a measurement showing the portable form slower** (made in the dist profile, §9), and is tested against the reference at each level of instruction set.
+  - Each kernel first has a portable form in Rust (its reference). A form in assembly is added only with **a measurement showing the portable form slower**, made with `mutos-tools bench` in the dist profile (§9), and is tested against the reference at each level of instruction set.
   - Assembly pays most in resampling, the FFT and partitioned convolution, and the filters of oversampling. Sums and gains are bound by memory, and the compiler's automatic vectorization usually suffices for them.
 - **Unsafe code:** a call of assembly or of an operating system's function is one operation in one unsafe block, with a comment that says why it is sound. Crates that need no unsafe code forbid it at their roots.
 - **Lints:** those of kiral (`missing_docs`, `clippy::pedantic`, `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block`, `as_conversions` and others denied).
@@ -792,7 +792,7 @@ crates/
   mutos-plugin-host/    the executable that hosts plugins (in an isolated process), the ABIs of CLAP, VST3 and AUv2 declared by hand in Rust
   mutos-project/        reading and writing project files
   mutos-media/          importing media: telling formats, decoders, taking audio tracks out of containers (§11.5)
-  mutos-tools/          tools without a user interface: export (mutos-tools render), checks, benchmarks
+  mutos-tools/          tools without a user interface: export (mutos-tools render), checks, benchmarks (mutos-tools bench)
   mutos-canvas/         layout, hit testing, display lists, accessibility trees
   mutos-capi/           the C ABI for the frontends
 ci/                     setup.sh, rust.sh, targets.sh, reuse.sh, fuzz.sh, python.sh: the scripts of the CI

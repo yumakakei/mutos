@@ -20,5 +20,8 @@ publish.workspace = true
 name = "mutos-tools"
 path = "src/main.rs"
 
+[dependencies]
+mutos-kernels = { path = "../mutos-kernels" }
+
 [lints]
 workspace = true

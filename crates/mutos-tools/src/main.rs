@@ -9,15 +9,19 @@
 //! `mutos-tools`, the tools of MUTOS without a user interface: rendering a project to a file
 //! (`mutos-tools render`), checks and benchmarks (docs/DESIGN.md §12).
 //!
-//! No command exists yet: `render` comes with the engine, in milestone M3 (docs/DESIGN.md §14).
+//! `bench` times the shared computational parts; `render` comes with the engine, in milestone M3
+//! (docs/DESIGN.md §14).
 #![forbid(unsafe_code)]
+
+mod bench;
 
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage: mutos-tools <command> [options]
 
-No command exists yet.";
+commands:
+    bench   times the shared computational parts (mutos-tools bench --help)";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -26,6 +30,23 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
+        [command, rest @ ..] if command == "bench" => match bench::options(rest) {
+            Ok(None) => {
+                println!("{}", bench::USAGE);
+                ExitCode::SUCCESS
+            }
+            Ok(Some(options)) => match bench::bench(&options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(error) => {
+                eprintln!("error: {error}\n\n{}", bench::USAGE);
+                ExitCode::from(2)
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)

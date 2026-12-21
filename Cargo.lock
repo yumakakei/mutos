@@ -73,3 +73,6 @@ version = "0.1.0"
 [[package]]
 name = "mutos-tools"
 version = "0.1.0"
+dependencies = [
+ "mutos-kernels",
+]

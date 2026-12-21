@@ -29,6 +29,12 @@
 /// every element is summed apart from the others.
 const PASS: usize = 64;
 
+/// A pass's partial sums on the stack, at a cache line's start: a processor's wide loads and
+/// stores then never straddle two lines, whatever the stack's place, which changes from one run of a
+/// program to the next.
+#[repr(align(64))]
+struct Aligned([f64; PASS]);
+
 /// The number of the first inputs that the left subtree of the tree over `n` inputs sums: ⌈n/2⌉ for
 /// `n` of 2 or more, and 0 for none and for one input, which no addition sums.
 #[must_use]
@@ -71,15 +77,29 @@ fn node(inputs: &[&[f64]], start: usize, out: &mut [f64]) {
     match inputs {
         [] => out.fill(0.0),
         [only] => out.copy_from_slice(&only[start..end]),
+        [left, right] => {
+            for ((sum, left), right) in out.iter_mut().zip(&left[start..end]).zip(&right[start..end]) {
+                *sum = *left + *right;
+            }
+        }
         _ => {
             let (left, right) = inputs.split_at(left_size(inputs.len()));
             node(left, start, out);
-            let mut right_sums = [0.0; PASS];
-            let right_sums = &mut right_sums[..out.len()];
-            node(right, start, right_sums);
-            for (sum, right_sum) in out.iter_mut().zip(right_sums.iter()) {
-                *sum += *right_sum;
+            if let [only] = right {
+                add(out, &only[start..end]);
+            } else {
+                let mut right_sums = Aligned([0.0; PASS]);
+                let right_sums = &mut right_sums.0[..out.len()];
+                node(right, start, right_sums);
+                add(out, right_sums);
             }
         }
+    }
+}
+
+/// Adds the right subtree's sums to the left's.
+fn add(sums: &mut [f64], right_sums: &[f64]) {
+    for (sum, right_sum) in sums.iter_mut().zip(right_sums) {
+        *sum += *right_sum;
     }
 }

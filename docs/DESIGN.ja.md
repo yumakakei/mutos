@@ -361,7 +361,7 @@ MUTOS（**MU**sic **TO**pology **S**ystem）は，信号の流れを有向グラ
   - **intrinsics（`core::arch`）は使わない．** portable 版は最適化をコンパイラーに任せ，手書きの実装は実行する命令を正確に示す．
   - C，C++，C#，Swift の部分（フロントエンド，ABI のレイアウトの検査，AUv3 のホスト）には，アセンブリを置かない．
   - **`.S` ファイル**は，naked 関数でできない場合に限って認める（今のところ該当するものはない）．その場合は kiral の build.rs の方式に従う．
-  - 各カーネルには，まず portable な Rust 版（参照実装）を書く．アセンブリ版は，**portable 版のほうが遅いという測定**（dist のプロファイルで行う，§9）があって初めて追加し，命令セットのレベルごとに参照実装と突き合わせてテストする．
+  - 各カーネルには，まず portable な Rust 版（参照実装）を書く．アセンブリ版は，**portable 版のほうが遅いという測定**（dist のプロファイルの `mutos-tools bench` で行う，§9）があって初めて追加し，命令セットのレベルごとに参照実装と突き合わせてテストする．
   - アセンブリが効きやすいのは，リサンプリング，FFT と分割畳み込み，オーバーサンプリング用のフィルターである．合算やゲインの処理はメモリで律速するので，コンパイラーの自動ベクトル化で足りることが多い．
 - **unsafe の扱い：** アセンブリや OS の関数の呼び出しは，1 つの unsafe ブロックにつき 1 つの操作とし，なぜ健全かをコメントに書く．unsafe を必要としないクレートは，ルートで unsafe を forbid する．
 - **lint：** kiral と同じものを使う（`missing_docs`，`clippy::pedantic`，`undocumented_unsafe_blocks`，`multiple_unsafe_ops_per_block`，`as_conversions` などを deny）．
@@ -792,7 +792,7 @@ crates/
   mutos-plugin-host/    プラグインをホストする実行ファイル（隔離したプロセスで動く）．CLAP，VST3，AUv2 の ABI を Rust で手で宣言する
   mutos-project/        プロジェクトファイルの読み書き
   mutos-media/          素材のインポート：形式の判定，デコーダー，コンテナからのオーディオトラックの取り出し（§11.5）
-  mutos-tools/          UI のないツール：書き出し（mutos-tools render），検証，ベンチマーク
+  mutos-tools/          UI のないツール：書き出し（mutos-tools render），検証，ベンチマーク（mutos-tools bench）
   mutos-canvas/         レイアウト，当たり判定，描画リスト，アクセシビリティツリー
   mutos-capi/           フロントエンド向けの C ABI
 ci/                     setup.sh，rust.sh，targets.sh，reuse.sh，fuzz.sh，python.sh：CI のスクリプト

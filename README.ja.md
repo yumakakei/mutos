@@ -22,7 +22,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 現状
 
-計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．`mutos-kernels` には 4 つの部品が入りました．すべてのミキサーが使う固定形の二分木による合算，任意の長さの離散フーリエ変換（複素と実数），double-double で設計する Kaiser 窓と楕円のハーフバンドの段を重ねた 2 のべき乗倍のリサンプリング，そして IIR フィルターです．IIR フィルターはセクションのカスケードを直接形 I，転置直接形 II，状態変数フィルターのいずれかで実行し，RBJ の Cookbook，Vicanek の整合の設計，あるいは任意の次数の Butterworth，Chebyshev，楕円，Bessel，Linkwitz–Riley の原型から設計します．どれも誤差の上界を持ち，テストでその上界に収まることを確かめ，プッシュのたびと 1 日に 1 回，libFuzzer でファズしています．次は，アセンブリの形を加えるかを決める，部品の測定です．ほかの 17 個のクレートはまだ空で，その周りに，プロジェクトの lint の設定，ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
+計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．`mutos-kernels` には 4 つの部品が入りました．すべてのミキサーが使う固定形の二分木による合算，任意の長さの離散フーリエ変換（複素と実数），double-double で設計する Kaiser 窓と楕円のハーフバンドの段を重ねた 2 のべき乗倍のリサンプリング，そして IIR フィルターです．IIR フィルターはセクションのカスケードを直接形 I，転置直接形 II，状態変数フィルターのいずれかで実行し，RBJ の Cookbook，Vicanek の整合の設計，あるいは任意の次数の Butterworth，Chebyshev，楕円，Bessel，Linkwitz–Riley の原型から設計します．どれも誤差の上界を持ち，テストでその上界に収まることを確かめ，プッシュのたびと 1 日に 1 回，libFuzzer でファズしています．`mutos-tools bench` が dist のプロファイルで部品の時間を測り，アセンブリの形を加えるかをこれで決めます．ほかの 17 個のクレートはまだ空で，その周りに，プロジェクトの lint の設定，ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 | `mutos-mixer` | ミキサー（ステレオ，将来は立体音響） | M3 |
 | `mutos-nodes` | 組み込みのノード | M3，M8 |
 | `mutos-media` | 素材の読み込み（WAV と BW64，続いて FLAC と MP3） | M3，M8 |
-| `mutos-tools` | UI のないツール（プロジェクトのファイルへの書き出し，検査，ベンチマーク） | M3 以降 |
+| `mutos-tools` | UI のないツール（共有の部品のベンチマーク，プロジェクトのファイルへの書き出し，検査） | M1，M3 |
 | `mutos-prerender` | バックグラウンドでのプリレンダー | M4 |
 | `mutos-io` | オーディオデバイス（WASAPI，ASIO，Core Audio，PipeWire，ALSA） | M5 |
 | `mutos-ipc` | プラグインをホストするプロセスとの通信 | M6 |

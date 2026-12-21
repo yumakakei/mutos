@@ -1,0 +1,701 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! `mutos-tools bench`: how long the shared computational parts take to run, the measurement that
+//! says whether a part gains by a form in assembly (docs/DESIGN.md §7). It is made in the dist
+//! profile, that of the distributed builds:
+//!
+//! ```text
+//! cargo run --locked --profile dist -p mutos-tools -- bench
+//! ```
+//!
+//! Only running is measured, as plans are made off the audio thread (docs/ALGORITHMS.md §1). The
+//! inputs are noise from a fixed seed, the same in every run. Each part first finds how many calls
+//! take the least time asked together; then every part is timed for that many calls, in turn, the
+//! number of times asked, and each time divided by the units that it made: the median and the
+//! quartiles, which a slow moment of the machine moves little.
+
+use std::fmt::Write as _;
+use std::hint::black_box;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use mutos_kernels::fft::{Complex, ComplexFft, RealFft};
+use mutos_kernels::halfband::{self, Decimator, Flush, Interpolator, Kind, Nonfinite};
+use mutos_kernels::iir::prototype::butterworth;
+use mutos_kernels::iir::transform::{Band, sections};
+use mutos_kernels::iir::{self, Filter, Structure};
+use mutos_kernels::sum::tree_sum;
+
+/// What the command prints of itself.
+pub const USAGE: &str = "\
+usage: mutos-tools bench [options]
+
+Times the shared computational parts, built with the dist profile:
+    cargo run --locked --profile dist -p mutos-tools -- bench
+
+options:
+    --filter TEXT   only the parts whose names contain TEXT
+    --samples N     how many times each part is timed (31)
+    --time MS       the least time of each timed run, in milliseconds (1)
+    --block N       the samples of a block that the parts running on blocks take (512)
+    --json PATH     the results as JSON, written to PATH beside the table
+    --help          this text";
+
+/// What a measurement is made with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    /// Only the parts whose names contain this.
+    pub filter: String,
+    /// How many times each part is timed.
+    pub samples: usize,
+    /// The least time of a timed run.
+    pub least: Duration,
+    /// The samples of a block.
+    pub block: usize,
+    /// Where the results go as JSON.
+    pub json: Option<PathBuf>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            filter: String::new(),
+            samples: 31,
+            least: Duration::from_millis(1),
+            block: 512,
+            json: None,
+        }
+    }
+}
+
+/// The options of a command line's arguments after `bench`, `None` where they ask for the usage.
+pub fn options(arguments: &[String]) -> Result<Option<Options>, String> {
+    let mut options = Options::default();
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let mut value = || {
+            arguments
+                .next()
+                .ok_or_else(|| format!("{argument} takes a value"))
+                .map(String::as_str)
+        };
+        match argument.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--filter" => value()?.clone_into(&mut options.filter),
+            "--samples" => {
+                options.samples = value()?
+                    .parse()
+                    .ok()
+                    .filter(|&samples| samples > 0)
+                    .ok_or("--samples takes a whole number of 1 or more")?;
+            }
+            "--time" => {
+                let milliseconds: f64 = value()?.parse().map_err(|_| "--time takes a number of milliseconds")?;
+                options.least = Duration::try_from_secs_f64(milliseconds / 1000.0)
+                    .map_err(|_| "--time takes a number of milliseconds of 0 or more")?;
+            }
+            "--block" => {
+                options.block = value()?
+                    .parse()
+                    .ok()
+                    .filter(|&block| block > 0)
+                    .ok_or("--block takes a whole number of 1 or more")?;
+            }
+            "--json" => options.json = Some(PathBuf::from(value()?)),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(Some(options))
+}
+
+/// A part to time: one call of `run` makes `units` units of `unit`.
+struct Part {
+    name: String,
+    unit: &'static str,
+    units: usize,
+    run: Box<dyn FnMut()>,
+}
+
+/// A part's times per unit, in nanoseconds: the median and the quartiles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measurement {
+    /// The part's name.
+    pub name: String,
+    /// What a unit is.
+    pub unit: &'static str,
+    /// The median.
+    pub median: f64,
+    /// The first quartile.
+    pub lower: f64,
+    /// The third quartile.
+    pub upper: f64,
+}
+
+/// A count as a binary64: exact below 2⁵³, and rounded once beyond.
+fn count(n: usize) -> f64 {
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    let half = |bits: u64| u32::try_from(bits & 0xFFFF_FFFF).map_or(0.0, f64::from);
+    half(n >> 32).mul_add(4_294_967_296.0, half(n))
+}
+
+/// The quantile p of sorted times, between the two nearest by linear interpolation.
+fn quantile(sorted: &[f64], p: f64) -> f64 {
+    let place = p * count(sorted.len() - 1);
+    let below = place.floor();
+    let index = (0..sorted.len())
+        .find(|&index| count(index) >= below)
+        .unwrap_or(sorted.len() - 1);
+    let next = sorted.get(index + 1).unwrap_or(&sorted[index]);
+    (place - below).mul_add(next - sorted[index], sorted[index])
+}
+
+/// How many calls of a part take the least time asked together: the count doubled from 1 until a
+/// timed run of it does.
+fn calls(part: &mut Part, least: Duration) -> usize {
+    let mut calls = 1_usize;
+    loop {
+        let start = Instant::now();
+        for _ in 0..calls {
+            (part.run)();
+        }
+        if start.elapsed() >= least || calls >= usize::MAX / 2 {
+            return calls;
+        }
+        calls *= 2;
+    }
+}
+
+/// The steps of the reference loop.
+const REFERENCE_STEPS: u32 = 20_000;
+
+/// How many times as long the reference loop's slow runs, its ninth decile, may take as its fast
+/// ones, the first, before the run is said to be unsteady.
+const UNSTEADY: f64 = 1.1;
+
+/// A fixed amount of work that takes no memory, each step waiting for the one before: Marsaglia's
+/// xorshift, so that its time follows the processor's speed and what else runs on its core.
+fn reference() {
+    let mut x = black_box(0x9E37_79B9_7F4A_7C15_u64);
+    for _ in 0..REFERENCE_STEPS {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+    }
+    black_box(x);
+}
+
+/// Times the parts, a run of each in turn as many times as asked, so that each part's runs lie
+/// spread over the whole time, and a moment when the machine did something else reaches a few of
+/// each part's rather than all of one's. Each run follows a call that is not timed, which brings the
+/// part's data back into the caches after the others'. Each turn also times the reference loop,
+/// whose times come second, in microseconds.
+fn time(parts: &mut [Part], options: &Options) -> (Vec<Measurement>, Vec<f64>) {
+    let calls: Vec<usize> = parts.iter_mut().map(|part| calls(part, options.least)).collect();
+    let mut times: Vec<Vec<f64>> = parts.iter().map(|_| Vec::with_capacity(options.samples)).collect();
+    let mut references = Vec::with_capacity(options.samples);
+    for _ in 0..options.samples {
+        reference();
+        let start = Instant::now();
+        reference();
+        references.push(start.elapsed().as_secs_f64() * 1e6);
+        for ((part, &calls), times) in parts.iter_mut().zip(&calls).zip(&mut times) {
+            (part.run)();
+            let start = Instant::now();
+            for _ in 0..calls {
+                (part.run)();
+            }
+            let made = count(calls) * count(part.units);
+            times.push(start.elapsed().as_secs_f64() * 1e9 / made);
+        }
+    }
+    let measurements = parts
+        .iter()
+        .zip(&mut times)
+        .map(|(part, times)| {
+            times.sort_by(f64::total_cmp);
+            Measurement {
+                name: part.name.clone(),
+                unit: part.unit,
+                median: quantile(times, 0.5),
+                lower: quantile(times, 0.25),
+                upper: quantile(times, 0.75),
+            }
+        })
+        .collect();
+    references.sort_by(f64::total_cmp);
+    (measurements, references)
+}
+
+/// The size of a page of memory: an address's 12 lowest bits are its place in one.
+const PAGE: usize = 4096;
+
+/// The size of a cache line.
+const LINE: usize = 64;
+
+/// A buffer that starts at its own cache line of a page, the `line`th, each of a part's buffers at
+/// another, so that where the system places the allocations, anew for each run of the program, does
+/// not reach the times. Wide loads and stores that straddle two cache lines take longer, and buffers
+/// at the same place in their pages may be taken for one another by a processor that compares
+/// addresses by their lowest 12 bits first (4K aliasing), a write to one holding up a read of the
+/// other.
+struct Buffer<T> {
+    memory: Vec<T>,
+    start: usize,
+    length: usize,
+}
+
+impl<T: Clone> Buffer<T> {
+    /// `length` copies of `value`.
+    fn new(value: T, length: usize, line: usize) -> Self {
+        let size = size_of::<T>().max(1);
+        let lines = LINE / size * line;
+        let memory = vec![value; length + PAGE / size + lines];
+        // Where no offset aligns it, `usize::MAX`, the buffer stays where it lies.
+        let page = memory.as_ptr().align_offset(PAGE);
+        let start = if page <= PAGE / size { page + lines } else { 0 };
+        Self { memory, start, length }
+    }
+
+    fn slice(&self) -> &[T] {
+        &self.memory[self.start..self.start + self.length]
+    }
+
+    fn slice_mut(&mut self) -> &mut [T] {
+        &mut self.memory[self.start..self.start + self.length]
+    }
+}
+
+/// A buffer of these elements.
+fn buffer<T: Copy + Default>(elements: &[T], line: usize) -> Buffer<T> {
+    let mut buffer = Buffer::new(T::default(), elements.len(), line);
+    buffer.slice_mut().copy_from_slice(elements);
+    buffer
+}
+
+/// Noise in [−1, 1), the same in every run, by a linear congruential generator (Knuth's MMIX
+/// constants) of which the 53 high bits are taken.
+fn noise(length: usize, seed: u64) -> Vec<f64> {
+    let mut state = seed;
+    (0..length)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let high = u32::try_from(state >> 43).unwrap_or(0);
+            let low = u32::try_from((state >> 11) & 0xFFFF_FFFF).unwrap_or(0);
+            f64::from(high).mul_add(4_294_967_296.0, f64::from(low)) * 2.0_f64.powi(-52) - 1.0
+        })
+        .collect()
+}
+
+/// Complex noise.
+fn complex_noise(length: usize, seed: u64) -> Vec<Complex> {
+    noise(2 * length, seed)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[re, im]| Complex { re, im })
+        .collect()
+}
+
+/// `engine.flush_below`'s and `engine.nonfinite_state`'s defaults, as the engine runs the parts.
+const FLUSH: Flush = Flush {
+    below: f64::from_bits((1023 - 500) << 52),
+    nonfinite: Nonfinite::Zero,
+};
+
+/// A part's call, made only where the filter takes its name.
+type Call = Box<dyn FnMut()>;
+
+/// The parts whose names the filter takes, as they are added.
+struct Collection<'a> {
+    filter: &'a str,
+    parts: Vec<Part>,
+}
+
+impl Collection<'_> {
+    /// Adds a part where the filter takes its name; its plan and buffers are made then.
+    fn add(
+        &mut self,
+        name: String,
+        unit: &'static str,
+        units: usize,
+        make: impl FnOnce() -> Result<Call, String>,
+    ) -> Result<(), String> {
+        if name.contains(self.filter) {
+            let run = make().map_err(|error| format!("{name}: {error}"))?;
+            self.parts.push(Part { name, unit, units, run });
+        }
+        Ok(())
+    }
+}
+
+/// An error of the kernels' as text.
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// The parts to time whose names the filter takes. A part whose plan cannot be made is an error.
+fn parts(options: &Options) -> Result<Vec<Part>, String> {
+    let mut parts = Collection {
+        filter: &options.filter,
+        parts: Vec::new(),
+    };
+    sums(&mut parts, options.block)?;
+    transforms(&mut parts)?;
+    halfbands(&mut parts, options.block)?;
+    filters(&mut parts, options.block)?;
+    Ok(parts.parts)
+}
+
+/// The sum of n inputs of a block by the binary tree of fixed shape.
+fn sums(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
+    for n in [2_usize, 4, 8, 16, 32, 64, 128] {
+        parts.add(format!("sum {n} inputs"), "output sample", block, || {
+            let inputs: Vec<Buffer<f64>> = (0..n)
+                .map(|index| buffer(&noise(block, 100 + u64::try_from(index).unwrap_or(0)), index + 1))
+                .collect();
+            let mut output = Buffer::new(0.0, block, 0);
+            Ok(Box::new(move || {
+                let views: Vec<&[f64]> = inputs.iter().map(Buffer::slice).collect();
+                tree_sum(black_box(&views), black_box(output.slice_mut()));
+            }))
+        })?;
+    }
+    Ok(())
+}
+
+/// The discrete Fourier transforms: of powers of 2, of lengths of radices 3 and 5 too, and of primes,
+/// which Bluestein's algorithm takes. The complex one works in place, so that each call copies its
+/// input first.
+fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
+    let zero = Complex { re: 0.0, im: 0.0 };
+    for n in [64_usize, 256, 1024, 4096, 16_384, 65_536, 480, 1000, 44_100, 1009, 4093] {
+        parts.add(format!("fft complex {n}"), "sample", n, || {
+            let plan = ComplexFft::new(n).map_err(text)?;
+            let input = buffer(&complex_noise(n, 7), 0);
+            let mut data = Buffer::new(zero, n, 1);
+            let mut scratch = Buffer::new(zero, plan.scratch_length(), 2);
+            Ok(Box::new(move || {
+                data.slice_mut().copy_from_slice(black_box(input.slice()));
+                plan.forward(black_box(data.slice_mut()), scratch.slice_mut());
+            }))
+        })?;
+        parts.add(format!("fft real {n}"), "sample", n, || {
+            let plan = RealFft::new(n).map_err(text)?;
+            let input = buffer(&noise(n, 11), 0);
+            let mut output = Buffer::new(zero, plan.bins(), 1);
+            let mut scratch = Buffer::new(zero, plan.scratch_length(), 2);
+            Ok(Box::new(move || {
+                plan.forward(
+                    black_box(input.slice()),
+                    black_box(output.slice_mut()),
+                    scratch.slice_mut(),
+                );
+            }))
+        })?;
+        parts.add(format!("fft real inverse {n}"), "sample", n, || {
+            let plan = RealFft::new(n).map_err(text)?;
+            let input = buffer(&complex_noise(plan.bins(), 13), 0);
+            let mut output = Buffer::new(0.0, n, 1);
+            let mut scratch = Buffer::new(zero, plan.scratch_length(), 2);
+            Ok(Box::new(move || {
+                plan.inverse(
+                    black_box(input.slice()),
+                    black_box(output.slice_mut()),
+                    scratch.slice_mut(),
+                );
+            }))
+        })?;
+    }
+    Ok(())
+}
+
+/// The halfband resamplers by 2, 4 and 8, of a passband of 0.45 cycles per sample of the base rate and
+/// 120 dB.
+fn halfbands(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
+    for (kind, name) in [(Kind::Windowed, "windowed"), (Kind::Elliptic, "elliptic")] {
+        for stages in 1..=3_u32 {
+            let factor = 1_usize << stages;
+            let plan = || {
+                let specifications = halfband::specifications(stages, 0.45, 120.0, kind).map_err(text)?;
+                halfband::Plan::new(&specifications).map_err(text)
+            };
+            parts.add(
+                format!("halfband {name} decimate by {factor}"),
+                "input sample",
+                block,
+                || {
+                    let plan = plan()?;
+                    let mut decimator = Decimator::new(&plan).map_err(text)?;
+                    let input = buffer(&noise(block, 17), 0);
+                    let mut output = Buffer::new(0.0, block + 1, 1);
+                    Ok(Box::new(move || {
+                        decimator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
+                    }))
+                },
+            )?;
+            parts.add(
+                format!("halfband {name} interpolate by {factor}"),
+                "input sample",
+                block,
+                || {
+                    let plan = plan()?;
+                    let mut interpolator = Interpolator::new(&plan).map_err(text)?;
+                    let input = buffer(&noise(block, 19), 0);
+                    let mut output = Buffer::new(0.0, block * factor, 1);
+                    Ok(Box::new(move || {
+                        interpolator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
+                    }))
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Cascades of sections in each structure: Butterworth's lowpasses at a tenth of the rate.
+fn filters(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
+    for (structure, name) in [
+        (Structure::DirectI, "direct form I"),
+        (Structure::TransposedII, "transposed direct form II"),
+        (Structure::StateVariable, "state variable"),
+    ] {
+        for count in [1_u32, 2, 4, 8] {
+            parts.add(format!("iir {name} {count} sections"), "sample", block, || {
+                let prototype = butterworth(2 * count).map_err(text)?;
+                let sections = sections(&prototype, Band::Lowpass { edge: 0.1 }).map_err(text)?;
+                let plan = iir::Plan::new(&sections, structure).map_err(text)?;
+                let mut filter = Filter::new(&plan).map_err(text)?;
+                let input = buffer(&noise(block, 23), 0);
+                let mut output = Buffer::new(0.0, block, 1);
+                Ok(Box::new(move || {
+                    filter.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
+                }))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// The profile that this program was built with, from the name of its directory: `target/dist`
+/// where cargo built it with the dist profile. `None` where the program lies elsewhere.
+fn profile() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    let directory = program.parent()?;
+    let directory = if directory.file_name()? == "deps" {
+        directory.parent()?
+    } else {
+        directory
+    };
+    directory.file_name()?.to_str().map(str::to_owned)
+}
+
+/// Times the parts, prints the table on standard output and writes the JSON where it was asked for.
+pub fn bench(options: &Options) -> Result<(), String> {
+    let mut parts: Vec<Part> = parts(options)?;
+    if parts.is_empty() {
+        return Err(format!("no part's name contains {:?}", options.filter));
+    }
+    let profile = profile();
+    println!(
+        "{} {}, {}, {} times of at least {} ms each, blocks of {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        profile
+            .as_ref()
+            .map_or("a profile unknown".to_owned(), |name| format!("the {name} profile")),
+        options.samples,
+        options.least.as_secs_f64() * 1e3,
+        options.block,
+    );
+    if cfg!(debug_assertions) {
+        eprintln!("note: a build with debug assertions, not one to decide by: build with --profile dist");
+    }
+    let width = parts.iter().map(|part| part.name.chars().count()).max().unwrap_or(0);
+    println!(
+        "{:width$}  {:>10}  {:>10}  {:>10}  per",
+        "ns", "median", "quartile 1", "quartile 3"
+    );
+    let (measurements, references) = time(&mut parts, options);
+    for m in &measurements {
+        println!(
+            "{:width$}  {:>10.3}  {:>10.3}  {:>10.3}  {}",
+            m.name, m.median, m.lower, m.upper, m.unit
+        );
+    }
+    let reference = [0.5, 0.25, 0.75].map(|p| quantile(&references, p));
+    println!(
+        "reference loop: {:.2} µs, quartiles {:.2} and {:.2}; runs whose loops took as long compare",
+        reference[0], reference[1], reference[2]
+    );
+    let (fast, slow) = (quantile(&references, 0.1), quantile(&references, 0.9));
+    if slow > UNSTEADY * fast {
+        eprintln!(
+            "note: the reference loop took from {fast:.2} to {slow:.2} µs over the run: the processor's speed changed, or \
+             something else ran on its core; time again when the machine is idle"
+        );
+    }
+    if let Some(path) = &options.json {
+        write_json(path, options, profile.as_deref(), reference, &measurements)?;
+        println!("written to {}", path.display());
+    }
+    Ok(())
+}
+
+/// Writes the results as JSON.
+fn write_json(
+    path: &Path,
+    options: &Options,
+    profile: Option<&str>,
+    reference: [f64; 3],
+    measurements: &[Measurement],
+) -> Result<(), String> {
+    let mut text = String::new();
+    // Writing into a string does not fail.
+    let _ = write!(
+        text,
+        "{{\n  \"os\": {},\n  \"arch\": {},\n  \"profile\": {},\n  \"samples\": {},\n  \"milliseconds\": {},\n  \"block\": {},\n  \"reference_microseconds\": {{\"median\": {}, \"lower\": {}, \"upper\": {}}},\n  \"measurements\": [",
+        json_string(std::env::consts::OS),
+        json_string(std::env::consts::ARCH),
+        profile.map_or("null".to_owned(), json_string),
+        options.samples,
+        json_number(options.least.as_secs_f64() * 1e3),
+        options.block,
+        json_number(reference[0]),
+        json_number(reference[1]),
+        json_number(reference[2]),
+    );
+    for (index, m) in measurements.iter().enumerate() {
+        let _ = write!(
+            text,
+            "{}\n    {{\"name\": {}, \"unit\": {}, \"median\": {}, \"lower\": {}, \"upper\": {}}}",
+            if index == 0 { "" } else { "," },
+            json_string(&m.name),
+            json_string(m.unit),
+            json_number(m.median),
+            json_number(m.lower),
+            json_number(m.upper),
+        );
+    }
+    text.push_str("\n  ]\n}\n");
+    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// A string as JSON.
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A number as JSON: its shortest decimal that reads back as it, `null` where it is not finite,
+/// which JSON cannot hold.
+fn json_number(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:?}")
+    } else {
+        "null".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Buffer, LINE, Options, PAGE, buffer, count, json_number, json_string, options, quantile};
+    use mutos_kernels::fft::Complex;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn read(arguments: &[&str]) -> Result<Option<Options>, String> {
+        options(&arguments.iter().map(|&a| a.to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_options_are_read() {
+        assert_eq!(read(&[]), Ok(Some(Options::default())));
+        assert_eq!(read(&["--filter", "sum", "--help"]), Ok(None));
+        let given = read(&[
+            "--filter",
+            "iir",
+            "--samples",
+            "5",
+            "--time",
+            "0.5",
+            "--block",
+            "64",
+            "--json",
+            "a.json",
+        ]);
+        assert_eq!(
+            given,
+            Ok(Some(Options {
+                filter: "iir".to_owned(),
+                samples: 5,
+                least: Duration::from_micros(500),
+                block: 64,
+                json: Some(PathBuf::from("a.json")),
+            }))
+        );
+        for wrong in [
+            &["--samples", "0"][..],
+            &["--samples", "x"],
+            &["--samples"],
+            &["--time", "-1"],
+            &["--time", "nan"],
+            &["--block", "0"],
+            &["--fast"],
+        ] {
+            assert!(read(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn quantiles_lie_between_the_nearest_times() {
+        let times = [1.0, 2.0, 3.0, 4.0, 5.0];
+        assert_eq!(
+            [0.0, 0.25, 0.5, 0.75, 1.0].map(|p| quantile(&times, p)),
+            [1.0, 2.0, 3.0, 4.0, 5.0]
+        );
+        assert_eq!(quantile(&[1.0, 2.0], 0.25), 1.25);
+        assert_eq!(quantile(&[7.0], 0.75), 7.0);
+        assert_eq!(count(usize::MAX), 18_446_744_073_709_551_616.0);
+        assert_eq!(count(6_000_000_001), 6_000_000_001.0);
+    }
+
+    #[test]
+    fn buffers_start_at_their_lines_within_a_page() {
+        for line in [0, 1, 5, 63] {
+            let mut numbers = Buffer::new(1.5_f64, 100, line);
+            assert_eq!(numbers.slice().as_ptr().addr() % PAGE, LINE * line);
+            assert_eq!(numbers.slice(), [1.5; 100]);
+            numbers.slice_mut()[99] = 2.0;
+            assert_eq!(numbers.slice()[99].to_bits(), 2.0_f64.to_bits());
+            let complex = buffer(&[Complex { re: 1.0, im: 2.0 }; 33], line);
+            assert_eq!(complex.slice().as_ptr().addr() % PAGE, LINE * line);
+            assert_eq!(complex.slice().len(), 33);
+        }
+    }
+
+    #[test]
+    fn json_escapes_and_keeps_numbers() {
+        assert_eq!(json_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+        assert_eq!(json_number(0.1), "0.1");
+        assert_eq!(json_number(f64::NAN), "null");
+    }
+}
