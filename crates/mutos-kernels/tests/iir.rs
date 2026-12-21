@@ -11,8 +11,9 @@
 //! within its bound; the cookbook's sections at their defining frequencies; the state-variable
 //! coefficients against the sections that they realize; and the refusals.
 
+use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::design::{Kind, cookbook};
-use mutos_kernels::iir::{Error, Plan, Section, StateVariableSection, Structure};
+use mutos_kernels::iir::{Error, Plan, Section, Structure};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -131,11 +132,17 @@ fn cookbook_sections_meet_their_definitions() {
 }
 
 #[test]
-fn state_variable_sections_realize_their_sections() {
-    // The state-variable coefficients define the same transfer function: rebuilt from them, a
-    // section's coefficients are its own within a few u.
+fn the_structures_coefficients_realize_their_sections() {
+    // The states move by s ← Ms + Nx and give y = Cs + b₀x, whose transfer function has the denominator
+    // 1 − tr(M)z⁻¹ + det(M)z⁻² and, less b₀, the numerator CNz⁻¹ + (CMN − tr(M)CN)z⁻². Computed from a
+    // structure's coefficients in double-double, a section's are its own but for u of each of the terms
+    // that a rounded coefficient enters, taken as often as it does.
     let sections = [
         cookbook(Kind::Lowpass, 0.01, 0.7, 0.0).expect("a lowpass"),
+        cookbook(Kind::Lowpass, 1e-5, 0.7, 0.0).expect("a lowpass"),
+        cookbook(Kind::Highpass, 4e-4, 0.7, 0.0).expect("a highpass"),
+        cookbook(Kind::Highpass, 0.49, 0.7, 0.0).expect("a highpass"),
+        cookbook(Kind::Notch, 1e-3, 30.0, 0.0).expect("a notch"),
         cookbook(Kind::Peaking, 0.3, 3.0, -6.0).expect("a peaking filter"),
         cookbook(Kind::HighShelf, 0.1, 0.5, 9.0).expect("a shelf"),
         Section {
@@ -145,50 +152,62 @@ fn state_variable_sections_realize_their_sections() {
             a1: -0.5,
             a2: 0.0,
         },
+        Section {
+            b0: 1e-4,
+            b1: 1e-4,
+            b2: 0.0,
+            a1: -0.9998,
+            a2: 0.0,
+        },
     ];
-    let plan = Plan::new(&sections, Structure::StateVariable).expect("a plan");
-    for (section, variable) in sections.iter().zip(plan.state_variable_sections()) {
-        let rebuilt = match *variable {
-            StateVariableSection::Second { c1, c2, c3, m0, m1, m2 } => {
-                // With c₁ = 1/D, c₂ = g/D and c₃ = g²/D, D = 1 + gk + g²: a₁ = 2(c₃ − c₁)... from the
-                // bilinear map, a₁ = 2(g² − 1)/D and a₂ = (1 − gk + g²)/D = 2c₁ + 2c₃ − 1.
-                let a1 = 2.0 * (c3 - c1);
-                let a2 = 2.0 * (c1 + c3) - 1.0;
-                let g = c2 / c1;
-                let k = (1.0 - a2) / (2.0 * c2);
-                let (n2, n1, n0) = (m0, m0.mul_add(k, m1), m0 + m2);
-                Section {
-                    b0: c1 * (n2 + n1 * g + n0 * g * g),
-                    b1: c1 * 2.0 * (n0 * g * g - n2),
-                    b2: c1 * (n2 - n1 * g + n0 * g * g),
-                    a1,
-                    a2,
+    let exact = DoubleDouble::from_f64;
+    for section in &sections {
+        for structure in [Structure::TransposedII, Structure::StateVariable] {
+            let first_order = section.is_first_order();
+            // M by its rows, N and C, and the largest magnitude of the coefficients that each entry sums.
+            let ([[m11, m12], [m21, m22]], [n1, n2], [c1, c2], b0) = match (structure, structure.coefficients(section))
+            {
+                (Structure::TransposedII, [b0, e1, e2, a1, a2, ..]) => {
+                    let matrix = [[exact(-a1), exact(1.0)], [exact(-a2), exact(0.0)]];
+                    (matrix, [e1, e2], [1.0, 0.0], b0)
                 }
-            }
-            StateVariableSection::First { gain, m0, m1 } => {
-                let a1 = 2.0 * gain - 1.0;
-                let (n1, n0) = (m0, m0 + m1);
-                // b₀ = (n₁ + n₀g)/(1 + g), b₁ = (n₀g − n₁)/(1 + g), g/(1 + g) = G and 1/(1 + g) = 1 − G.
-                Section {
-                    b0: n1.mul_add(1.0 - gain, n0 * gain),
-                    b1: n0.mul_add(gain, -(n1 * (1.0 - gain))),
-                    b2: 0.0,
-                    a1,
-                    a2: 0.0,
+                (_, [b0, n1, n2, h, q, p, d]) => {
+                    let one = exact(1.0);
+                    let matrix = [[one - exact(d), exact(-h)], [exact(q), one - exact(p)]];
+                    (matrix, [h, p], [n1, n2], b0)
                 }
+            };
+            let (a1, a2) = if first_order {
+                (-m11, exact(0.0))
+            } else {
+                (-(m11 + m22), m11 * m22 - m12 * m21)
+            };
+            let [n1, n2, c1, c2] = [n1, n2, c1, c2].map(exact);
+            let first = c1 * n1 + c2 * n2;
+            let (moved1, moved2) = (m11 * n1 + m12 * n2, m21 * n1 + m22 * n2);
+            let second = if first_order {
+                exact(0.0)
+            } else {
+                c1 * moved1 + c2 * moved2 + a1 * first
+            };
+            let size = |a: DoubleDouble, b: DoubleDouble| (a * b).hi.abs();
+            let entries = 1.0 + m11.hi.abs() + m12.hi.abs() + m21.hi.abs() + m22.hi.abs();
+            let bound = 8.0 * U * entries * (1.0 + size(c1, n1) + size(c2, n2) + b0.abs());
+            let rebuilt = [
+                ("b0", exact(b0), section.b0),
+                ("b1", first + a1.mul_f64(b0), section.b1),
+                ("b2", second + a2.mul_f64(b0), section.b2),
+                ("a1", a1, section.a1),
+                ("a2", a2, section.a2),
+            ];
+            for (name, got, want) in rebuilt {
+                let error = (got - exact(want)).hi.abs();
+                assert!(
+                    error <= bound,
+                    "{name} of {section:?} in {structure:?}: {:e}, off by {error:e} beyond {bound:e}",
+                    got.hi
+                );
             }
-        };
-        for (got, want) in [
-            (rebuilt.b0, section.b0),
-            (rebuilt.b1, section.b1),
-            (rebuilt.b2, section.b2),
-            (rebuilt.a1, section.a1),
-            (rebuilt.a2, section.a2),
-        ] {
-            assert!(
-                (got - want).abs() <= 1e-9 * want.abs().max(1e-3),
-                "{got:e} against {want:e} of {section:?}"
-            );
         }
     }
 }

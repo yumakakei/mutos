@@ -10,7 +10,7 @@
 //! a filter takes the parts that it names, and arguments that it does not take are refused. How long
 //! the parts take is not checked, as it differs with the machine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The program with these arguments.
@@ -47,6 +47,8 @@ fn every_part_runs_and_is_timed() {
         "0.01",
         "--block",
         "16",
+        "--level",
+        "all",
         "--json",
         path,
     ]);
@@ -57,6 +59,20 @@ fn every_part_runs_and_is_timed() {
     let reference: f64 = values(heading, "median")[0].parse().expect("a time");
     assert!(reference > 0.0 && reference.is_finite(), "{reference}");
     let names = values(text, "name");
+    // The parts with kernels ran at each level, the portable form's among them, and the others at none.
+    let levels = values(text, "level");
+    assert_eq!(levels.len(), names.len());
+    for (name, level) in names.iter().zip(&levels) {
+        let kernels = name.starts_with("halfband ") || name.starts_with("iir ");
+        assert_eq!(level != "null", kernels, "{name} at {level}");
+    }
+    let at = |level: &str| levels.iter().filter(|&other| other == level).count();
+    let portable = at("portable");
+    assert!(portable > 0);
+    assert!(
+        levels.iter().all(|level| level == "null" || at(level) == portable),
+        "{levels:?}"
+    );
     for kind in [
         "sum ",
         "fft complex ",
@@ -96,9 +112,32 @@ fn a_filter_takes_the_parts_it_names() {
 }
 
 #[test]
+fn the_heading_names_the_profile_only_where_cargo_built_it() {
+    let program = PathBuf::from(env!("CARGO_BIN_EXE_mutos-tools"));
+    let directory = program.parent().and_then(Path::file_name).expect("a directory");
+    // The same program elsewhere, by a link, as a copy just written may still be open for another test's.
+    let elsewhere = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("a directory");
+    let link = elsewhere.join(program.file_name().expect("a name"));
+    let _ = std::fs::remove_file(&link);
+    std::fs::hard_link(&program, &link).expect("a link");
+    let built = format!("the {} profile", directory.display());
+    for (program, wanted) in [(&program, built.as_str()), (&link, "a profile unknown")] {
+        let output = Command::new(program)
+            .args(["bench", "--samples", "1", "--time", "0", "--filter", "fft real 64"])
+            .output()
+            .expect("the program");
+        let table = String::from_utf8(output.stdout).expect("a table");
+        let heading = table.lines().next().expect("a heading");
+        assert!(heading.contains(wanted), "{heading}");
+    }
+}
+
+#[test]
 fn arguments_it_does_not_take_are_refused() {
     for arguments in [
         &["bench", "--samples", "0"][..],
+        &["bench", "--level", "mmx"],
         &["bench", "--fast"],
         &["unknown"],
         &[],

@@ -20,7 +20,8 @@ use mutos_kernels::iir::prototype::{
     Normalization, bessel, butterworth, chebyshev_i, chebyshev_ii, elliptic, linkwitz_riley,
 };
 use mutos_kernels::iir::transform::{self, Band};
-use mutos_kernels::iir::{Filter, Flush, Nonfinite, Plan, Section, StateVariableSection, Structure};
+use mutos_kernels::iir::{Filter, Flush, Nonfinite, Plan, Section, Structure};
+use mutos_kernels::level::Level;
 
 use super::same;
 
@@ -30,8 +31,9 @@ const U: f64 = f64::EPSILON / 2.0;
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default.
 pub const BELOW: f64 = f64::from_bits((1023 - 500) << 52);
 
-/// The most operations that a section rounds a sample, the state-variable structure's ten.
-const POINTS: usize = 10;
+/// The most operations that a section rounds a sample, the state-variable structure's eight; the last of
+/// them is the output's.
+const POINTS: usize = 8;
 
 /// Reads bytes from the front, 0 once they run out.
 struct Reader<'a>(&'a [u8]);
@@ -152,7 +154,8 @@ fn take(reader: &mut Reader<'_>, sections: &mut Vec<Section>) -> bool {
 /// most 4, its bit 5 whether the threshold of `engine.flush_below` is read or is 2⁻⁵⁰⁰, and its
 /// bit 6 whether non-finite states are kept. Then come the sections ([`take`]), the threshold,
 /// eight bytes of seed for the divisions of the input, and the numbers, each eight bytes of any
-/// bits. A plan that cannot be made ends the property. Then:
+/// bits. A plan that cannot be made ends the property. Then, at each level of instruction set that the
+/// processor has:
 ///
 /// - the output of the input in one call is that of the input divided at points that the seed
 ///   chooses, and that of a snapshot taken at one of them and restored ([`same`]);
@@ -191,12 +194,32 @@ pub fn filter(bytes: &[u8]) {
         .iter()
         .map(|chunk| f64::from_le_bytes(*chunk))
         .collect();
-    let Ok(plan) = Plan::new(&sections, structure) else {
+    let Ok(mut plan) = Plan::new(&sections, structure) else {
         return;
     };
-    let mut filter = Filter::new(&plan).expect("a filter");
+    let (mirrored, _) = mirror(&plan, &numbers, flush);
+    for level in Level::available() {
+        plan = plan.at(level).expect("a plan at the level");
+        running(&plan, &numbers, flush, seed, &mirrored);
+    }
+    if numbers.iter().all(|x| x.abs() < 2.0_f64.powi(400)) {
+        let none = Flush {
+            below: 0.0,
+            nonfinite: Nonfinite::Keep,
+        };
+        let (_, runs) = mirror(&plan, &numbers, none);
+        for (index, run) in runs.iter().enumerate() {
+            check(&plan, index, run);
+        }
+    }
+}
+
+/// The promises of running a plan's filter on these numbers, whose outputs by the plain implementation are
+/// `mirrored`.
+fn running(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64, mirrored: &[f64]) {
+    let mut filter = Filter::new(plan).expect("a filter");
     let mut whole = vec![0.0; numbers.len()];
-    filter.run(&plan, &numbers, &mut whole, flush);
+    filter.run(plan, numbers, &mut whole, flush);
     // Divided, with a snapshot at the second cut.
     let mut state = seed;
     let mut points = vec![0, numbers.len()];
@@ -208,35 +231,24 @@ pub fn filter(bytes: &[u8]) {
         points.push(usize::try_from((state >> 33) % n).expect("a point"));
     }
     points.sort_unstable();
-    let mut fresh = Filter::new(&plan).expect("a filter");
+    let mut fresh = Filter::new(plan).expect("a filter");
     let mut parts = vec![0.0; numbers.len()];
     let mut snapshot = None;
     for (index, pair) in points.windows(2).enumerate() {
         if index == 1 {
             snapshot = Some((fresh.try_clone().expect("a snapshot"), pair[0]));
         }
-        fresh.run(&plan, &numbers[pair[0]..pair[1]], &mut parts[pair[0]..pair[1]], flush);
+        fresh.run(plan, &numbers[pair[0]..pair[1]], &mut parts[pair[0]..pair[1]], flush);
     }
     agree("divided", &whole, &parts);
     if let Some((snapshot, at)) = snapshot {
-        let mut restored = Filter::new(&plan).expect("a filter");
+        let mut restored = Filter::new(plan).expect("a filter");
         restored.copy_from(&snapshot);
         let mut out = vec![0.0; numbers.len() - at];
-        restored.run(&plan, &numbers[at..], &mut out, flush);
+        restored.run(plan, &numbers[at..], &mut out, flush);
         agree("from a snapshot", &whole[at..], &out);
     }
-    let (mirrored, _) = mirror(&plan, &numbers, flush);
-    agree("mirrored", &whole, &mirrored);
-    if numbers.iter().all(|x| x.abs() < 2.0_f64.powi(400)) {
-        let none = Flush {
-            below: 0.0,
-            nonfinite: Nonfinite::Keep,
-        };
-        let (_, runs) = mirror(&plan, &numbers, none);
-        for (index, run) in runs.iter().enumerate() {
-            check(&plan, index, run);
-        }
-    }
+    agree("mirrored", &whole, mirrored);
 }
 
 /// Panics unless two outputs are the same numbers ([`same`]).
@@ -257,13 +269,13 @@ pub type Run = (Vec<f64>, Vec<f64>, [f64; POINTS]);
 pub fn mirror(plan: &Plan, numbers: &[f64], flush: Flush) -> (Vec<f64>, Vec<Run>) {
     let mut signal = numbers.to_vec();
     let mut runs = Vec::new();
-    for (index, section) in plan.sections().iter().enumerate() {
+    for index in 0..plan.sections().len() {
         let mut sizes = [0.0_f64; POINTS];
         let mut states = [0.0_f64; 4];
         let output: Vec<f64> = signal
             .iter()
             .map(|&x| {
-                let values = step(plan, index, section, &mut states, x, flush);
+                let values = step(plan, index, &mut states, x, flush);
                 for (size, value) in sizes.iter_mut().zip(&values) {
                     *size = size.max(value.abs());
                 }
@@ -276,11 +288,11 @@ pub fn mirror(plan: &Plan, numbers: &[f64], flush: Flush) -> (Vec<f64>, Vec<Run>
     (signal, runs)
 }
 
-/// The rules applied to one state.
+/// The rules applied to one state, which leave a 0 of either sign as it is.
 fn apply(flush: Flush, state: f64) -> f64 {
     if !state.is_finite() {
         if flush.nonfinite == Nonfinite::Zero { 0.0 } else { state }
-    } else if state.abs() < flush.below {
+    } else if state.abs() < flush.below && state != 0.0 {
         0.0
     } else {
         state
@@ -293,57 +305,45 @@ fn apply(flush: Flush, state: f64) -> f64 {
     clippy::many_single_char_names,
     reason = "the names of the operations that the documentation of Filter states"
 )]
-fn step(plan: &Plan, index: usize, section: &Section, states: &mut [f64; 4], x: f64, flush: Flush) -> [f64; POINTS] {
+fn step(plan: &Plan, index: usize, states: &mut [f64; 4], x: f64, flush: Flush) -> [f64; POINTS] {
     let mut values = [0.0; POINTS];
+    let coefficients = plan.coefficients()[index];
     match plan.structure() {
         Structure::DirectI => {
-            let [x1, x2, y1, y2] = *states;
-            let s1 = section.b2 * x2;
-            let s2 = section.b1.mul_add(x1, s1);
-            let s3 = section.b0.mul_add(x, s2);
-            let s4 = (-section.a2).mul_add(y2, s3);
-            let y = (-section.a1).mul_add(y1, s4);
+            let ([b0, b1, b2, a1, a2, ..], [x1, x2, y1, y2]) = (coefficients, *states);
+            let t1 = b2 * x2;
+            let t2 = b1.mul_add(x1, t1);
+            let t3 = b0.mul_add(x, t2);
+            let t4 = (-a2).mul_add(y2, t3);
+            let y = (-a1).mul_add(y1, t4);
             *states = [x, x1, apply(flush, y), y1];
-            values[..4].copy_from_slice(&[s1, s2, s3, s4]);
+            values[..4].copy_from_slice(&[t1, t2, t3, t4]);
             values[POINTS - 1] = y;
         }
         Structure::TransposedII => {
-            let y = section.b0.mul_add(x, states[0]);
-            let inner = section.b1.mul_add(x, states[1]);
-            let s1 = (-section.a1).mul_add(y, inner);
-            let c = section.b2 * x;
-            let s2 = (-section.a2).mul_add(y, c);
-            *states = [apply(flush, s1), apply(flush, s2), 0.0, 0.0];
-            values[..4].copy_from_slice(&[inner, s1, c, s2]);
+            let ([b0, e1, e2, a1, a2, ..], [s1, s2, ..]) = (coefficients, *states);
+            let y = b0.mul_add(x, s1);
+            let t1 = e1.mul_add(x, s2);
+            let first = (-a1).mul_add(s1, t1);
+            let t2 = e2 * x;
+            let second = (-a2).mul_add(s1, t2);
+            *states = [apply(flush, first), apply(flush, second), 0.0, 0.0];
+            values[..4].copy_from_slice(&[t1, first, t2, second]);
             values[POINTS - 1] = y;
         }
-        Structure::StateVariable => match plan.state_variable_sections()[index] {
-            StateVariableSection::Second { c1, c2, c3, m0, m1, m2 } => {
-                let v3 = x - states[1];
-                let t = c1 * states[0];
-                let v1 = c2.mul_add(v3, t);
-                let w = c2.mul_add(states[0], states[1]);
-                let v2 = c3.mul_add(v3, w);
-                let i1 = 2.0_f64.mul_add(v1, -states[0]);
-                let i2 = 2.0_f64.mul_add(v2, -states[1]);
-                let p = m2 * v2;
-                let q = m1.mul_add(v1, p);
-                let y = m0.mul_add(x, q);
-                *states = [apply(flush, i1), apply(flush, i2), 0.0, 0.0];
-                values = [v3, t, v1, w, v2, i1, i2, p, q, y];
-            }
-            StateVariableSection::First { gain, m0, m1 } => {
-                let d = x - states[0];
-                let v = gain * d;
-                let low = v + states[0];
-                let s = low + v;
-                let p = m1 * low;
-                let y = m0.mul_add(x, p);
-                *states = [apply(flush, s), 0.0, 0.0, 0.0];
-                values[..5].copy_from_slice(&[d, v, low, s, p]);
-                values[POINTS - 1] = y;
-            }
-        },
+        Structure::StateVariable => {
+            let ([b0, n1, n2, h, q, p, d], [s1, s2, ..]) = (coefficients, *states);
+            let v = x - s2;
+            let t1 = n2 * s2;
+            let t2 = n1.mul_add(s1, t1);
+            let y = b0.mul_add(x, t2);
+            let t3 = (-d).mul_add(s1, s1);
+            let first = h.mul_add(v, t3);
+            let t4 = q.mul_add(s1, s2);
+            let second = p.mul_add(v, t4);
+            *states = [apply(flush, first), apply(flush, second), 0.0, 0.0];
+            values = [v, t1, t2, t3, first, t4, second, y];
+        }
     }
     values
 }
@@ -357,58 +357,57 @@ fn step(plan: &Plan, index: usize, section: &Section, states: &mut [f64; 4], x: 
 fn exact(
     plan: &Plan,
     index: usize,
-    section: &Section,
     states: &mut [DoubleDouble; 4],
     x: DoubleDouble,
     inject: &[f64; POINTS],
 ) -> DoubleDouble {
     let at = |i: usize, v: DoubleDouble| v + DoubleDouble::from_f64(inject[i]);
+    let coefficients = plan.coefficients()[index];
     match plan.structure() {
         Structure::DirectI => {
-            let [x1, x2, y1, y2] = *states;
-            let s1 = at(0, x2.mul_f64(section.b2));
-            let s2 = at(1, s1 + x1.mul_f64(section.b1));
-            let s3 = at(2, s2 + x.mul_f64(section.b0));
-            let s4 = at(3, s3 - y2.mul_f64(section.a2));
-            let y = at(POINTS - 1, s4 - y1.mul_f64(section.a1));
+            let ([b0, b1, b2, a1, a2, ..], [x1, x2, y1, y2]) = (coefficients, *states);
+            let t1 = at(0, x2.mul_f64(b2));
+            let t2 = at(1, t1 + x1.mul_f64(b1));
+            let t3 = at(2, t2 + x.mul_f64(b0));
+            let t4 = at(3, t3 - y2.mul_f64(a2));
+            let y = at(POINTS - 1, t4 - y1.mul_f64(a1));
             *states = [x, x1, y, y1];
             y
         }
         Structure::TransposedII => {
-            let y = at(POINTS - 1, states[0] + x.mul_f64(section.b0));
-            let inner = at(0, states[1] + x.mul_f64(section.b1));
-            let s1 = at(1, inner - y.mul_f64(section.a1));
-            let c = at(2, x.mul_f64(section.b2));
-            let s2 = at(3, c - y.mul_f64(section.a2));
-            *states = [s1, s2, states[2], states[3]];
+            let ([b0, e1, e2, a1, a2, ..], [s1, s2, ..]) = (coefficients, *states);
+            let y = at(POINTS - 1, s1 + x.mul_f64(b0));
+            let t1 = at(0, s2 + x.mul_f64(e1));
+            let first = at(1, t1 - s1.mul_f64(a1));
+            let t2 = at(2, x.mul_f64(e2));
+            let second = at(3, t2 - s1.mul_f64(a2));
+            *states = [first, second, states[2], states[3]];
             y
         }
-        Structure::StateVariable => match plan.state_variable_sections()[index] {
-            StateVariableSection::Second { c1, c2, c3, m0, m1, m2 } => {
-                let v3 = at(0, x - states[1]);
-                let t = at(1, states[0].mul_f64(c1));
-                let v1 = at(2, v3.mul_f64(c2) + t);
-                let w = at(3, states[0].mul_f64(c2) + states[1]);
-                let v2 = at(4, v3.mul_f64(c3) + w);
-                let i1 = at(5, v1.scaled(1) - states[0]);
-                let i2 = at(6, v2.scaled(1) - states[1]);
-                let p = at(7, v2.mul_f64(m2));
-                let q = at(8, v1.mul_f64(m1) + p);
-                let y = at(POINTS - 1, x.mul_f64(m0) + q);
-                *states = [i1, i2, states[2], states[3]];
-                y
-            }
-            StateVariableSection::First { gain, m0, m1 } => {
-                let d = at(0, x - states[0]);
-                let v = at(1, d.mul_f64(gain));
-                let low = at(2, v + states[0]);
-                let s = at(3, low + v);
-                let p = at(4, low.mul_f64(m1));
-                let y = at(POINTS - 1, x.mul_f64(m0) + p);
-                *states = [s, states[1], states[2], states[3]];
-                y
-            }
-        },
+        Structure::StateVariable => {
+            let ([b0, n1, n2, h, q, p, d], [s1, s2, ..]) = (coefficients, *states);
+            let v = at(0, x - s2);
+            let t1 = at(1, s2.mul_f64(n2));
+            let t2 = at(2, t1 + s1.mul_f64(n1));
+            let y = at(POINTS - 1, t2 + x.mul_f64(b0));
+            let t3 = at(3, s1 - s1.mul_f64(d));
+            let first = at(4, t3 + v.mul_f64(h));
+            let t4 = at(5, s2 + s1.mul_f64(q));
+            let second = at(6, t4 + v.mul_f64(p));
+            *states = [first, second, states[2], states[3]];
+            y
+        }
+    }
+}
+
+/// The rounding points of a structure, those together whose errors reach the output by one response, but for
+/// a sample's delay.
+fn responses(structure: Structure) -> &'static [&'static [usize]] {
+    match structure {
+        // Every term of the output's sum goes through the recursion as the output does.
+        Structure::DirectI => &[&[7, 0, 1, 2, 3]],
+        Structure::TransposedII => &[&[1, 0], &[3, 2], &[7]],
+        Structure::StateVariable => &[&[0], &[4, 3], &[6, 5], &[7, 1, 2]],
     }
 }
 
@@ -416,7 +415,7 @@ fn exact(
 /// `point` at the first sample, its input 0: its impulse response, until it has stayed below 2⁻⁸⁰
 /// for a thousand samples, raised by 2 % for what that leaves and the sum's roundings; `None` where
 /// it has not within 2¹⁴ samples.
-fn norm(plan: &Plan, index: usize, section: &Section, point: usize) -> Option<f64> {
+fn norm(plan: &Plan, index: usize, point: usize) -> Option<f64> {
     let zero = DoubleDouble::from_f64(0.0);
     let mut states = [zero; 4];
     let (mut total, mut quiet) = (0.0_f64, 0);
@@ -425,7 +424,7 @@ fn norm(plan: &Plan, index: usize, section: &Section, point: usize) -> Option<f6
         if n == 0 {
             inject[point] = 1.0;
         }
-        let y = exact(plan, index, section, &mut states, zero, &inject).hi;
+        let y = exact(plan, index, &mut states, zero, &inject).hi;
         total += y.abs();
         let settled = y.abs() < 2.0_f64.powi(-80) && states.iter().all(|s| s.hi.abs() < 2.0_f64.powi(-80));
         quiet = if settled { quiet + 1 } else { 0 };
@@ -437,46 +436,28 @@ fn norm(plan: &Plan, index: usize, section: &Section, point: usize) -> Option<f6
 }
 
 /// Panics unless section `index`'s output on its input lies within its bound of the same section in
-/// double-double: the sum over its rounding points of the ℓ₁ norm ([`norm`]) times u times the
-/// largest magnitude rounded there and 2⁻¹⁰⁷⁴ for a rounding below the normal numbers (in the direct
-/// forms, where each rounding adds to the output or to a state that the next output takes, the
-/// output's own norm for every point), raised by
-/// 2⁻²⁰ of itself and by 2⁻⁸⁰ of the largest output for the double-double's own roundings. Sections
-/// whose norms do not settle within 2¹⁴ samples, poles that near the unit circle or beyond it, and
-/// those whose values pass binary64, are left out.
+/// double-double: the sum over its rounding points of the ℓ₁ norm ([`norm`]) of their response
+/// ([`responses`]) times u times the largest magnitude rounded there and 2⁻¹⁰⁷⁴ for a rounding below
+/// the normal numbers, raised by 2⁻²⁰ of itself and by 2⁻⁸⁰ of the largest output for the
+/// double-double's own roundings. Sections whose norms do not settle within 2¹⁴ samples, poles that
+/// near the unit circle or beyond it, and those whose values pass binary64, are left out.
 pub fn check(plan: &Plan, index: usize, run: &Run) {
-    let section = &plan.sections()[index];
     let (input, output, sizes) = run;
     // An earlier section of coefficients of any bits may have carried the signal beyond binary64,
     // where no bound holds; f64::max would pass over a NaN among the magnitudes.
     if !input.iter().chain(output).chain(sizes).all(|v| v.is_finite()) {
         return;
     }
-    let used: &[usize] = match plan.structure() {
-        Structure::StateVariable if section.is_first_order() => &[0, 1, 2, 3, 4, 9],
-        Structure::StateVariable => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-        _ => &[0, 1, 2, 3, 9],
-    };
     let mut bound = 0.0_f64;
-    if plan.structure() == Structure::StateVariable {
-        for &point in used {
-            let Some(gain) = norm(plan, index, section, point) else {
-                return;
-            };
-            bound = gain.mul_add(U.mul_add(sizes[point], f64::from_bits(1)), bound);
-        }
-    } else {
-        // In the direct forms every rounding reaches the output through the recursion 1/A(z), at
-        // most two samples late: the output's own norm serves them all.
-        let Some(gain) = norm(plan, index, section, POINTS - 1) else {
+    for points in responses(plan.structure()) {
+        let Some(gain) = norm(plan, index, points[0]) else {
             return;
         };
-        for &point in used {
+        for &point in *points {
             bound = gain.mul_add(U.mul_add(sizes[point], f64::from_bits(1)), bound);
         }
     }
-    let zero = DoubleDouble::from_f64(0.0);
-    let mut states = [zero; 4];
+    let mut states = [DoubleDouble::from_f64(0.0); 4];
     let largest = output.iter().fold(0.0_f64, |m, y| m.max(y.abs()));
     let bound = bound * (1.0 + 2.0_f64.powi(-20)) + 2.0_f64.powi(-80) * largest;
     // Coefficients of any bits may carry a section's values beyond binary64, where it has no bound.
@@ -484,14 +465,7 @@ pub fn check(plan: &Plan, index: usize, run: &Run) {
         return;
     }
     for (n, (&x, &got)) in input.iter().zip(output).enumerate() {
-        let want = exact(
-            plan,
-            index,
-            section,
-            &mut states,
-            DoubleDouble::from_f64(x),
-            &[0.0; POINTS],
-        );
+        let want = exact(plan, index, &mut states, DoubleDouble::from_f64(x), &[0.0; POINTS]);
         let error = (DoubleDouble::from_f64(got) - want).hi.abs();
         assert!(
             error <= bound,

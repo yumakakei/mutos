@@ -7,21 +7,20 @@
 # (LICENSES/AGPL-3.0-or-later.txt). It follows stable-diffusion.assembly's
 # measure.yml, by the same author.
 #
-# Times the shared computational parts on the processors of GitHub's runners,
-# which have AVX-512 where the machine at hand may not: started by hand, on as
-# many machines at once as it is told to take.
+# Times the shared computational parts at every level of instruction set on the
+# processors of GitHub's runners, which have AVX-512 or NEON where the machine
+# at hand may not: started by hand, on as many machines at once as it is told to
+# take.
 #
 # GitHub's Ubuntu runners are virtual machines on processors of a few kinds, of
 # AMD's and Intel's, with AVX-512 and without, and there is no asking for one: a
-# job gets whichever is free. So many jobs take one each. A machine without
-# AVX-512 has nothing to compare and is given back at once.
+# job gets whichever is free. So many jobs take one each. Those for AArch64 and
+# those of macOS are of a kind each, so that a few of them are enough.
 #
-#  - The build job builds the programs that ci/measure.sh compares: for
-#    x86-64-v3, for x86-64-v4, and for x86-64-v4 with vectors of 256 bits and
-#    with the gathers and scatters that the builds keep LLVM from making
-#    (docs/DESIGN.md §7.3).
-#  - Each machine job runs them in turn, some rounds over, and keeps their times.
-#  - The summary job writes a table for each kind of processor into the run's
+#  - The plan job lists the machines, and the build jobs build the program for
+#    each system (ci/measure.sh).
+#  - Each machine job runs it some rounds over and keeps its times.
+#  - The summary job writes tables for each kind of processor into the run's
 #    summary (scripts/measure_summary.py).
 #
 # The one action, GitHub's own actions/upload-artifact, keeps what the jobs pass
@@ -29,16 +28,22 @@
 
 name: Measure
 
-run-name: Measure on ${{ inputs.machines }} machines
+run-name: Measure on ${{ inputs.x86-64 }} + ${{ inputs.aarch64 }} + ${{ inputs.macos }} machines
 
 on:
   workflow_dispatch:
     inputs:
-      machines:
-        description: How many machines to take, from 1 to 256
-        default: '40'
+      x86-64:
+        description: How many machines of x86-64 Ubuntu to take
+        default: '20'
+      aarch64:
+        description: How many of AArch64 Ubuntu
+        default: '2'
+      macos:
+        description: How many of macOS
+        default: '2'
       rounds:
-        description: How many times each build runs on a machine
+        description: How many times the program runs on a machine
         default: '5'
       filter:
         description: Only the parts whose names have this in them
@@ -53,26 +58,55 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    name: build (ubuntu-26.04)
+  plan:
+    name: plan
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 5
     outputs:
-      machines: ${{ steps.number.outputs.machines }}
+      systems: ${{ steps.list.outputs.systems }}
+      machines: ${{ steps.list.outputs.machines }}
 
     steps:
-      - name: Number the machines
-        id: number
+      - name: List the machines
+        id: list
         env:
-          MACHINES: ${{ inputs.machines }}
+          X86_64: ${{ inputs.x86-64 }}
+          AARCH64: ${{ inputs.aarch64 }}
+          MACOS: ${{ inputs.macos }}
         run: |
-          # A matrix has at most 256 jobs.
-          if ! [[ $MACHINES =~ ^[1-9][0-9]{0,2}$ ]] || ((MACHINES > 256)); then
-            echo "error: the machines are to be a number from 1 to 256, not '$MACHINES'" >&2
+          systems=() machines=()
+          add() {  # system count
+            if ! [[ $2 =~ ^[0-9]{1,3}$ ]]; then
+              echo "error: the machines are to be a number, not '$2'" >&2
+              exit 1
+            fi
+            for ((n = 1; n <= 10#$2; n++)); do
+              ((n > 1)) || systems+=("\"$1\"")
+              machines+=("{\"system\":\"$1\",\"number\":$n}")
+            done
+          }
+          add ubuntu-26.04 "$X86_64"
+          add ubuntu-26.04-arm "$AARCH64"
+          add xcode-27 "$MACOS"
+          # A matrix has at least one job, and at most 256.
+          if ((${#machines[@]} < 1 || ${#machines[@]} > 256)); then
+            echo "error: from 1 to 256 machines in all, not ${#machines[@]}" >&2
             exit 1
           fi
-          echo "machines=[$(seq -s , 1 "$MACHINES")]" >> "$GITHUB_OUTPUT"
+          IFS=,
+          echo "systems=[${systems[*]}]" >> "$GITHUB_OUTPUT"
+          echo "machines=[${machines[*]}]" >> "$GITHUB_OUTPUT"
 
+  build:
+    name: build (${{ matrix.system }})
+    needs: plan
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        system: ${{ fromJSON(needs.plan.outputs.systems) }}
+
+    steps:
       - name: Check out
         run: |
           # The commit alone, in a repository of SHA-256 and reftable as this
@@ -87,33 +121,35 @@ jobs:
       - name: Set up the toolchain
         run: bash ci/setup.sh
 
-      - name: Build the programs
+      - name: Build the program
         run: |
-          bash ci/measure.sh build programs
-          # In a tar archive, which keeps them executable.
-          tar -czf programs.tar.gz programs
+          bash ci/measure.sh build measured
+          # In a tar archive, which keeps it executable.
+          tar -czf measured.tar.gz measured
 
-      - name: Keep the programs
+      - name: Keep the program
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: measure-programs
-          path: programs.tar.gz
+          name: measure-program-${{ matrix.system }}
+          path: measured.tar.gz
           if-no-files-found: error
           retention-days: 7
 
   machine:
-    name: machine ${{ matrix.machine }}
-    needs: build
-    runs-on: ubuntu-26.04
+    name: ${{ matrix.machine.system }} ${{ matrix.machine.number }}
+    needs: [plan, build]
+    runs-on: ${{ matrix.machine.system }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        machine: ${{ fromJSON(needs.build.outputs.machines) }}
+        machine: ${{ fromJSON(needs.plan.outputs.machines) }}
 
     steps:
       - name: Check out
         run: |
+          # The commit alone, in a repository of SHA-256 and reftable as this
+          # one is (ci.yml).
           git config --global core.autocrlf false
           git -c init.defaultBranch=main init --quiet --object-format=sha256 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
@@ -123,18 +159,19 @@ jobs:
       - name: Measure
         env:
           GH_TOKEN: ${{ github.token }}
-          MACHINE: ${{ matrix.machine }}
+          MACHINE: ${{ matrix.machine.system }}-${{ matrix.machine.number }}
+          SYSTEM: ${{ matrix.machine.system }}
           ROUNDS: ${{ inputs.rounds }}
           FILTER: ${{ inputs.filter }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name measure-programs --dir .
-          tar -xzf programs.tar.gz
-          bash ci/measure.sh run programs "results/machine-$MACHINE" "$ROUNDS" "$FILTER"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "measure-program-$SYSTEM" --dir .
+          tar -xzf measured.tar.gz
+          bash ci/measure.sh run ./measured "results/$MACHINE" "$ROUNDS" "$FILTER"
 
       - name: Keep the times
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: measure-machine-${{ matrix.machine }}
+          name: measure-machine-${{ matrix.machine.system }}-${{ matrix.machine.number }}
           path: results/
           if-no-files-found: error
           retention-days: 30

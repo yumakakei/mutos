@@ -22,7 +22,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 現状
 
-計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．`mutos-kernels` には 4 つの部品が入りました．すべてのミキサーが使う固定形の二分木による合算，任意の長さの離散フーリエ変換（複素と実数），double-double で設計する Kaiser 窓と楕円のハーフバンドの段を重ねた 2 のべき乗倍のリサンプリング，そして IIR フィルターです．IIR フィルターはセクションのカスケードを直接形 I，転置直接形 II，状態変数フィルターのいずれかで実行し，RBJ の Cookbook，Vicanek の整合の設計，あるいは任意の次数の Butterworth，Chebyshev，楕円，Bessel，Linkwitz–Riley の原型から設計します．どれも誤差の上界を持ち，テストでその上界に収まることを確かめ，プッシュのたびと 1 日に 1 回，libFuzzer でファズしています．`mutos-tools bench` が dist のプロファイルで部品の時間を測り，アセンブリの形を加えるかをこれで決めます．ほかの 17 個のクレートはまだ空で，その周りに，プロジェクトの lint の設定，ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
+計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．`mutos-kernels` には 4 つの部品が入りました．すべてのミキサーが使う固定形の二分木による合算，任意の長さの離散フーリエ変換（複素と実数），double-double で設計する Kaiser 窓と楕円のハーフバンドの段を重ねた 2 のべき乗倍のリサンプリング，そして IIR フィルターです．IIR フィルターはセクションのカスケードを直接形 I，転置直接形 II，状態変数フィルターのいずれかで実行し，RBJ の Cookbook，Vicanek の整合の設計，あるいは任意の次数の Butterworth，Chebyshev，楕円，Bessel，Linkwitz–Riley の原型から設計します．どれも誤差の上界を持ち，テストでその上界に収まることを確かめ，プッシュのたびと 1 日に 1 回，libFuzzer でファズしています．ハーフバンドの段と IIR フィルターは，AVX2，AVX-512，NEON 向けのアセンブリのカーネルを，実行時に選んで使います．`mutos-tools bench` は，プロセッサーが持つ命令セットのレベルごとに，dist のプロファイルで部品の時間を測り，アセンブリの形を加えるかをこれで決めます．ほかの 17 個のクレートはまだ空で，その周りに，プロジェクトの lint の設定，ツールチェーンの設定ファイル，Windows と Ubuntu（x86-64 と AArch64）および macOS での CI があります．まだ音は出ません．
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ bash ci/fuzz.sh setup
 bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 ```
 
-`ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．`bash ci/python.sh` は，mpmath で定数を導き，テストの参照を書く `scripts/` のスクリプトを，ruff で検査します．手動で起動するワークフロー `measure.yml` は，GitHub のランナーのうち AVX-512 を備えたプロセッサーの上で，`mutos-kernels` の共有の部品の時間を測ります（`ci/measure.sh`）．
+`ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．`bash ci/python.sh` は，mpmath で定数を導き，テストの参照を書く `scripts/` のスクリプトを，ruff で検査します．手動で起動するワークフロー `measure.yml` は，GitHub のランナーの x86-64 と AArch64 のプロセッサーの上で，`mutos-kernels` の共有の部品の時間を，命令セットのレベルごとに測ります（`ci/measure.sh`）．
 
 ## ライセンス
 

@@ -7,101 +7,70 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
-#   ci/measure.sh build PROGRAMS
-#   ci/measure.sh run PROGRAMS RESULTS ROUNDS [FILTER]
+#   ci/measure.sh build PROGRAM
+#   ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER]
 #
-# Times the shared computational parts in several builds on one processor with
-# AVX-512, for .github/workflows/measure.yml and for any such machine at hand:
-# what x86-64-v4 brings with vectors of 512 bits and with vectors of 256, and
-# what the gathers and scatters that the builds keep LLVM from making
-# (docs/DESIGN.md §7.3) would. It is for x86-64 Linux.
+# Times the shared computational parts at every level of instruction set that a
+# processor has (docs/DESIGN.md §7.3), for .github/workflows/measure.yml and for
+# any machine at hand: the kernels in assembly and the portable forms beside one
+# another in one program, that of the dist profile, as it is distributed.
 #
-# `build` builds mutos-tools in the dist profile, as it is measured and
-# distributed, into the directory PROGRAMS: v3, for x86-64-v3; v4, for x86-64-v4
-# with the tunings of .cargo/config.toml; v4-256, the same but that LLVM keeps to
-# vectors of 256 bits where it can; and v4-gathers, as v4 but that LLVM may make
-# gathers and scatters. It fails unless they differ in what they are to, as there
-# would be nothing to compare.
+# `build` builds mutos-tools and copies it to PROGRAM.
 #
-# `run` writes the processor's name to the directory RESULTS, and, where it has
-# AVX-512, runs `mutos-tools bench` of each build in turn, ROUNDS times over and
-# all on one core, for the parts whose names contain FILTER, or all of them, the
-# results of round N of a build in RESULTS/BUILD-N.json. As the builds take
-# turns, a moment when the machine did something else reaches each of them
-# alike. scripts/measure_summary.py makes tables of the results.
+# `run` writes the processor's name to the directory RESULTS and runs
+# `mutos-tools bench` at all levels ROUNDS times over, for the parts whose names
+# contain FILTER, or all of them, the results of round N in RESULTS/round-N.json.
+# Within a round the parts and the levels take turns, so that a moment when the
+# machine did something else reaches each of them alike, and each round is a run
+# of its own, whose memory the system places anew. It stays on one core where
+# the system lets a program choose, which macOS does not.
+# scripts/measure_summary.py makes tables of the results.
 set -euo pipefail
 
-builds=(v3 v4 v4-256 v4-gathers)
-
 build() {
-    local programs=$1 triple=x86_64-unknown-linux-gnu name flags counts wide spread most=0
-    # shellcheck source=ci/vectors.sh
-    source "$(dirname "$0")/vectors.sh"
-    mkdir -p "$programs"
-    for name in "${builds[@]}"; do
-        # Added to the flags of .cargo/config.toml, whose tunings a later flag
-        # turns off.
-        case $name in
-        v3) flags='"-C", "target-cpu=x86-64-v3"' ;;
-        v4) flags='"-C", "target-cpu=x86-64-v4"' ;;
-        v4-256) flags='"-C", "target-cpu=x86-64-v4", "-C", "target-feature=+prefer-256-bit"' ;;
-        v4-gathers)
-            flags='"-C", "target-cpu=x86-64-v4", "-C", "target-feature=-prefer-no-gather,-prefer-no-scatter"'
-            ;;
-        esac
-        cargo build --locked --profile dist --package mutos-tools --target "$triple" \
-            --target-dir "target/measure/$name" --config "target.$triple.rustflags=[$flags]"
-        cp "target/measure/$name/$triple/dist/mutos-tools" "$programs/$name"
-        counts=$(count_vectors "$programs/$name")
-        read -r wide spread <<<"$counts"
-        echo "$name: $wide instructions on 512 bits, $spread gathers and scatters"
-        case $name in
-        v3) ((wide == 0 && spread == 0)) ;;
-        v4) ((wide > 0 && spread == 0 && (most = wide))) ;;
-        v4-256) ((10 * wide < most && spread == 0)) ;;
-        v4-gathers) ((wide > 0 && spread > 0)) ;;
-        esac || {
-            echo "error: $name is not the build that it is to be" >&2
-            return 1
-        }
-    done
+    cargo build --locked --profile dist --package mutos-tools
+    cp target/dist/mutos-tools "$1"
+}
+
+# The processor's name, as the system gives it.
+processor() {
+    if [[ $(uname -s) == Darwin ]]; then
+        sysctl -n machdep.cpu.brand_string
+    else
+        LC_ALL=C lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1
+    fi
 }
 
 run() {
-    local programs=$1 results=$2 rounds=$3 filter=${4:-} processor features feature round name
+    local program=$1 results=$2 rounds=$3 filter=${4:-} round
+    local pin=()
     if ! [[ $rounds =~ ^[1-9][0-9]*$ ]]; then
         echo "error: the rounds are to be a number from 1, not '$rounds'" >&2
         return 1
     fi
+    if command -v taskset > /dev/null; then
+        pin=(taskset --cpu-list 1)
+    fi
     mkdir -p "$results"
-    processor=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
-    echo "$processor" | tee "$results/processor.txt"
-    features=$(grep -m 1 '^flags' /proc/cpuinfo)
-    for feature in avx512f avx512bw avx512cd avx512dq avx512vl; do
-        if ! grep -qw "$feature" <<<"$features"; then
-            echo "note: it has no $feature, and nothing is measured"
-            return
-        fi
-    done
+    processor | tee "$results/processor.txt"
     for ((round = 1; round <= rounds; round++)); do
-        for name in "${builds[@]}"; do
-            taskset --cpu-list 1 "$programs/$name" bench --filter "$filter" --json "$results/$name-$round.json" > /dev/null
-        done
+        # An empty array is an unset one to macOS' bash 3.2.
+        ${pin[@]+"${pin[@]}"} "$program" bench --level all --filter "$filter" --json "$results/round-$round.json" > /dev/null
     done
     echo "measured in $rounds rounds"
 }
 
 case "${1:-}" in
 build)
-    (($# == 2)) || { echo "usage: ci/measure.sh build PROGRAMS" >&2; exit 2; }
+    (($# == 2)) || { echo "usage: ci/measure.sh build PROGRAM" >&2; exit 2; }
     build "$2"
     ;;
 run)
-    (($# == 4 || $# == 5)) || { echo "usage: ci/measure.sh run PROGRAMS RESULTS ROUNDS [FILTER]" >&2; exit 2; }
+    (($# == 4 || $# == 5)) || { echo "usage: ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER]" >&2; exit 2; }
     run "${@:2}"
     ;;
 *)
-    echo "usage: ci/measure.sh build PROGRAMS | ci/measure.sh run PROGRAMS RESULTS ROUNDS [FILTER]" >&2
+    echo "usage: ci/measure.sh build PROGRAM | ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER]" >&2
     exit 2
     ;;
 esac

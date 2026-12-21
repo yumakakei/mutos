@@ -17,29 +17,32 @@
 )]
 
 use std::collections::TryReserveError;
+use std::ops::Range;
 
-use super::{Plan, Section, StateVariableSection, Structure};
+use super::{Plan, Structure};
 use crate::cascade::{CHUNK, Rules, Step, cascade};
 use crate::flush::Flush;
+use crate::scratch::Scratch;
 
-/// The states of one channel of a plan of sections: four a section, as its structure takes them.
+/// The states of one channel of a plan of sections: four a section, as its structure takes them, with
+/// the coefficients that [`Structure::coefficients`] gives.
 ///
 /// - Direct form I keeps the section's last two inputs and last two outputs, x₁, x₂, y₁ and y₂, and
 ///   computes y = −a₁y₁ + (−a₂y₂ + (b₀x + (b₁x₁ + b₂x₂))).
-/// - Transposed direct form II keeps s₁ and s₂: y = b₀x + s₁, then s₁ ← −a₁y + (b₁x + s₂) and
-///   s₂ ← −a₂y + b₂x.
-/// - The state-variable structure keeps its integrators' states ic₁ and ic₂: v₃ = x − ic₂,
-///   v₁ = c₂v₃ + c₁ic₁, v₂ = c₃v₃ + (c₂ic₁ + ic₂), ic₁ ← 2v₁ − ic₁, ic₂ ← 2v₂ − ic₂, and
-///   y = m₀x + (m₁v₁ + m₂v₂); a first-order section keeps one, s: v = G(x − s), l = v + s,
-///   s ← l + v, and y = m₀x + m₁l.
+/// - Transposed direct form II keeps s₁ and s₂: y = b₀x + s₁, s₁ ← −a₁s₁ + (e₁x + s₂) and
+///   s₂ ← −a₂s₁ + e₂x.
+/// - The state-variable structure keeps its integrators' states s₁ and s₂: y = b₀x + (n₁s₁ + n₂s₂),
+///   and with v = x − s₂, s₁ ← hv + (−ds₁ + s₁) and s₂ ← pv + (qs₁ + s₂).
 ///
-/// Each product is added to what stands in parentheses after it, or before it, in one fused step, and
-/// the last of two products in a sum is rounded by itself. The terms with the section's last output
-/// or states are the last to be added, as the next step waits for them.
+/// The states on the right are the former ones. Each product is added to what stands in parentheses
+/// after it, or alone, in one fused step, and the last of two products in a sum is rounded by itself.
+/// The order is that by which the next step waits for the fewest operations: for one in direct form I,
+/// for three every two steps in the transposed direct form II, and for two in the state-variable
+/// structure.
 ///
 /// The rules of a [`Flush`] apply to the recursive states after each sample of their section: the
 /// output y₁ of direct form I, which becomes y₂ a sample later, its inputs x₁ and x₂ only holding
-/// past inputs, and every state of the other structures.
+/// past inputs, and both states of the other structures.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Filter {
     states: Vec<[f64; 4]>,
@@ -68,18 +71,35 @@ impl Filter {
     pub fn run(&mut self, plan: &Plan, input: &[f64], output: &mut [f64], flush: Flush) {
         assert_eq!(self.states.len(), plan.sections.len(), "a filter run with its own plan");
         assert!(output.len() >= input.len(), "room for the outputs");
+        if plan.structure == Structure::StateVariable {
+            // A first-order section leaves its second state as it is, which another plan may have moved.
+            for (state, section) in self.states.iter_mut().zip(&plan.sections) {
+                if section.is_first_order() {
+                    state[1] = 0.0;
+                }
+            }
+        }
+        let rules = &mut Rules {
+            flush,
+            resets: &mut self.resets,
+        };
+        let mut held = Scratch::<CHUNK>::new();
         for (input, output) in input.chunks(CHUNK).zip(output.chunks_mut(CHUNK)) {
             let samples = &mut output[..input.len()];
-            samples.copy_from_slice(input);
-            let states = &mut self.states[..];
-            let rules = &mut Rules {
-                flush,
-                resets: &mut self.resets,
+            let Some(kernels) = plan.kernels.as_ref().filter(|kernels| kernels.groups() > 0) else {
+                samples.copy_from_slice(input);
+                plain(plan, 0..plan.sections.len(), &mut self.states, samples, rules);
+                continue;
             };
-            match plan.structure {
-                Structure::DirectI => direct::<4>(Direct, &plan.sections, states, samples, rules),
-                Structure::TransposedII => direct::<2>(Transposed, &plan.sections, states, samples, rules),
-                Structure::StateVariable => state_variable(&plan.variables, states, samples, rules),
+            for group in 0..kernels.groups() {
+                let sections = kernels.sections(group);
+                let states = &mut self.states[sections.clone()];
+                // The first group takes the input itself, and each after it a copy of the last one's output.
+                let from = if group == 0 { input } else { held.copy_of(samples) };
+                if !kernels.run(group, states, from, samples, flush) {
+                    samples.copy_from_slice(from);
+                    plain(plan, sections, states, samples, rules);
+                }
             }
         }
     }
@@ -168,87 +188,53 @@ impl Step<5> for Transposed {
     const SIDE_BY_SIDE: &'static [(usize, usize)] = &[(4, 32), (2, 48)];
 
     #[inline(always)]
-    fn step(self, [b0, b1, b2, a1, a2]: [f64; 5], [s1, s2, _, _]: [f64; 4], x: f64) -> (f64, [f64; 4]) {
+    fn step(self, [b0, e1, e2, a1, a2]: [f64; 5], [s1, s2, _, _]: [f64; 4], x: f64) -> (f64, [f64; 4]) {
         let y = b0.mul_add(x, s1);
-        let first = (-a1).mul_add(y, b1.mul_add(x, s2));
-        let second = (-a2).mul_add(y, b2 * x);
+        let first = (-a1).mul_add(s1, e1.mul_add(x, s2));
+        let second = (-a2).mul_add(s1, e2 * x);
         (y, [first, second, 0.0, 0.0])
+    }
+
+    fn rests([_, _, e2, _, a2]: [f64; 5], state: usize) -> bool {
+        state == 1 && e2 == 0.0 && a2 == 0.0
     }
 }
 
-/// A second-order state-variable section.
 #[derive(Clone, Copy)]
-struct Second;
+struct Variable;
 
-impl Step<6> for Second {
+impl Step<7> for Variable {
     const RULED: &'static [usize] = &[0, 1];
     const SIDE_BY_SIDE: &'static [(usize, usize)] = &[(8, 32), (4, 32), (2, 96)];
 
     #[inline(always)]
-    fn step(self, [c1, c2, c3, m0, m1, m2]: [f64; 6], [ic1, ic2, _, _]: [f64; 4], x: f64) -> (f64, [f64; 4]) {
-        let v3 = x - ic2;
-        let v1 = c2.mul_add(v3, c1 * ic1);
-        let v2 = c3.mul_add(v3, c2.mul_add(ic1, ic2));
-        let y = m0.mul_add(x, m1.mul_add(v1, m2 * v2));
-        (y, [2.0_f64.mul_add(v1, -ic1), 2.0_f64.mul_add(v2, -ic2), 0.0, 0.0])
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the names of the operations that the documentation of Filter states"
+    )]
+    fn step(self, [b0, n1, n2, h, q, p, d]: [f64; 7], [s1, s2, _, _]: [f64; 4], x: f64) -> (f64, [f64; 4]) {
+        let v = x - s2;
+        let y = b0.mul_add(x, n1.mul_add(s1, n2 * s2));
+        let first = h.mul_add(v, (-d).mul_add(s1, s1));
+        let second = p.mul_add(v, q.mul_add(s1, s2));
+        (y, [first, second, 0.0, 0.0])
+    }
+
+    fn rests([_, _, _, _, q, p, _]: [f64; 7], state: usize) -> bool {
+        state == 1 && q == 0.0 && p == 0.0
     }
 }
 
-/// A first-order state-variable section.
-#[derive(Clone, Copy)]
-struct First;
-
-impl Step<3> for First {
-    const RULED: &'static [usize] = &[0];
-    const SIDE_BY_SIDE: &'static [(usize, usize)] = &[];
-
-    #[inline(always)]
-    fn step(self, [gain, m0, m1]: [f64; 3], [s, _, _, _]: [f64; 4], x: f64) -> (f64, [f64; 4]) {
-        let v = gain * (x - s);
-        let low = v + s;
-        (m0.mul_add(x, m1 * low), [low + v, 0.0, 0.0, 0.0])
-    }
-}
-
-/// A cascade in a direct form, in place.
-fn direct<const LAG: usize>(
-    step: impl Step<5>,
-    sections: &[Section],
-    states: &mut [[f64; 4]],
-    samples: &mut [f64],
-    rules: &mut Rules<'_>,
-) {
-    let coefficients = |s: &Section| [s.b0, s.b1, s.b2, s.a1, s.a2];
-    cascade::<_, 5, LAG>(step, |l| coefficients(&sections[l]), states, samples, rules);
-}
-
-/// A cascade of state-variable sections, in place: a first-order one, whose step is another, alone.
-fn state_variable(
-    sections: &[StateVariableSection],
-    states: &mut [[f64; 4]],
-    samples: &mut [f64],
-    rules: &mut Rules<'_>,
-) {
-    // The first-order sections' coefficients are not asked for.
-    let coefficients = |s: &StateVariableSection| match *s {
-        StateVariableSection::Second { c1, c2, c3, m0, m1, m2 } => [c1, c2, c3, m0, m1, m2],
-        StateVariableSection::First { .. } => [0.0; 6],
+/// These sections of a plan by the portable form, in place.
+fn plain(plan: &Plan, sections: Range<usize>, states: &mut [[f64; 4]], samples: &mut [f64], rules: &mut Rules<'_>) {
+    let taken = &plan.coefficients[sections];
+    let five = |l: usize| {
+        let [c0, c1, c2, c3, c4, ..] = taken[l];
+        [c0, c1, c2, c3, c4]
     };
-    let (mut sections, mut states) = (sections, states);
-    while !sections.is_empty() {
-        let seconds = sections
-            .iter()
-            .position(|s| matches!(s, StateVariableSection::First { .. }))
-            .unwrap_or(sections.len());
-        let (group, after) = sections.split_at(seconds);
-        let (held, rest) = states.split_at_mut(seconds);
-        // A section's way from its input to its output is longer than its recursion: two samples
-        // between the sections let the next step begin before it ends.
-        cascade::<_, 6, 2>(Second, |l| coefficients(&group[l]), held, samples, rules);
-        let [StateVariableSection::First { gain, m0, m1 }, ..] = *after else {
-            return;
-        };
-        cascade::<_, 3, 1>(First, |_| [gain, m0, m1], &mut rest[..1], samples, rules);
-        (sections, states) = (&after[1..], &mut rest[1..]);
+    match plan.structure {
+        Structure::DirectI => cascade::<_, 5, 4>(Direct, five, states, samples, rules),
+        Structure::TransposedII => cascade::<_, 5, 2>(Transposed, five, states, samples, rules),
+        Structure::StateVariable => cascade::<_, 7, 2>(Variable, |l| taken[l], states, samples, rules),
     }
 }

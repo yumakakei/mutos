@@ -9,8 +9,8 @@
 //! The rules for recursive states (`engine.flush_below` and `engine.nonfinite_state`, NODES §1.4),
 //! which every part with recursive states takes as an argument and applies to each such state after
 //! each of its samples: states that only hold past inputs, as a FIR filter's delay line does, are
-//! left as they are. Each rule is a function of the state alone, so that it does not make an output
-//! depend on how the input is divided.
+//! left as they are, and so is a state of 0, of either sign. Each rule is a function of the state
+//! alone, so that it does not make an output depend on how the input is divided.
 
 /// What becomes of a recursive state that is not finite (`engine.nonfinite_state`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,29 +24,34 @@ pub enum Nonfinite {
 /// The rules for recursive states.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flush {
-    /// A finite state of magnitude below this is set to 0 (`engine.flush_below`); 0 sets none.
+    /// A state that is not 0 and of magnitude below this is set to 0 (`engine.flush_below`); 0 sets
+    /// none.
     pub below: f64,
     /// What becomes of a state that is not finite.
     pub nonfinite: Nonfinite,
 }
 
 impl Flush {
-    /// Whether the rules may have had work to do on states that were as small as `least` over some
-    /// samples and are now `states`, had they been left out: a state that is not finite stays so in
-    /// every recursion here, as each state's next value takes a product with it, so that the last
-    /// ones tell of all. A state of 0 counts as one below the threshold.
-    pub(crate) fn concerns(self, least: f64, states: impl IntoIterator<Item = f64>) -> bool {
-        least < self.below || (self.nonfinite == Nonfinite::Zero && states.into_iter().any(|state| !state.is_finite()))
+    /// Whether a rule has work to do on this state.
+    pub(crate) fn takes(self, state: f64) -> bool {
+        if state.is_finite() {
+            state.abs() < self.below && state != 0.0
+        } else {
+            self.nonfinite == Nonfinite::Zero
+        }
+    }
+
+    /// Whether the rule for states that are not finite has work to do on states that ran without the
+    /// rules and are now `states`: such a state stays so in every recursion here, as each state's next
+    /// value takes a product with it, so that the last ones tell of all.
+    pub(crate) fn takes_any(self, states: impl IntoIterator<Item = f64>) -> bool {
+        self.nonfinite == Nonfinite::Zero && states.into_iter().any(|state| !state.is_finite())
     }
 
     /// The rules applied to one state; a state set to 0 for not being finite counted in `resets`.
     pub(crate) fn apply(self, state: &mut f64, resets: &mut u64) {
-        if !state.is_finite() {
-            if self.nonfinite == Nonfinite::Zero {
-                *state = 0.0;
-                *resets += 1;
-            }
-        } else if state.abs() < self.below {
+        if self.takes(*state) {
+            *resets += u64::from(!state.is_finite());
             *state = 0.0;
         }
     }

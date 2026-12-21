@@ -29,9 +29,9 @@
 
 use std::collections::TryReserveError;
 
-use super::aligned::{self, LINE, Table};
 use super::stages::{self, Block, Eight, Four, Odd, Prime, Radix, Two};
 use super::{ErrorBound, MU, TINY, U, raised, turns};
+use crate::aligned::{self, LINE, Table};
 use crate::dd::exact_f64;
 
 /// How many numbers lie between the two buffers of the stages, nine cache lines: a processor that

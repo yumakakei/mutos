@@ -24,16 +24,12 @@
 //! sum would be within γ(n − 1)·Σ|xᵢ|. An addition whose result is subnormal is exact, so the bound
 //! needs no term for underflow; it holds wherever no partial sum overflows.
 
+use crate::scratch::Scratch;
+
 /// How many elements of each input one pass of [`tree_sum`] takes through the tree: each level of
 /// the tree that a pass is in holds this many partial sums on the stack. It changes no result, as
 /// every element is summed apart from the others.
 const PASS: usize = 512;
-
-/// A pass's partial sums on the stack, at a cache line's start: a processor's wide loads and
-/// stores then never straddle two lines, whatever the stack's place, which changes from one run of a
-/// program to the next.
-#[repr(align(64))]
-struct Aligned([f64; PASS]);
 
 /// The number of the first inputs that the left subtree of the tree over `n` inputs sums: ⌈n/2⌉ for
 /// `n` of 2 or more, and 0 for none and for one input, which no addition sums.
@@ -90,8 +86,8 @@ fn node(inputs: &[&[f64]], start: usize, out: &mut [f64]) {
 /// The tree's sum of `inputs`, at least one, added to the left subtree's sums in `out`.
 fn onto(inputs: &[&[f64]], start: usize, out: &mut [f64]) {
     if !leaf(inputs, start, out, |left, sum| left + sum) {
-        let mut sums = Aligned([0.0; PASS]);
-        let sums = &mut sums.0[..out.len()];
+        let mut sums = Scratch::<PASS>::new();
+        let sums = sums.zeros(out.len());
         node(inputs, start, sums);
         for (out, sum) in out.iter_mut().zip(sums) {
             *out += *sum;

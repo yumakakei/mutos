@@ -15,6 +15,8 @@
 //! ```
 //!
 //! Only running is measured, as plans are made off the audio thread (docs/ALGORITHMS.md §1). The
+//! parts that have kernels in assembly run at the level of instruction set that plans take on this
+//! processor, or at each of those asked, beside one another, so that one run compares them. The
 //! inputs are noise from a fixed seed, the same in every run. Each part first finds how many calls
 //! take the least time asked together; then every part is timed for that many calls, in turn, the
 //! number of times asked, and each time divided by the units that it made: the median and the
@@ -30,6 +32,7 @@ use mutos_kernels::halfband::{self, Decimator, Flush, Interpolator, Kind, Nonfin
 use mutos_kernels::iir::prototype::butterworth;
 use mutos_kernels::iir::transform::{Band, sections};
 use mutos_kernels::iir::{self, Filter, Structure};
+use mutos_kernels::level::Level;
 use mutos_kernels::sum::tree_sum;
 
 /// What the command prints of itself.
@@ -44,6 +47,9 @@ options:
     --samples N     how many times each part is timed (31)
     --time MS       the least time of each timed run, in milliseconds (1)
     --block N       the samples of a block that the parts running on blocks take (512)
+    --level NAMES   the levels at which the parts with kernels run, of those that this
+                    processor has: portable, neon, avx2 and avx512, with commas between
+                    them, or all (the one that plans take)
     --json PATH     the results as JSON, written to PATH beside the table
     --help          this text";
 
@@ -58,6 +64,8 @@ pub struct Options {
     pub least: Duration,
     /// The samples of a block.
     pub block: usize,
+    /// The levels at which the parts with kernels run.
+    pub levels: Vec<Level>,
     /// Where the results go as JSON.
     pub json: Option<PathBuf>,
 }
@@ -69,6 +77,7 @@ impl Default for Options {
             samples: 31,
             least: Duration::from_millis(1),
             block: 512,
+            levels: vec![Level::best()],
             json: None,
         }
     }
@@ -107,6 +116,15 @@ pub fn options(arguments: &[String]) -> Result<Option<Options>, String> {
                     .filter(|&block| block > 0)
                     .ok_or("--block takes a whole number of 1 or more")?;
             }
+            "--level" => {
+                options.levels = match value()? {
+                    "all" => Level::available().collect(),
+                    names => names
+                        .split(',')
+                        .map(|name| Level::named(name).ok_or_else(|| format!("this processor has no level {name:?}")))
+                        .collect::<Result<_, _>>()?,
+                };
+            }
             "--json" => options.json = Some(PathBuf::from(value()?)),
             other => return Err(format!("unknown option {other}")),
         }
@@ -114,9 +132,10 @@ pub fn options(arguments: &[String]) -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
-/// A part to time: one call of `run` makes `units` units of `unit`.
+/// A part to time, at a level where it has kernels: one call of `run` makes `units` units of `unit`.
 struct Part {
     name: String,
+    level: Option<Level>,
     unit: &'static str,
     units: usize,
     run: Box<dyn FnMut()>,
@@ -127,6 +146,8 @@ struct Part {
 pub struct Measurement {
     /// The part's name.
     pub name: String,
+    /// The level at which it ran, where it has kernels.
+    pub level: Option<Level>,
     /// What a unit is.
     pub unit: &'static str,
     /// The median.
@@ -224,6 +245,7 @@ fn time(parts: &mut [Part], options: &Options) -> (Vec<Measurement>, Vec<f64>) {
             times.sort_by(f64::total_cmp);
             Measurement {
                 name: part.name.clone(),
+                level: part.level,
                 unit: part.unit,
                 median: quantile(times, 0.5),
                 lower: quantile(times, 0.25),
@@ -309,11 +331,12 @@ type Call = Box<dyn FnMut()>;
 /// The parts whose names the filter takes, as they are added.
 struct Collection<'a> {
     filter: &'a str,
+    levels: &'a [Level],
     parts: Vec<Part>,
 }
 
 impl Collection<'_> {
-    /// Adds a part where the filter takes its name; its plan and buffers are made then.
+    /// Adds a part without kernels where the filter takes its name; its plan and buffers are made then.
     fn add(
         &mut self,
         name: String,
@@ -323,9 +346,36 @@ impl Collection<'_> {
     ) -> Result<(), String> {
         if name.contains(self.filter) {
             let run = make().map_err(|error| format!("{name}: {error}"))?;
-            self.parts.push(Part { name, unit, units, run });
+            self.push(name, None, unit, units, run);
         }
         Ok(())
+    }
+
+    /// Adds a part with kernels where the filter takes its name, once for each level asked.
+    fn add_at_each_level(
+        &mut self,
+        name: &str,
+        unit: &'static str,
+        units: usize,
+        make: impl Fn(Level) -> Result<Call, String>,
+    ) -> Result<(), String> {
+        if name.contains(self.filter) {
+            for &level in self.levels {
+                let run = make(level).map_err(|error| format!("{name} at {}: {error}", level.name()))?;
+                self.push(name.to_owned(), Some(level), unit, units, run);
+            }
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, name: String, level: Option<Level>, unit: &'static str, units: usize, run: Call) {
+        self.parts.push(Part {
+            name,
+            level,
+            unit,
+            units,
+            run,
+        });
     }
 }
 
@@ -338,6 +388,7 @@ fn text(error: impl std::fmt::Display) -> String {
 fn parts(options: &Options) -> Result<Vec<Part>, String> {
     let mut parts = Collection {
         filter: &options.filter,
+        levels: &options.levels,
         parts: Vec::new(),
     };
     sums(&mut parts, options.block)?;
@@ -424,16 +475,17 @@ fn halfbands(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
     for (kind, name) in [(Kind::Windowed, "windowed"), (Kind::Elliptic, "elliptic")] {
         for stages in 1..=3_u32 {
             let factor = 1_usize << stages;
-            let plan = || {
+            let plan = |level| {
                 let specifications = halfband::specifications(stages, 0.45, 120.0, kind).map_err(text)?;
-                halfband::Plan::new(&specifications).map_err(text)
+                let plan = halfband::Plan::new(&specifications).map_err(text)?;
+                plan.at(level).map_err(text)
             };
-            parts.add(
-                format!("halfband {name} decimate by {factor}"),
+            parts.add_at_each_level(
+                &format!("halfband {name} decimate by {factor}"),
                 "input sample",
                 block,
-                || {
-                    let plan = plan()?;
+                |level| {
+                    let plan = plan(level)?;
                     let mut decimator = Decimator::new(&plan).map_err(text)?;
                     let input = buffer(&noise(block, 17), 0);
                     let mut output = Buffer::new(0.0, block + 1, 1);
@@ -442,12 +494,12 @@ fn halfbands(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
                     }))
                 },
             )?;
-            parts.add(
-                format!("halfband {name} interpolate by {factor}"),
+            parts.add_at_each_level(
+                &format!("halfband {name} interpolate by {factor}"),
                 "input sample",
                 block,
-                || {
-                    let plan = plan()?;
+                |level| {
+                    let plan = plan(level)?;
                     let mut interpolator = Interpolator::new(&plan).map_err(text)?;
                     let input = buffer(&noise(block, 19), 0);
                     let mut output = Buffer::new(0.0, block * factor, 1);
@@ -469,10 +521,11 @@ fn filters(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
         (Structure::StateVariable, "state variable"),
     ] {
         for count in [1_u32, 2, 4, 8] {
-            parts.add(format!("iir {name} {count} sections"), "sample", block, || {
+            parts.add_at_each_level(&format!("iir {name} {count} sections"), "sample", block, |level| {
                 let prototype = butterworth(2 * count).map_err(text)?;
                 let sections = sections(&prototype, Band::Lowpass { edge: 0.1 }).map_err(text)?;
                 let plan = iir::Plan::new(&sections, structure).map_err(text)?;
+                let plan = plan.at(level).map_err(text)?;
                 let mut filter = Filter::new(&plan).map_err(text)?;
                 let input = buffer(&noise(block, 23), 0);
                 let mut output = Buffer::new(0.0, block, 1);
@@ -486,7 +539,8 @@ fn filters(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
 }
 
 /// The profile that this program was built with, from the name of its directory: `target/dist`
-/// where cargo built it with the dist profile. `None` where the program lies elsewhere.
+/// where cargo built it with the dist profile. `None` where the program lies elsewhere than in one
+/// of cargo's directories, which a file CACHEDIR.TAG beside the profiles' own marks, as a copy does.
 fn profile() -> Option<String> {
     let program = std::env::current_exe().ok()?;
     let directory = program.parent()?;
@@ -495,7 +549,8 @@ fn profile() -> Option<String> {
     } else {
         directory
     };
-    directory.file_name()?.to_str().map(str::to_owned)
+    let built = directory.parent()?.join("CACHEDIR.TAG").exists();
+    directory.file_name()?.to_str().filter(|_| built).map(str::to_owned)
 }
 
 /// Times the parts, prints the table on standard output and writes the JSON where it was asked for.
@@ -521,14 +576,19 @@ pub fn bench(options: &Options) -> Result<(), String> {
     }
     let width = parts.iter().map(|part| part.name.chars().count()).max().unwrap_or(0);
     println!(
-        "{:width$}  {:>10}  {:>10}  {:>10}  per",
-        "ns", "median", "quartile 1", "quartile 3"
+        "{:width$}  {:8}  {:>10}  {:>10}  {:>10}  per",
+        "ns", "level", "median", "quartile 1", "quartile 3"
     );
     let (measurements, references) = time(&mut parts, options);
     for m in &measurements {
         println!(
-            "{:width$}  {:>10.3}  {:>10.3}  {:>10.3}  {}",
-            m.name, m.median, m.lower, m.upper, m.unit
+            "{:width$}  {:8}  {:>10.3}  {:>10.3}  {:>10.3}  {}",
+            m.name,
+            m.level.map_or("-", Level::name),
+            m.median,
+            m.lower,
+            m.upper,
+            m.unit
         );
     }
     let reference = [0.5, 0.25, 0.75].map(|p| quantile(&references, p));
@@ -576,9 +636,10 @@ fn write_json(
     for (index, m) in measurements.iter().enumerate() {
         let _ = write!(
             text,
-            "{}\n    {{\"name\": {}, \"unit\": {}, \"median\": {}, \"lower\": {}, \"upper\": {}}}",
+            "{}\n    {{\"name\": {}, \"level\": {}, \"unit\": {}, \"median\": {}, \"lower\": {}, \"upper\": {}}}",
             if index == 0 { "" } else { "," },
             json_string(&m.name),
+            m.level.map_or("null".to_owned(), |level| json_string(level.name())),
             json_string(m.unit),
             json_number(m.median),
             json_number(m.lower),
@@ -619,6 +680,7 @@ fn json_number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Buffer, LINE, Options, PAGE, buffer, count, json_number, json_string, options, quantile};
+    use mutos_kernels::level::Level;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -639,6 +701,8 @@ mod tests {
             "0.5",
             "--block",
             "64",
+            "--level",
+            "portable",
             "--json",
             "a.json",
         ]);
@@ -649,9 +713,14 @@ mod tests {
                 samples: 5,
                 least: Duration::from_micros(500),
                 block: 64,
+                levels: vec![Level::PORTABLE],
                 json: Some(PathBuf::from("a.json")),
             }))
         );
+        let all = read(&["--level", "all"]).expect("the levels").expect("options");
+        assert_eq!(all.levels, Level::available().collect::<Vec<_>>());
+        let names: Vec<&str> = all.levels.iter().map(|level| level.name()).collect();
+        assert_eq!(read(&["--level", &names.join(",")]), Ok(Some(all)));
         for wrong in [
             &["--samples", "0"][..],
             &["--samples", "x"],
@@ -659,6 +728,9 @@ mod tests {
             &["--time", "-1"],
             &["--time", "nan"],
             &["--block", "0"],
+            &["--level", "mmx"],
+            &["--level", ""],
+            &["--level"],
             &["--fast"],
         ] {
             assert!(read(wrong).is_err(), "{wrong:?}");

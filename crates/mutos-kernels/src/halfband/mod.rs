@@ -26,7 +26,9 @@
 use std::collections::TryReserveError;
 use std::fmt;
 
+use crate::arch;
 use crate::dd::{DoubleDouble, exact_f64};
+use crate::level::Level;
 
 pub mod elliptic;
 pub mod kaiser;
@@ -181,15 +183,30 @@ impl Stage {
     }
 }
 
-/// A plan of halfband stages: their designs, from stage 1 beside the base rate.
-#[derive(Clone, Debug, PartialEq)]
+/// The order in which a Kaiser-windowed stage sums its terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    /// The two inputs that a tap takes added first, for (d + 1)/2 fused steps from the outermost pair to
+    /// the innermost: the portable form's.
+    Pairs,
+    /// Each input by a fused step of its own, d + 1 of them from the oldest to the newest: the kernels',
+    /// which hand each input to all lanes of a vector at once.
+    Inputs,
+}
+
+/// A plan of halfband stages, from stage 1 beside the base rate: their designs, and what the kernels
+/// of its level go by.
+#[derive(Debug)]
 pub struct Plan {
     stages: Vec<Stage>,
+    /// Each stage's taps laid out for the level's kernels, where it is windowed and they take it.
+    windowed: Vec<Option<arch::Windowed>>,
+    level: Level,
 }
 
 impl Plan {
-    /// The plan of these stages' specifications, from stage 1 beside the base rate; with none, the
-    /// plan resamples by 1.
+    /// The plan of these stages' specifications, from stage 1 beside the base rate, for the level that
+    /// this processor runs best; with no stage, the plan resamples by 1.
     ///
     /// # Errors
     ///
@@ -204,7 +221,46 @@ impl Plan {
                 Kind::Elliptic => Stage::Elliptic(elliptic::design(specification.passband, specification.attenuation)?),
             });
         }
-        Ok(Self { stages })
+        let plan = Self {
+            stages,
+            windowed: Vec::new(),
+            level: Level::PORTABLE,
+        };
+        plan.at(Level::best())
+    }
+
+    /// The plan of the same stages for another level of instruction set.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Memory`] where the plan's memory cannot be had.
+    pub fn at(mut self, level: Level) -> Result<Self, Error> {
+        self.windowed.clear();
+        self.windowed.try_reserve_exact(self.stages.len())?;
+        for stage in &self.stages {
+            self.windowed.push(match stage {
+                Stage::Windowed(design) => arch::Windowed::new(level, &design.taps)?,
+                Stage::Elliptic(_) => None,
+            });
+        }
+        self.level = level;
+        Ok(self)
+    }
+
+    /// The level of instruction set that the plan is for.
+    #[must_use]
+    pub fn level(&self) -> Level {
+        self.level
+    }
+
+    /// The order in which a windowed stage, by its place among [`Plan::stages`], sums its terms at the
+    /// plan's level.
+    #[must_use]
+    pub fn order(&self, stage: usize) -> Order {
+        match self.windowed.get(stage) {
+            Some(Some(_)) => Order::Inputs,
+            _ => Order::Pairs,
+        }
     }
 
     /// The stages' designs, from stage 1 beside the base rate.

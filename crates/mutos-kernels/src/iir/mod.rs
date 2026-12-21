@@ -12,14 +12,16 @@
 //! states; their frequency response; and the second-order designs of [`design`].
 //!
 //! A section is H(z) = (b₀ + b₁z⁻¹ + b₂z⁻²)/(1 + a₁z⁻¹ + a₂z⁻²), a first-order one the same with
-//! b₂ = a₂ = 0. A plan holds its sections as they are given, and, for the state-variable structure,
-//! the coefficients that realize each, computed from it in double-double and rounded once.
+//! b₂ = a₂ = 0. A plan holds its sections as they are given, and the coefficients by which its
+//! structure realizes each, computed from it in double-double and rounded once.
 
 use std::collections::TryReserveError;
 use std::fmt;
 
+use crate::arch;
 use crate::dd::DoubleDouble;
 use crate::elementary::cos_sin_2pi_dd;
+use crate::level::Level;
 
 pub mod design;
 pub mod prototype;
@@ -35,7 +37,7 @@ const U2: f64 = f64::from_bits((1023 - 106) << 52);
 /// Why a plan or a design cannot be made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// A coefficient is not finite, or a design's would not be.
+    /// A coefficient is not finite, or a design's or a structure's would not be.
     Coefficient,
     /// The state-variable structure was asked of a section whose poles do not lie inside the unit
     /// circle, which no state-variable filter of trapezoidal integration realizes.
@@ -172,144 +174,164 @@ impl Section {
     }
 }
 
-/// The structure in which a plan runs its sections.
+/// The structure in which a plan runs its sections, each written with the coefficients that
+/// [`Structure::coefficients`] takes from the section's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Structure {
     /// Direct form I: y = b₀x + b₁x₁ + b₂x₂ − a₁y₁ − a₂y₂, its states the last two inputs and the last
     /// two outputs.
     DirectI,
-    /// Transposed direct form II: y = b₀x + s₁, s₁ ← b₁x − a₁y + s₂, s₂ ← b₂x − a₂y.
+    /// Transposed direct form II, whose states are what the past samples give to the next output and to
+    /// the one after it: y = b₀x + s₁, s₁ ← b₁x − a₁y + s₂, s₂ ← b₂x − a₂y. The output stands here in
+    /// the states' sums as b₀x + s₁: s₁ ← e₁x − a₁s₁ + s₂ and s₂ ← e₂x − a₂s₁, with e₁ = b₁ − a₁b₀ and
+    /// e₂ = b₂ − a₂b₀, so that no rounding of an output enters the recursion.
     TransposedII,
     /// The state-variable filter of trapezoidal integration (Zavalishin's TPT, after Simper), whose
-    /// parameters move without breaking its stability.
+    /// parameters move without breaking its stability, its integrators' states each moved by what the
+    /// sample adds to them: with v = x − s₂, s₁ ← s₁ − ds₁ + hv, s₂ ← s₂ + qs₁ + pv, and
+    /// y = b₀x + n₁s₁ + n₂s₂, every s₁ and s₂ on the right the former one. In a first-order section
+    /// q = p = n₂ = 0, and s₂ stays 0.
     StateVariable,
 }
 
-/// The coefficients by which the state-variable structure realizes a section.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum StateVariableSection {
-    /// A second-order section: c₁ = 1/(1 + g(g + k)), c₂ = gc₁ and c₃ = gc₂, and the mix m₀, m₁ and
-    /// m₂ of its input, its band output and its low output.
-    Second {
-        /// c₁.
-        c1: f64,
-        /// c₂.
-        c2: f64,
-        /// c₃.
-        c3: f64,
-        /// m₀.
-        m0: f64,
-        /// m₁.
-        m1: f64,
-        /// m₂.
-        m2: f64,
-    },
-    /// A first-order section: G = g/(1 + g), and the mix m₀ and m₁ of its input and its low output.
-    First {
-        /// G.
-        gain: f64,
-        /// m₀.
-        m0: f64,
-        /// m₁.
-        m1: f64,
-    },
-}
+/// How many coefficients a structure takes of a section at most.
+pub const COEFFICIENTS: usize = 7;
 
-impl StateVariableSection {
-    /// The state-variable coefficients of a stable section, in double-double and rounded once each;
-    /// not finite where the section's poles lie on or beyond the unit circle.
+impl Structure {
+    /// The coefficients by which the structure realizes a section, in double-double and rounded once
+    /// each, 0 in the places left: b₀, b₁, b₂, a₁ and a₂ in direct form I; b₀, e₁, e₂, a₁ and a₂ in the
+    /// transposed direct form II; and b₀, n₁, n₂, h, q, p and d in the state-variable structure, not
+    /// finite where the section's poles lie on or beyond the unit circle.
     ///
-    /// With the bilinear map s = (1/g)(1 − z⁻¹)/(1 + z⁻¹), the second-order denominator
-    /// s² + ks + 1 becomes ((1 + gk + g²) + (2g² − 2)z⁻¹ + (1 − gk + g²)z⁻²)/(g²(1 + z⁻¹)²), so that
-    /// c₁ = 1/(1 + gk + g²) = (1 − a₁ + a₂)/4, c₃ = g²c₁ = (1 + a₁ + a₂)/4 and c₂ = √(c₁c₃), all
-    /// above 0 inside the triangle of stability. The output m₀x + m₁v₁ + m₂v₂ is
-    /// (m₀(s² + ks + 1) + m₁s + m₂)/(s² + ks + 1), so that m₀ = (b₀ − b₁ + b₂)/(4c₁),
-    /// m₁ = ((b₀ − b₂) − m₀(1 − a₂))/(2c₂) and m₂ = (b₀ + b₁ + b₂)/(4c₃) − m₀. A first-order section
-    /// takes g = (1 + a₁)/(1 − a₁): G = (1 + a₁)/2, m₀ = (b₀ − b₁)/(1 − a₁) and
-    /// m₁ = (b₀ + b₁)/(1 + a₁) − m₀.
+    /// With g = tan πf₀ and k = 1/Q, Simper's c₁ = 1/(1 + g(g + k)), c₂ = gc₁ and c₃ = gc₂ are
+    /// (1 − a₁ + a₂)/4, √(c₁c₃) and (1 + a₁ + a₂)/4 by the bilinear map, all above 0 inside the triangle
+    /// of stability. His v₁ = c₁s₁ + c₂v and v₂ = s₂ + c₂s₁ + c₃v, s₁ ← 2v₁ − s₁ and s₂ ← 2v₂ − s₂ are
+    /// the moves above with h = q = 2c₂, p = 2c₃ and d = 2(1 − c₁) = (3 + a₁ − a₂)/2. The response from x
+    /// to y less b₀, (e₁z⁻¹ + e₂z⁻²)/(1 + a₁z⁻¹ + a₂z⁻²), gives the output's: at z⁻¹ → 0 its first term,
+    /// hn₁ + pn₂ = e₁, and at z = 1, where s₁ rests at 0 and s₂ at x, n₂ = (e₁ + e₂)/(1 + a₁ + a₂), so
+    /// that n₂ = (e₁ + e₂)/(2p) and n₁ = (e₁ − e₂)/(2h). A first-order section moves its one state by
+    /// (1 + a₁)(x − s₁): d = h = 1 + a₁ and n₁ = e₁/(1 + a₁).
     #[must_use]
-    pub fn of(section: &Section) -> Self {
+    pub fn coefficients(self, section: &Section) -> [f64; COEFFICIENTS] {
+        let &Section { b0, b1, b2, a1, a2 } = section;
         let one = DoubleDouble::from_f64(1.0);
-        let [b0, b1, b2, a1, a2] =
-            [section.b0, section.b1, section.b2, section.a1, section.a2].map(DoubleDouble::from_f64);
-        if section.is_first_order() {
-            let m0 = (b0 - b1) / (one - a1);
-            let m1 = (b0 + b1) / (one + a1) - m0;
-            return Self::First {
-                gain: (one + a1).scaled(-1).to_f64(),
-                m0: m0.to_f64(),
-                m1: m1.to_f64(),
-            };
-        }
-        let c1 = (one - a1 + a2).scaled(-2);
-        let c3 = (one + a1 + a2).scaled(-2);
-        let c2 = (c1 * c3).sqrt();
-        let m0 = (b0 - b1 + b2) / c1.scaled(2);
-        let m1 = ((b0 - b2) - m0 * (one - a2)) / c2.scaled(1);
-        let m2 = (b0 + b1 + b2) / c3.scaled(2) - m0;
-        Self::Second {
-            c1: c1.to_f64(),
-            c2: c2.to_f64(),
-            c3: c3.to_f64(),
-            m0: m0.to_f64(),
-            m1: m1.to_f64(),
-            m2: m2.to_f64(),
+        let [c1, c2, d1, d2] = [b1, b2, a1, a2].map(DoubleDouble::from_f64);
+        let (e1, e2) = (c1 - d1.mul_f64(b0), c2 - d2.mul_f64(b0));
+        match self {
+            Self::DirectI => [b0, b1, b2, a1, a2, 0.0, 0.0],
+            Self::TransposedII => [b0, e1.to_f64(), e2.to_f64(), a1, a2, 0.0, 0.0],
+            Self::StateVariable if section.is_first_order() => {
+                let move_by = one + d1;
+                [
+                    b0,
+                    (e1 / move_by).to_f64(),
+                    0.0,
+                    move_by.to_f64(),
+                    0.0,
+                    0.0,
+                    move_by.to_f64(),
+                ]
+            }
+            Self::StateVariable => {
+                // 4c₁ and 4c₃; h = 2√(c₁c₃) is half the root of their product.
+                let (high, low) = (one - d1 + d2, one + d1 + d2);
+                let h = (high * low).sqrt().scaled(-1);
+                let n1 = (e1 - e2) / h.scaled(1);
+                let d = (DoubleDouble::from_f64(3.0) + d1 - d2).scaled(-1);
+                let h = h.to_f64();
+                [
+                    b0,
+                    n1.to_f64(),
+                    ((e1 + e2) / low).to_f64(),
+                    h,
+                    h,
+                    low.scaled(-1).to_f64(),
+                    d.to_f64(),
+                ]
+            }
         }
     }
 }
 
 /// A plan of sections in one structure, read-only, which every channel that runs it shares.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Plan {
     sections: Vec<Section>,
     structure: Structure,
-    variables: Vec<StateVariableSection>,
+    coefficients: Vec<[f64; COEFFICIENTS]>,
+    /// The coefficients laid out for the level's kernels, where it has them.
+    kernels: Option<arch::Cascade>,
+    level: Level,
+}
+
+/// Two plans are the same where they run the same sections in the same structure at the same level.
+impl PartialEq for Plan {
+    fn eq(&self, other: &Self) -> bool {
+        self.sections == other.sections && self.structure == other.structure && self.level == other.level
+    }
 }
 
 impl Plan {
-    /// The plan of these sections, in their order, in `structure`.
+    /// The plan of these sections, in their order, in `structure`, for the level that this processor
+    /// runs best.
     ///
     /// # Errors
     ///
-    /// [`Error::Coefficient`] where a coefficient is not finite; [`Error::Unstable`] where the
-    /// state-variable structure is asked of a section whose poles do not lie inside the unit
-    /// circle, or whose coefficients for it are not finite; [`Error::Memory`] where its memory
-    /// cannot be had.
+    /// [`Error::Coefficient`] where a coefficient is not finite, a section's or one that the direct
+    /// forms take from it; [`Error::Unstable`] where the state-variable structure is asked of a section
+    /// whose poles do not lie inside the unit circle, or whose coefficients for it are not finite;
+    /// [`Error::Memory`] where its memory cannot be had.
     pub fn new(sections: &[Section], structure: Structure) -> Result<Self, Error> {
-        if !sections
-            .iter()
-            .all(|s| [s.b0, s.b1, s.b2, s.a1, s.a2].iter().all(|c| c.is_finite()))
-        {
-            return Err(Error::Coefficient);
-        }
         let mut kept = Vec::new();
         kept.try_reserve_exact(sections.len())?;
         kept.extend_from_slice(sections);
-        let mut variables = Vec::new();
-        if structure == Structure::StateVariable {
-            variables.try_reserve_exact(sections.len())?;
-            for section in sections {
-                if !section.is_stable() {
-                    return Err(Error::Unstable);
-                }
-                let variable = StateVariableSection::of(section);
-                let finite = match variable {
-                    StateVariableSection::Second { c1, c2, c3, m0, m1, m2 } => {
-                        [c1, c2, c3, m0, m1, m2].iter().all(|c| c.is_finite())
-                    }
-                    StateVariableSection::First { gain, m0, m1 } => [gain, m0, m1].iter().all(|c| c.is_finite()),
-                };
-                if !finite {
-                    return Err(Error::Unstable);
-                }
-                variables.push(variable);
+        let mut coefficients = Vec::new();
+        coefficients.try_reserve_exact(sections.len())?;
+        for section in sections {
+            if ![section.b0, section.b1, section.b2, section.a1, section.a2]
+                .iter()
+                .all(|c| c.is_finite())
+            {
+                return Err(Error::Coefficient);
             }
+            if structure == Structure::StateVariable && !section.is_stable() {
+                return Err(Error::Unstable);
+            }
+            let taken = structure.coefficients(section);
+            if !taken.iter().all(|c| c.is_finite()) {
+                return Err(match structure {
+                    Structure::StateVariable => Error::Unstable,
+                    _ => Error::Coefficient,
+                });
+            }
+            coefficients.push(taken);
         }
-        Ok(Self {
+        let plan = Self {
             sections: kept,
             structure,
-            variables,
-        })
+            coefficients,
+            kernels: None,
+            level: Level::PORTABLE,
+        };
+        plan.at(Level::best())
+    }
+
+    /// The plan of the same sections for another level of instruction set. Its filters give the same
+    /// bits, as every level takes the same operations.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Memory`] where its memory cannot be had.
+    pub fn at(mut self, level: Level) -> Result<Self, Error> {
+        self.kernels = arch::Cascade::new(level, self.structure, &self.coefficients)?;
+        self.level = level;
+        Ok(self)
+    }
+
+    /// The level of instruction set that the plan is for.
+    #[must_use]
+    pub fn level(&self) -> Level {
+        self.level
     }
 
     /// The sections, in their order.
@@ -324,17 +346,17 @@ impl Plan {
         self.structure
     }
 
-    /// The state-variable coefficients of the sections, where the structure is the state-variable
-    /// one; none elsewhere.
+    /// The coefficients by which the structure realizes each section, as [`Structure::coefficients`]
+    /// gives them.
     #[must_use]
-    pub fn state_variable_sections(&self) -> &[StateVariableSection] {
-        &self.variables
+    pub fn coefficients(&self) -> &[[f64; COEFFICIENTS]] {
+        &self.coefficients
     }
 
     /// The response of the plan's sections at t = `turns` cycles per sample, their product in
     /// double-double, rounded once a part: each part within u of itself and
-    /// [`Plan::response_bound`] of its value; 1 with no section. A state-variable plan realizes its
-    /// sections through coefficients rounded from them, which this does not take.
+    /// [`Plan::response_bound`] of its value; 1 with no section. The structures but direct form I
+    /// realize the sections through coefficients rounded from theirs, which this does not take.
     #[must_use]
     pub fn response(&self, turns: f64) -> (f64, f64) {
         let ((re, im), _) = self.response_dd(turns);

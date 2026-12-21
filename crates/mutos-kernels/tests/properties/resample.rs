@@ -13,8 +13,9 @@
 
 use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::halfband::{
-    ATTESTED, Decimator, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, kaiser,
+    ATTESTED, Decimator, Flush, Interpolator, Kind, Nonfinite, Order, Plan, Specification, Stage, kaiser,
 };
+use mutos_kernels::level::Level;
 
 use super::same;
 
@@ -164,11 +165,14 @@ pub fn halfband(bytes: &[u8]) {
         .iter()
         .map(|chunk| f64::from_le_bytes(*chunk))
         .collect();
-    let Ok(plan) = Plan::new(&specifications) else {
+    let Ok(mut plan) = Plan::new(&specifications) else {
         return;
     };
-    decimating(&plan, &numbers, flush, seed);
-    interpolating(&plan, &numbers, flush, seed);
+    for level in Level::available() {
+        plan = plan.at(level).expect("a plan at the level");
+        decimating(&plan, &numbers, flush, seed);
+        interpolating(&plan, &numbers, flush, seed);
+    }
 }
 
 /// The 53 high bits of a word as a number in [0, 1).
@@ -239,8 +243,8 @@ fn decimating(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64) {
             nonfinite: Nonfinite::Keep,
         };
         let (_, stages) = mirror_decimate(plan, numbers, none);
-        for (stage, (input, output, sizes)) in plan.stages().iter().rev().zip(&stages) {
-            check(stage, input, output, sizes, true);
+        for (stage, run) in (0..plan.stages().len()).rev().zip(&stages) {
+            check(plan, stage, run, true);
         }
     }
 }
@@ -283,8 +287,8 @@ fn interpolating(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64) {
             nonfinite: Nonfinite::Keep,
         };
         let (_, stages) = mirror_interpolate(plan, numbers, none);
-        for (stage, (input, output, sizes)) in plan.stages().iter().zip(&stages) {
-            check(stage, input, output, sizes, false);
+        for (stage, run) in stages.iter().enumerate() {
+            check(plan, stage, run, false);
         }
     }
 }
@@ -304,9 +308,9 @@ pub type Run = (Vec<f64>, Vec<f64>, Vec<[f64; 2]>);
 pub fn mirror_decimate(plan: &Plan, numbers: &[f64], flush: Flush) -> (Vec<f64>, Vec<Run>) {
     let mut signal = numbers.to_vec();
     let mut runs = Vec::new();
-    for stage in plan.stages().iter().rev() {
+    for (place, stage) in plan.stages().iter().enumerate().rev() {
         let (output, sizes) = match stage {
-            Stage::Windowed(design) => (decimate_windowed(&design.taps, &signal), Vec::new()),
+            Stage::Windowed(design) => (decimate_windowed(&design.taps, plan.order(place), &signal), Vec::new()),
             Stage::Elliptic(design) => decimate_elliptic(&design.coefficients, &signal, flush),
         };
         runs.push((signal, output.clone(), sizes));
@@ -321,9 +325,12 @@ pub fn mirror_decimate(plan: &Plan, numbers: &[f64], flush: Flush) -> (Vec<f64>,
 pub fn mirror_interpolate(plan: &Plan, numbers: &[f64], flush: Flush) -> (Vec<f64>, Vec<Run>) {
     let mut signal = numbers.to_vec();
     let mut runs = Vec::new();
-    for stage in plan.stages() {
+    for (place, stage) in plan.stages().iter().enumerate() {
         let (output, sizes) = match stage {
-            Stage::Windowed(design) => (interpolate_windowed(&design.taps, &signal), Vec::new()),
+            Stage::Windowed(design) => (
+                interpolate_windowed(&design.taps, plan.order(place), &signal),
+                Vec::new(),
+            ),
             Stage::Elliptic(design) => interpolate_elliptic(&design.coefficients, &signal, flush),
         };
         runs.push((signal, output.clone(), sizes));
@@ -342,30 +349,51 @@ fn signed(i: usize) -> isize {
     isize::try_from(i).expect("an index")
 }
 
-/// yₖ = Σⱼ hⱼ(x₂ₖ₋d₊ⱼ + x₂ₖ₋d₋ⱼ) over odd j from d down, then h₀x₂ₖ₋d, at each even input.
-fn decimate_windowed(taps: &[f64], x: &[f64]) -> Vec<f64> {
+/// yₖ = Σⱼ hⱼ(x₂ₖ₋d₊ⱼ + x₂ₖ₋d₋ⱼ) over odd j from d down, or Σⱼ h_|j|x₂ₖ₋d₊ⱼ over odd j from −d up, then
+/// h₀x₂ₖ₋d, at each even input.
+fn decimate_windowed(taps: &[f64], order: Order, x: &[f64]) -> Vec<f64> {
     let half = signed(taps.len() - 1);
     (0..x.len().div_ceil(2))
         .map(|k| {
             let n = 2 * signed(k);
             let mut sum = 0.0_f64;
-            for j in (1..=half).rev().step_by(2) {
-                sum = taps[j.unsigned_abs()].mul_add(at(x, n - half + j) + at(x, n - half - j), sum);
+            match order {
+                Order::Pairs => {
+                    for j in (1..=half).rev().step_by(2) {
+                        sum = taps[j.unsigned_abs()].mul_add(at(x, n - half + j) + at(x, n - half - j), sum);
+                    }
+                }
+                Order::Inputs => {
+                    for j in (-half..=half).step_by(2) {
+                        sum = taps[j.unsigned_abs()].mul_add(at(x, n - half + j), sum);
+                    }
+                }
             }
             taps[0].mul_add(at(x, n - half), sum)
         })
         .collect()
 }
 
-/// y₂ₖ = Σⱼ 2hⱼ(xₖ₋₍d₋ⱼ₎/₂ + xₖ₋₍d₊ⱼ₎/₂) over odd j from d down, and y₂ₖ₊₁ = xₖ₋₍d₋₁₎/₂.
-fn interpolate_windowed(taps: &[f64], x: &[f64]) -> Vec<f64> {
+/// y₂ₖ = Σⱼ 2hⱼ(xₖ₋₍d₋ⱼ₎/₂ + xₖ₋₍d₊ⱼ₎/₂) over odd j from d down, or twice Σⱼ h_|j|xₖ₋₍d₋ⱼ₎/₂ over odd j from −d up,
+/// and y₂ₖ₊₁ = xₖ₋₍d₋₁₎/₂.
+fn interpolate_windowed(taps: &[f64], order: Order, x: &[f64]) -> Vec<f64> {
     let half = signed(taps.len() - 1);
     let mut out = Vec::with_capacity(2 * x.len());
     for k in 0..signed(x.len()) {
         let mut sum = 0.0_f64;
-        for j in (1..=half).rev().step_by(2) {
-            sum = (2.0 * taps[j.unsigned_abs()])
-                .mul_add(at(x, k - (half - j) / 2) + at(x, k - isize::midpoint(half, j)), sum);
+        match order {
+            Order::Pairs => {
+                for j in (1..=half).rev().step_by(2) {
+                    sum = (2.0 * taps[j.unsigned_abs()])
+                        .mul_add(at(x, k - (half - j) / 2) + at(x, k - isize::midpoint(half, j)), sum);
+                }
+            }
+            Order::Inputs => {
+                for j in (-half..=half).step_by(2) {
+                    sum = taps[j.unsigned_abs()].mul_add(at(x, k - (half - j) / 2), sum);
+                }
+                sum += sum;
+            }
         }
         out.push(sum);
         out.push(at(x, k - (half - 1) / 2));
@@ -373,11 +401,11 @@ fn interpolate_windowed(taps: &[f64], x: &[f64]) -> Vec<f64> {
     out
 }
 
-/// The rules applied to one state.
+/// The rules applied to one state, which leave a 0 of either sign as it is.
 fn apply(flush: Flush, state: f64) -> f64 {
     if !state.is_finite() {
         if flush.nonfinite == Nonfinite::Zero { 0.0 } else { state }
-    } else if state.abs() < flush.below {
+    } else if state.abs() < flush.below && state != 0.0 {
         0.0
     } else {
         state
@@ -471,21 +499,25 @@ fn norm(coefficients: &[f64], which: usize, from: usize) -> Option<f64> {
     None
 }
 
-/// Panics unless a stage's output on its input lies within its bound of the same stage in
-/// double-double on the same input (`decimating` or not). A windowed stage's output is a sum of
-/// at most K = (d + 1)/2 + 2 roundings along each term's way, so that it lies within
-/// γ(K)·Σ|hₘ||xₘ| of its value, and (K + 1)·2⁻¹⁰⁷⁴ more for the roundings below the normal numbers.
+/// Panics unless the output of a plan's stage, by its place, on its input lies within its bound of the same
+/// stage in double-double on the same input (`decimating` or not). A windowed stage's output is a sum of
+/// at most K roundings along each term's way, (d + 1)/2 + 2 by pairs and d + 2 by inputs, so that it lies
+/// within γ(K)·Σ|hₘ||xₘ| of its value, and (K + 1)·2⁻¹⁰⁷⁴ more for the roundings below the normal numbers.
 /// An elliptic stage's sections round ax + x₁ within u|ax + x₁| and y within u|y|, which reach
 /// the path's output through the norms of [`norm`]; a decimator's mean of its paths rounds once
 /// more. The double-double sums add a few u² of what they sum, and the bound is raised by 2⁻²⁰ of
 /// itself.
-pub fn check(stage: &Stage, input: &[f64], output: &[f64], sizes: &[[f64; 2]], decimating: bool) {
+pub fn check(plan: &Plan, stage: usize, (input, output, sizes): &Run, decimating: bool) {
     let tiny = f64::from_bits(1);
-    match stage {
+    match &plan.stages()[stage] {
         Stage::Windowed(design) => {
             let taps = &design.taps;
             let half = signed(taps.len() - 1);
-            let rounds = f64::from(u32::try_from(half / 2 + 3).unwrap_or(u32::MAX));
+            let rounds = match plan.order(stage) {
+                Order::Pairs => half / 2 + 3,
+                Order::Inputs => half + 2,
+            };
+            let rounds = f64::from(u32::try_from(rounds).unwrap_or(u32::MAX));
             let gamma = rounds * U / (1.0 - rounds * U);
             for (k, &got) in output.iter().enumerate() {
                 let mut exact = DoubleDouble::from_f64(0.0);

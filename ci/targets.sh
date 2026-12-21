@@ -20,9 +20,10 @@
 # features are to become an error once their replacement, -Zllvm-target-feature,
 # is stable with -Zbuild-std (rust-lang/rust#162235), and the builds will then
 # take the replacement. LLVM only warns of a tuning that it does not know, so
-# that the program built is read for what the tunings are to bring about. The
-# target is named, so that build scripts, which run here, are built for this
-# processor; the builds go to target/targets/.
+# that what it made of the portable forms is read for what the tunings are to
+# bring about. The kernels in assembly for AVX-512, which are in every build, are
+# left out of that. The target is named, so that build scripts, which run here,
+# are built for this processor; the builds go to target/targets/.
 #
 # With `test`, each build's tests run too, where the processor has what the
 # build needs: AVX-512 F, BW, CD, DQ and VL besides x86-64-v3's AVX2, FMA, BMI1,
@@ -34,9 +35,6 @@
 # tested, and the features that it lacks and the processor that LLVM names are
 # printed.
 set -euo pipefail
-
-# shellcheck source=ci/vectors.sh
-source "$(dirname "$0")/vectors.sh"
 
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*) triple=x86_64-pc-windows-msvc ;;
@@ -59,12 +57,17 @@ missing() {
     echo "${absent[*]}"
 }
 
-# Fails unless a program takes registers of 512 bits, and no gather or scatter.
+# Fails unless LLVM took registers of 512 bits in a library, and no gather or
+# scatter. The kernels lie in a module that the names of their functions tell.
 check_vectors() {
-    local program=$1 counts wide spread
-    counts=$(count_vectors "$program")
+    local library=$1 counts wide spread
+    counts=$(llvm-objdump --disassemble --no-show-raw-insn "$library" | awk '
+        /^[0-9a-f]+ <.*>:$/ { kernel = /avx512/ }
+        !kernel && /%zmm/ { wide++ }
+        !kernel && /\tvp?(gather|scatter)/ { spread++ }
+        END { print wide + 0, spread + 0 }')
     read -r wide spread <<<"$counts"
-    echo "$program: $wide instructions on 512 bits, $spread gathers and scatters"
+    echo "$library: $wide instructions on 512 bits, $spread gathers and scatters"
     if ((wide == 0 || spread > 0)); then
         echo "error: the tunings of .cargo/config.toml did not reach LLVM" >&2
         return 1
@@ -83,7 +86,7 @@ for build in "${builds[@]}"; do
         --config "target.$triple.rustflags=$flags")
     echo "== x86-64-$name: $flags"
     cargo build "${arguments[@]}" --all-targets
-    check_vectors "target/targets/$triple/release/mutos-tools"
+    check_vectors "target/targets/$triple/release/libmutos_kernels.rlib"
     if [[ "${1:-}" == test ]]; then
         lacking=$(missing "${needs[@]}")
         if [[ -z $lacking ]]; then

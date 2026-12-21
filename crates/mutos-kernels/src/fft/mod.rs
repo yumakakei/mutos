@@ -25,7 +25,6 @@
 //! Each plan bounds its own error ([`ErrorBound`]), from an analysis of the roundings of the
 //! operations that it runs, which the tests hold it to against references in double-double.
 
-mod aligned;
 mod bluestein;
 mod mixed;
 mod real;

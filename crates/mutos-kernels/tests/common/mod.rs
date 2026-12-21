@@ -6,9 +6,10 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! What the tests of mutos-kernels share: random numbers from a seed (SplitMix64), and a count of
-//! the allocations that each thread makes, through which a test sees that a kernel allocates
-//! nothing (docs/DESIGN.md §5).
+//! What the tests of mutos-kernels share: random numbers from a seed (SplitMix64); a count of the
+//! allocations that each thread makes, through which a test sees that a kernel allocates nothing
+//! (docs/DESIGN.md §5); and outputs with marks around them, through which it sees that nothing
+//! else is written.
 
 #![allow(dead_code, reason = "each test file takes what it needs")]
 
@@ -116,4 +117,21 @@ fn count() {
 #[must_use]
 pub fn allocations() -> u64 {
     ALLOCATIONS.with(Cell::get)
+}
+
+/// A mark of the memory around a part's outputs, a NaN of bits that no part gives.
+const MARK: f64 = f64::from_bits(0x7FF9_5A5A_A5A5_1234);
+
+/// The outputs that `write` puts into a slice of `length`, all else around which has to stay as it was: a
+/// form in assembly that wrote beyond its outputs would do so there, unseen by a sanitizer, which
+/// looks at what the compiler made alone.
+pub fn within(length: usize, write: impl FnOnce(&mut [f64])) -> Vec<f64> {
+    let mut memory = vec![MARK; length + 128];
+    write(&mut memory[64..64 + length]);
+    let around = memory[..64].iter().chain(&memory[64 + length..]);
+    assert!(
+        around.into_iter().all(|x| x.to_bits() == MARK.to_bits()),
+        "a write beyond {length} outputs"
+    );
+    memory[64..64 + length].to_vec()
 }

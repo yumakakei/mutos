@@ -14,6 +14,7 @@
 //! that the result has the same bits however the sections are grouped and the block is divided.
 
 use crate::flush::Flush;
+use crate::scratch::Scratch;
 
 /// How many samples run through the whole cascade before the next: few enough that they stay in the
 /// first cache between its groups of sections.
@@ -35,6 +36,12 @@ pub(crate) trait Step<const C: usize>: Copy {
     const SIDE_BY_SIDE: &'static [(usize, usize)];
 
     fn step(self, coefficients: [f64; C], states: [f64; 4], x: f64) -> (f64, [f64; 4]);
+
+    /// Whether a section of these coefficients keeps this state at 0, as a first-order one of a structure
+    /// for the second order does its second.
+    fn rests(_coefficients: [f64; C], _state: usize) -> bool {
+        false
+    }
 }
 
 /// The rules and the count of the states that they set to 0 for not being finite.
@@ -84,16 +91,36 @@ pub(crate) fn cascade<K: Step<C>, const C: usize, const LAG: usize>(
     }
 }
 
-/// The least magnitude of the states that the rules concern.
-fn least<'a, K: Step<C>, const C: usize>(_: K, states: impl IntoIterator<Item = &'a [f64; 4]>) -> f64 {
-    let ruled = states.into_iter().flat_map(|state| K::RULED.iter().map(|&k| state[k]));
-    ruled.fold(f64::INFINITY, |least, state| least.min(state.abs()))
+/// The states of these sections that the rules concern.
+fn ruled_states<K: Step<C>, const C: usize>(_: K, states: &[[f64; 4]]) -> impl Iterator<Item = f64> + '_ {
+    states.iter().flat_map(|state| K::RULED.iter().map(|&k| state[k]))
+}
+
+/// Whether the rules may have had work to do on the way, had they been left out: over some samples the
+/// states of each section were as small as `low`, and they are now `states`. The least of a state that
+/// its section keeps at 0 says nothing.
+fn concerned<K: Step<C>, const L: usize, const C: usize>(
+    step: K,
+    coefficients: &[[f64; C]; L],
+    low: impl Fn(usize, usize) -> f64,
+    states: &[[f64; 4]],
+    flush: Flush,
+) -> bool {
+    let small = |(l, c): (usize, &[f64; C])| K::RULED.iter().any(|&k| low(l, k) < flush.below && !K::rests(*c, k));
+    coefficients.iter().enumerate().any(small) || flush.takes_any(ruled_states(step, states))
+}
+
+/// Whether these states and inputs are all 0, so that the sections give nothing but zeros and their states
+/// stay 0, which the rules leave as they are.
+pub(crate) fn silent(states: &[[f64; 4]], inputs: &[f64]) -> bool {
+    states.iter().flatten().all(|&state| state == 0.0)
+        && inputs.iter().fold(0, |bits, input| bits | input.to_bits()) << 1 == 0
 }
 
 /// L sections over the samples in place, every sample through all of them before the next:
 /// [`BATCH`] samples at a time without the rules, and again from where they began with the rules
-/// after each sample where the rules concern a state on the way ([`Flush::concerns`]); with the
-/// rules at once where a state begins below the threshold, as in silence.
+/// after each sample where these had work to do on the way; with the rules at once where they have it
+/// at the beginning.
 fn in_turn<K: Step<C>, const L: usize, const C: usize>(
     step: K,
     coefficients: [[f64; C]; L],
@@ -102,26 +129,24 @@ fn in_turn<K: Step<C>, const L: usize, const C: usize>(
     rules: &mut Rules<'_>,
 ) {
     let mut held: [[f64; 4]; L] = core::array::from_fn(|l| states[l]);
-    let mut input = [0.0; BATCH];
+    let mut held_input = Scratch::<BATCH>::new();
     for samples in samples.chunks_mut(BATCH) {
         let begin = held;
-        if least(step, &begin) >= rules.flush.below {
-            let input = &mut input[..samples.len()];
-            input.copy_from_slice(samples);
-            let mut least = f64::INFINITY;
+        if !ruled_states(step, &begin).any(|state| rules.flush.takes(state)) {
+            let input = held_input.copy_of(samples);
+            let mut low = [[f64::INFINITY; 4]; L];
             for sample in samples.iter_mut() {
-                for (coefficients, state) in coefficients.iter().zip(&mut held) {
+                for ((coefficients, state), low) in coefficients.iter().zip(&mut held).zip(&mut low) {
                     let (y, next) = step.step(*coefficients, *state, *sample);
                     *state = next;
                     for &k in K::RULED {
                         let size = next[k].abs();
-                        least = if size < least { size } else { least };
+                        low[k] = if size < low[k] { size } else { low[k] };
                     }
                     *sample = y;
                 }
             }
-            let now = held.iter().flat_map(|state| K::RULED.iter().map(|&k| state[k]));
-            if !rules.flush.concerns(least, now) {
+            if !concerned(step, &coefficients, |l, k| low[l][k], &held, rules.flush) || silent(&begin, input) {
                 continue;
             }
             samples.copy_from_slice(input);
@@ -190,9 +215,9 @@ impl<const L: usize, const LAG: usize> Lanes<L, LAG> {
 /// bits.
 ///
 /// Section l has its samples at the steps from LAG·l on; before them and after them its states are 0,
-/// and it makes zeros of zeros. The sections run without the rules, and where the rules concern a
-/// state on the way ([`Flush::concerns`]), or one below the threshold at the beginning, as in
-/// silence, the samples and the states are left as they were, and the result is `false`.
+/// and it makes zeros of zeros. The sections run without the rules, and where these had work to do on
+/// the way, or have it at the beginning, the samples and the states are left as they were, and the
+/// result is `false`.
 fn together<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
     step: K,
     coefficients: [[f64; C]; L],
@@ -200,7 +225,7 @@ fn together<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
     samples: &mut [f64],
     flush: Flush,
 ) -> bool {
-    if least(step, &*states) < flush.below {
+    if ruled_states(step, states).any(|state| flush.takes(state)) {
         return false;
     }
     let side_by_side = core::array::from_fn(|k| core::array::from_fn(|l| coefficients[l][k]));
@@ -208,24 +233,27 @@ fn together<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
         states: [Row::ZERO; 4],
         past: [Row::ZERO; LAG],
     };
-    let mut low = [f64::INFINITY; L];
+    // The least magnitudes of each of the four states, side by side over the sections, and of the
+    // sections that have ended.
+    let mut low = [Row([f64::INFINITY; L]); 4];
+    let mut least = [[f64::INFINITY; 4]; L];
     let mut now = [[0.0; 4]; L];
-    let mut least = f64::INFINITY;
-    let mut held = [0.0; CHUNK];
-    let length = samples.len();
-    let held = &mut held[..length];
-    held.copy_from_slice(samples);
+    let mut held = Scratch::<CHUNK>::new();
+    let held = held.copy_of(samples);
+    let length = held.len();
     // The sections from `ended` below `begun` have a sample at step t.
     let (mut begun, mut ended, mut t) = (0, 0, 0);
     loop {
         if begun < L && t == LAG * begun {
             lanes.exchange(begun, states[begun]);
-            low[begun] = f64::INFINITY;
+            for Row(low) in &mut low {
+                low[begun] = f64::INFINITY;
+            }
             begun += 1;
         }
         if t == length + LAG * ended {
             now[ended] = lanes.exchange(ended, [0.0; 4]);
-            least = least.min(low[ended]);
+            least[ended] = low.map(|Row(low)| low[ended]);
             ended += 1;
             if ended == L {
                 break;
@@ -247,8 +275,7 @@ fn together<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
         swift(step, &side_by_side, &mut lanes, &mut low, input, output);
         t += steps;
     }
-    let ruled = now.iter().flat_map(|state| K::RULED.iter().map(|&k| state[k]));
-    if flush.concerns(least, ruled) {
+    if concerned(step, &coefficients, |l, k| least[l][k], &now, flush) && !silent(states, held) {
         samples.copy_from_slice(held);
         return false;
     }
@@ -257,7 +284,7 @@ fn together<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
 }
 
 /// Steps of all L sections, without the rules, each coefficient and each state side by side over the
-/// sections; `low` takes the least magnitude of each section's states that the rules concern.
+/// sections; `low` takes the least magnitudes of each section's states that the rules concern.
 ///
 /// The compiler makes vectors of L numbers of the loop over the sections, whatever their size on the
 /// processor, and keeps the states in registers from one step to the next, on two conditions. The
@@ -271,7 +298,7 @@ fn swift<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
     step: K,
     coefficients: &[[f64; L]; C],
     lanes: &mut Lanes<L, LAG>,
-    low: &mut [f64; L],
+    low: &mut [Row<L>; 4],
     input: &[f64],
     output: &mut [f64],
 ) {
@@ -291,8 +318,8 @@ fn swift<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
                 s[k].0[l] = next[k];
             }
             for &k in K::RULED {
-                let size = next[k].abs();
-                low[l] = if size < low[l] { size } else { low[l] };
+                let (size, low) = (next[k].abs(), &mut low[k].0[l]);
+                *low = if size < *low { size } else { *low };
             }
             out = y;
         }
