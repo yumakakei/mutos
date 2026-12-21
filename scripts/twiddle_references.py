@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of MUTOS. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt).
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
 """Write the references of the cosines and sines of k/n of a turn that the FFT's plans take.
 
     python3 scripts/twiddle_references.py
@@ -34,7 +34,7 @@ MASK = (1 << 64) - 1
 # The head of the file written, which names its copyright holder and license as every file of the repository does.
 HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/twiddle_references.py with mpmath; do not edit.
 # k n (decimal), cos 2 pi k/n (high, low), sin 2 pi k/n (high, low): binary64 bits in hexadecimal; then a flag for

@@ -1,8 +1,8 @@
 <!--
 SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 
-このファイルは docs/ALGORITHMS.md の日本語版で，MUTOS の一部です．SPDX の行は，著作権者とライセンス（GNU General Public License バージョン 3 またはそれ以降のバージョン，LICENSES/GPL-3.0-or-later.txt）を，REUSE 仕様に沿った機械可読な形式で示しています．
+このファイルは docs/ALGORITHMS.md の日本語版で，MUTOS の一部です．SPDX の行は，著作権者とライセンス（GNU Affero General Public License バージョン 3 またはそれ以降のバージョン，LICENSES/AGPL-3.0-or-later.txt）を，REUSE 仕様に沿った機械可読な形式で示しています．
 -->
 
 # MUTOS の共通の計算部品

@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of MUTOS. The SPDX lines name its copyright holder and its
 // license, in the machine-readable form of the REUSE specification: the GNU
-// General Public License, version 3 or any later version
-// (LICENSES/GPL-3.0-or-later.txt). It follows Keptone's properties of its
-// parsers, by the same author, under the same license.
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt). It follows Keptone's properties of its
+// parsers, by the same author.
 
 //! What the kernels make of any bytes, held to what they promise: a property of an input of any
 //! bytes for each kernel, which panics where the kernel breaks its promise. The tests of

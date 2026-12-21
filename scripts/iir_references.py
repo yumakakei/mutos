@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of MUTOS. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt).
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
 
 """Write the references of the IIR filters' second-order designs and of the responses of sections.
 
@@ -56,7 +56,7 @@ KINDS = ["lowpass", "highpass", "bandpass", "notch", "allpass", "peaking", "lows
 # The head of the file written, which names its copyright holder and license as every file of the repository does.
 HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/iir_references.py with mpmath; do not edit.
 # Binary64 bits in hexadecimal; the kinds of line are those of the script's documentation.

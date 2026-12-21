@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of MUTOS. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt). It follows stable-diffusion.assembly's
-# measure.yml, by the same author, under the same license.
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt). It follows stable-diffusion.assembly's
+# measure.yml, by the same author.
 #
 # Times the shared computational parts on the processors of GitHub's runners,
 # which have AVX-512 where the machine at hand may not: started by hand, on as

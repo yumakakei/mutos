@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of MUTOS. The SPDX lines name its copyright holder and its
 // license, in the machine-readable form of the REUSE specification: the GNU
-// General Public License, version 3 or any later version
-// (LICENSES/GPL-3.0-or-later.txt).
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
 
 //! mutos-kernels' sum by a binary tree of fixed shape on what libFuzzer makes up: any number of
 //! inputs of any length and any numbers, NaN, the infinities, the zeros and the subnormal numbers

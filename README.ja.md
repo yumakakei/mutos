@@ -1,8 +1,8 @@
 <!--
 SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 
-このファイルは README.md の日本語版で，MUTOS の一部です．SPDX の行は，著作権者とライセンス（GNU General Public License バージョン 3 またはそれ以降のバージョン，LICENSES/GPL-3.0-or-later.txt）を，REUSE 仕様に沿った機械可読な形式で示しています．
+このファイルは README.md の日本語版で，MUTOS の一部です．SPDX の行は，著作権者とライセンス（GNU Affero General Public License バージョン 3 またはそれ以降のバージョン，LICENSES/AGPL-3.0-or-later.txt）を，REUSE 仕様に沿った機械可読な形式で示しています．
 -->
 
 # MUTOS
@@ -80,6 +80,6 @@ bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 
 ## ライセンス
 
-MUTOS は，GNU General Public License バージョン 3 またはそれ以降のバージョン（`LICENSES/GPL-3.0-or-later.txt`）のもとで配布する自由ソフトウェアです．各ファイルは，[REUSE](https://reuse.software/) 仕様の形式で著作権者とライセンスを示しています．
+MUTOS は，GNU Affero General Public License バージョン 3 またはそれ以降のバージョン（`LICENSES/AGPL-3.0-or-later.txt`）のもとで配布する自由ソフトウェアです．各ファイルは，[REUSE](https://reuse.software/) 仕様の形式で著作権者とライセンスを示しています．
 
 VST は Steinberg Media Technologies GmbH の登録商標です．

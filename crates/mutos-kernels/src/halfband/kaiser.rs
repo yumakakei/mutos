@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of MUTOS. The SPDX lines name its copyright holder and its
 // license, in the machine-readable form of the REUSE specification: the GNU
-// General Public License, version 3 or any later version
-// (LICENSES/GPL-3.0-or-later.txt).
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
 
 //! Kaiser-windowed halfbands: the ideal halfband's taps under a Kaiser window (Kaiser 1974), of
 //! linear phase (docs/ALGORITHMS.md §2.1). Here are a stage's taps in double-double, Kaiser's

@@ -1,8 +1,8 @@
 <!--
 SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 
-This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the REUSE specification: the GNU General Public License, version 3 or any later version (LICENSES/GPL-3.0-or-later.txt).
+This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the REUSE specification: the GNU Affero General Public License, version 3 or any later version (LICENSES/AGPL-3.0-or-later.txt).
 -->
 
 # MUTOS
@@ -80,6 +80,6 @@ bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 
 ## License
 
-MUTOS is free software under the GNU General Public License, version 3 or any later version (`LICENSES/GPL-3.0-or-later.txt`). Each file names its copyright holder and license in the form of the [REUSE](https://reuse.software/) specification.
+MUTOS is free software under the GNU Affero General Public License, version 3 or any later version (`LICENSES/AGPL-3.0-or-later.txt`). Each file names its copyright holder and license in the form of the [REUSE](https://reuse.software/) specification.
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.

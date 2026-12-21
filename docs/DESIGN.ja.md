@@ -1,8 +1,8 @@
 <!--
 SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 
-このファイルは docs/DESIGN.md の日本語版で，MUTOS の一部です．SPDX の行は，著作権者とライセンス（GNU General Public License バージョン 3 またはそれ以降のバージョン，LICENSES/GPL-3.0-or-later.txt）を，REUSE 仕様に沿った機械可読な形式で示しています．
+このファイルは docs/DESIGN.md の日本語版で，MUTOS の一部です．SPDX の行は，著作権者とライセンス（GNU Affero General Public License バージョン 3 またはそれ以降のバージョン，LICENSES/AGPL-3.0-or-later.txt）を，REUSE 仕様に沿った機械可読な形式で示しています．
 -->
 
 # MUTOS の設計
@@ -490,7 +490,7 @@ MUTOS（**MU**sic **TO**pology **S**ystem）は，信号の流れを有向グラ
 - Linux のリリースビルドは，必ず Ubuntu 26.04 のランナーで行う．より新しい環境でビルドすると，新しいシンボルを参照して，26.04 で起動しないバイナリができうるためである．
 - そのバイナリを，Fedora の最新版，openSUSE Tumbleweed，Arch Linux のコンテナの中で起動し，テストを走らせる（§8.3）．コンテナのカーネルはランナーのものなので，カーネルの設定の違い（Landlock の有効化，名前空間の制限など）はコンテナでは試せない．隔離のテストは，各ディストリビューションの仮想マシンで行う．
 - すべての入力の経路（プロジェクトファイル，オーディオ素材，プラグインのプロセスからのメッセージ，描画リストなど）を，徹底的にファズする．
-- ライセンスは GPL-3.0-or-later とし，リポジトリは REUSE 仕様に従う（すべてのファイルに SPDX の行を付ける）．
+- ライセンスは AGPL-3.0-or-later とし，リポジトリは REUSE 仕様に従う（すべてのファイルに SPDX の行を付ける）．MUTOS は，プロジェクトのレンダリングや編集を別の機械が受け持つ形で，ネットワーク越しに使われることもありうる．GPL がソースの提供を求めるのは複製を渡す者だけだが，AGPL は，改変したものをネットワーク越しに使わせる者にも，その利用者へのソースの提供を求める（第 13 条）．
 
 ## 10. プラグインのホスト
 

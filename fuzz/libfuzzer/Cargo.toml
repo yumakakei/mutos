@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of MUTOS. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt). It follows Keptone's fuzz/libfuzzer, by the
-# same author, under the same license.
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt). It follows Keptone's fuzz/libfuzzer, by the
+# same author.
 #
 # The fuzz targets of MUTOS, which cargo-fuzz builds and libFuzzer runs: a crate
 # outside the workspace, the root of a workspace of its own, since it is built
@@ -24,7 +24,7 @@ name = "mutos-fuzz"
 description = "The fuzz targets of MUTOS, for cargo-fuzz and libFuzzer"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/yumakakei/mutos"
 publish = false
 

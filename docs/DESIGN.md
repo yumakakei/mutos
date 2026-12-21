@@ -1,8 +1,8 @@
 <!--
 SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 
-This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the REUSE specification: the GNU General Public License, version 3 or any later version (LICENSES/GPL-3.0-or-later.txt).
+This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the REUSE specification: the GNU Affero General Public License, version 3 or any later version (LICENSES/AGPL-3.0-or-later.txt).
 -->
 
 # The design of MUTOS
@@ -490,7 +490,7 @@ Verification is divided into two layers.
 - Release builds for Linux are always made on runners of Ubuntu 26.04: a build in a newer environment could refer to newer symbols and make a binary that does not start on 26.04.
 - That binary is started, and its tests run, in containers of the latest Fedora, openSUSE Tumbleweed and Arch Linux (§8.3). A container runs on the runner's kernel, so differences in the settings of kernels (Landlock enabled, namespaces restricted and so on) cannot be tested in containers; the isolation is tested in a virtual machine of each distribution.
 - Every input path (project files, audio media, messages from the processes of plugins, display lists and so on) is fuzzed thoroughly.
-- The license is GPL-3.0-or-later, and the repository follows the REUSE specification (every file has SPDX lines).
+- The license is AGPL-3.0-or-later, and the repository follows the REUSE specification (every file has SPDX lines). MUTOS may also be used over a network, where another machine renders a project or serves its editing, and the AGPL asks whoever offers a modified version in that way to offer its users the source of it too (its section 13), where the GPL asks this only of those who convey copies.
 
 ## 10. Hosting plugins
 
