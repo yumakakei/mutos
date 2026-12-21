@@ -113,6 +113,13 @@ limits=(-max_len=16384 -timeout=10 -rss_limit_mb=2048)
 # the target's fuzzing time pays. The variable is not passed on.
 unset DEBUGINFOD_URLS
 
+# AddressSanitizer, left to itself, ends a program at an allocation that it
+# cannot make, where malloc gives NULL. The kernels take the memory whose size
+# an input decides fallibly, and return an error where it cannot be had: that is
+# what the targets are to see, and an allocation that must not fail still ends
+# the program where it does. The variable's other settings, if any, stay.
+export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}allocator_may_return_null=1"
+
 # How a stopped target shows: the status timeout keeps for the time running
 # out, and the ones that a program ended by a signal leaves behind.
 was_stopped() {  # status

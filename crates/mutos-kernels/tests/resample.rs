@@ -18,9 +18,11 @@ use std::path::Path;
 
 use common::{Random, allocations};
 use mutos_kernels::halfband::{
-    Decimator, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, specifications,
+    ATTESTED, Decimator, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, kaiser, specifications,
 };
-use properties::resample::{BELOW, check, halfband, halfband_input, mirror_decimate, mirror_interpolate};
+use properties::resample::{
+    BELOW, LONGEST, RISE_ABOVE, RISE_BELOW, check, halfband, halfband_input, long, mirror_decimate, mirror_interpolate,
+};
 use properties::same;
 
 /// The usual rules: states below 2⁻⁵⁰⁰ and non-finite ones set to 0.
@@ -83,6 +85,38 @@ fn the_inputs_that_once_failed_hold_the_property() {
     for entry in entries {
         halfband(&std::fs::read(entry.expect("a directory entry").path()).expect("a regression input"));
     }
+}
+
+/// The property leaves out the stage whose design once rose from 3 taps to 557 GB of them, and
+/// designs that it takes stop within the rise that it allows, at lengths that it allows.
+#[test]
+fn designs_stop_within_the_rise_that_the_property_allows() {
+    assert!(long(0.249_999_999_999_772_63, 5.858_803_206_221_763));
+    let mut random = Random::new(29);
+    let mut taken = 0;
+    for round in 0..160 {
+        let attenuation = if round % 2 == 0 {
+            20.0_f64.mul_add(random.uniform(), 5.0)
+        } else {
+            320.0 * random.uniform()
+        };
+        let transition = 0.5 * 10.0_f64.powf(-2.5 * random.uniform());
+        let passband = (0.5 - transition) / 2.0;
+        if !(passband > 0.0 && passband < 0.25) || long(passband, attenuation) {
+            continue;
+        }
+        let design = kaiser::design(passband, attenuation).expect("a design");
+        let half = u64::try_from(design.taps.len()).expect("a length") - 1;
+        let from = attenuation.min(ATTESTED);
+        let rise = if from < 50.0 { RISE_BELOW } else { RISE_ABOVE };
+        assert!(
+            design.estimated <= from + rise && half <= LONGEST,
+            "{attenuation} dB within {transition}: a design attenuation of {} dB, a half length of {half}",
+            design.estimated
+        );
+        taken += 1;
+    }
+    assert!(taken > 60, "designs taken: {taken}");
 }
 
 #[test]

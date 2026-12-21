@@ -24,11 +24,32 @@ const U: f64 = f64::EPSILON / 2.0;
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default.
 pub const BELOW: f64 = f64::from_bits((1023 - 500) << 52);
 
-/// The largest half length of a windowed stage that the property designs: its bound takes 8d²
-/// steps for each design attenuation on its way, and the check of a stage in double-double 2d steps
-/// an output, so that much longer ones would take seconds an input; they are the same code at a
+/// The largest half length of a windowed stage that the property designs, of Kaiser's estimate for
+/// the design attenuation that [`long`] allows the design to rise to: its bound takes 8d² steps for
+/// each design attenuation on its way, and the check of a stage in double-double 2d steps an
+/// output, so that much longer ones would take seconds an input; they are the same code at a
 /// greater size.
 pub const LONGEST: u64 = 500;
+
+/// How far a windowed stage's design rises from an attenuation of 50 dB or more, as [`long`] allows
+/// for: it rose by at most 23 dB in the random designs that chose it.
+pub const RISE_ABOVE: f64 = 30.0;
+
+/// How far a windowed stage's design rises from an attenuation below 50 dB, as [`long`] allows for:
+/// twice the 4 dB that it rose at most.
+pub const RISE_BELOW: f64 = 8.0;
+
+/// Whether a windowed stage of these is left out for its length. A design raises its attenuation a
+/// decibel at a time until its bound holds, and the length that Kaiser's estimate gives an
+/// attenuation below 7.95 dB is 3 taps whatever the transition, so that the length for the
+/// attenuation asked says little there: a stage of 5.86 dB whose transition is 4.5·10⁻¹³ of the
+/// higher rate starts from 3 taps, and at 8.86 dB its design asks for 557 GB of them. The length
+/// taken here is the estimate's at [`RISE_BELOW`] or [`RISE_ABOVE`] decibels more.
+pub fn long(passband: f64, attenuation: f64) -> bool {
+    let attenuation = attenuation.min(ATTESTED);
+    let raised = attenuation + if attenuation < 50.0 { RISE_BELOW } else { RISE_ABOVE };
+    kaiser::half_length(raised, 0.5 - 2.0 * passband).is_none_or(|half| half > LONGEST)
+}
 
 /// The most coefficients of an elliptic stage whose bound [`check`] computes: the norms of a stage of
 /// n coefficients take some n² times the length of its impulse response, and the stages of the
@@ -81,7 +102,7 @@ pub fn halfband_input(flags: u8, stages: &[(u8, u64, u64)], below: f64, seed: u6
 /// its 53 high bits onto [0, 1/4), and its bit 1 the second as the attenuation, or else onto
 /// [0, 400) decibels. Then come the threshold, eight bytes of seed for the divisions of the input,
 /// and the numbers, each eight bytes of any bits. A plan that cannot be made is an error and ends
-/// the property; so does a windowed stage longer than [`LONGEST`]. Then, for the decimator and for
+/// the property; so does a windowed stage that [`long`] leaves out. Then, for the decimator and for
 /// the interpolator alike:
 ///
 /// - the output of the input in one call is that of the input divided at points that the seed
@@ -112,11 +133,13 @@ pub fn halfband(bytes: &[u8]) {
         } else {
             Kind::Windowed
         };
-        if kind == Kind::Windowed && passband > 0.0 && passband < 0.25 && attenuation > 0.0 {
-            match kaiser::half_length(attenuation.min(ATTESTED), 0.5 - 2.0 * passband) {
-                Some(half) if half <= LONGEST => {}
-                _ => return,
-            }
+        if kind == Kind::Windowed
+            && passband > 0.0
+            && passband < 0.25
+            && attenuation > 0.0
+            && long(passband, attenuation)
+        {
+            return;
         }
         specifications.push(Specification {
             kind,
