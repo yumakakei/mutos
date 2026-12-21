@@ -42,13 +42,10 @@ impl Filter {
             inputs.iter().all(|input| input.len() == length) && outputs.iter().all(|output| output.len() >= length),
             "inputs of one length, and room for the outputs"
         );
-        for filter in &mut *filters {
-            filter.begin(plan);
-        }
         let mut from = 0;
         while from < filters.len() {
             let left = filters.len() - from;
-            let kernels = plan.side_by_side(left);
+            let kernels = plan.side_by_side(left, length);
             let taken = from..from + left.min(kernels.map_or(1, |(width, _)| width));
             from = taken.end;
             let (filters, inputs, outputs) = (&mut filters[taken.clone()], &inputs[taken.clone()], &mut outputs[taken]);
@@ -77,24 +74,25 @@ impl Filter {
 }
 
 impl Plan {
-    /// The kernels for the next signals where this many are left, and how many these take: the fewest that take them
-    /// all, or else the most; none where one signal at a time takes less time.
-    fn side_by_side(&self, left: usize) -> Option<(usize, &arch::Signals)> {
-        let layouts = SIDE_BY_SIDE.into_iter().zip(&self.several);
-        let mut layouts = layouts.filter_map(|(width, kernels)| Some((width, kernels.as_ref()?)));
-        let mut taken = layouts.next().filter(|_| left > 1)?;
-        for layout in layouts {
-            if taken.0 >= left {
-                break;
+    /// The kernels for the next signals of this length where so many are left, and how many these take: the fewest
+    /// that take them all, or else the most, but none of which half the lanes or more would hold no signal; none
+    /// where one signal at a time takes less time.
+    fn side_by_side(&self, left: usize, length: usize) -> Option<(usize, &arch::Signals)> {
+        let mut taken: Option<(usize, &arch::Signals)> = None;
+        for (width, kernels) in SIDE_BY_SIDE.into_iter().zip(&self.several) {
+            if width < 2 * left
+                && taken.is_none_or(|(width, _)| width < left)
+                && let Some(kernels) = kernels.as_ref().filter(|kernels| kernels.serves(length.min(CHUNK)))
+            {
+                taken = Some((width, kernels));
             }
-            taken = layout;
         }
-        Some(taken)
+        taken
     }
 }
 
-/// At most W signals through the plan's sections by the kernels for W. Where there are fewer, zeros go beside them,
-/// and their outputs nowhere.
+/// At most W signals through the plan's sections by the kernels for W, which serve the first [`CHUNK`] samples, or
+/// all where there are fewer.
 fn beside<const W: usize>(
     filters: &mut [Filter],
     plan: &Plan,
@@ -103,43 +101,82 @@ fn beside<const W: usize>(
     outputs: &mut [&mut [f64]],
     flush: Flush,
 ) {
+    for filter in &mut *filters {
+        filter.begin(plan);
+    }
     let length = inputs[0].len();
-    let mut held = [const { Scratch::<CHUNK>::new() }; W];
-    let mut unused = [const { Scratch::<CHUNK>::new() }; W];
     for from in (0..length).step_by(CHUNK) {
         let chunk = from..length.min(from + CHUNK);
-        if !(0..kernels.groups()).all(|group| kernels.kernel(group, chunk.len()).is_some()) {
-            // Too few samples for the kernels to take less time.
+        if !kernels.serves(chunk.len()) {
+            // The last samples, too few for the kernels to take less time.
             for ((filter, input), output) in filters.iter_mut().zip(inputs).zip(&mut *outputs) {
                 filter.run(plan, &input[chunk.clone()], &mut output[chunk.clone()], flush);
             }
-            continue;
+        } else if filters.len() == W && kernels.groups() == 1 {
+            let inputs: [&[f64]; W] = core::array::from_fn(|w| &inputs[w][chunk.clone()]);
+            let mut given = outputs.iter_mut().map(|output| &mut output[chunk.clone()]);
+            let mut outputs: [&mut [f64]; W] = core::array::from_fn(|_| given.next().unwrap_or_default());
+            sections_of(filters, plan, kernels, 0, &inputs, &mut outputs, flush);
+        } else {
+            in_groups::<W>(filters, plan, kernels, inputs, outputs, &chunk, flush);
         }
-        let given = outputs.iter_mut().map(|output| &mut output[chunk.clone()]);
-        let mut given = given.chain(unused.iter_mut().map(|unused| unused.zeros(chunk.len())));
-        let mut outputs: [&mut [f64]; W] = core::array::from_fn(|_| given.next().unwrap_or_default());
-        for group in 0..kernels.groups() {
-            let sections = kernels.sections(group);
-            // The first group takes the inputs themselves, and each after it a copy of the last one's outputs.
-            let mut held = held.iter_mut();
-            let inputs: [&[f64]; W] = core::array::from_fn(|w| match (held.next(), inputs.get(w)) {
-                (_, Some(input)) if group == 0 => &input[chunk.clone()],
-                (Some(held), Some(_)) => &*held.copy_of(outputs[w]),
-                _ => Scratch::<CHUNK>::none(chunk.len()),
-            });
-            let taken = filters.len();
-            let mut held = filters.iter_mut();
-            let mut states: [&mut [[f64; 4]]; W] = core::array::from_fn(|_| {
-                let filter = held.next();
-                filter.map_or_else(Default::default, |filter| &mut filter.states[sections.clone()])
-            });
-            let stands = kernels.run(group, &mut states[..taken], &inputs, &mut outputs, flush);
-            let stands = stands.unwrap_or([false; W]);
-            // The signals of which the rules had work to do go through the sections again, by themselves.
-            for (w, filter) in filters.iter_mut().enumerate().filter(|&(w, _)| !stands[w]) {
-                outputs[w].copy_from_slice(inputs[w]);
-                filter.again(plan, &sections, outputs[w], flush);
-            }
-        }
+    }
+}
+
+/// These samples of at most W signals through one group of the plan's sections after another. Where there are fewer
+/// signals, zeros go beside them, and their outputs nowhere.
+///
+/// It holds up to 32 KB on the stack, of which every page is touched as it begins, so that it stays apart from
+/// [`beside`], which often needs none of it.
+#[inline(never)]
+fn in_groups<const W: usize>(
+    filters: &mut [Filter],
+    plan: &Plan,
+    kernels: &arch::Signals,
+    inputs: &[&[f64]],
+    outputs: &mut [&mut [f64]],
+    chunk: &Range<usize>,
+    flush: Flush,
+) {
+    let mut held = [const { Scratch::<CHUNK>::new() }; W];
+    let mut unused = [const { Scratch::<CHUNK>::new() }; W];
+    let given = outputs.iter_mut().map(|output| &mut output[chunk.clone()]);
+    let mut given = given.chain(unused.iter_mut().map(|unused| unused.zeros(chunk.len())));
+    let mut outputs: [&mut [f64]; W] = core::array::from_fn(|_| given.next().unwrap_or_default());
+    for group in 0..kernels.groups() {
+        // The first group takes the inputs themselves, and each after it a copy of the last one's outputs.
+        let mut held = held.iter_mut();
+        let inputs: [&[f64]; W] = core::array::from_fn(|w| match (held.next(), inputs.get(w)) {
+            (_, Some(input)) if group == 0 => &input[chunk.clone()],
+            (Some(held), Some(_)) => &*held.copy_of(outputs[w]),
+            _ => Scratch::<CHUNK>::none(chunk.len()),
+        });
+        sections_of(filters, plan, kernels, group, &inputs, &mut outputs, flush);
+    }
+}
+
+/// One group of the plan's sections over W signals, of which the first have filters.
+fn sections_of<const W: usize>(
+    filters: &mut [Filter],
+    plan: &Plan,
+    kernels: &arch::Signals,
+    group: usize,
+    inputs: &[&[f64]; W],
+    outputs: &mut [&mut [f64]; W],
+    flush: Flush,
+) {
+    let sections = kernels.sections(group);
+    let taken = filters.len();
+    let mut held = filters.iter_mut();
+    let mut states: [&mut [[f64; 4]]; W] = core::array::from_fn(|_| {
+        let filter = held.next();
+        filter.map_or_else(Default::default, |filter| &mut filter.states[sections.clone()])
+    });
+    let stands = kernels.run(group, &mut states[..taken], inputs, outputs, flush);
+    let stands = stands.unwrap_or([false; W]);
+    // The signals of which the rules had work to do go through the sections again, by themselves.
+    for (w, filter) in filters.iter_mut().enumerate().filter(|&(w, _)| !stands[w]) {
+        outputs[w].copy_from_slice(inputs[w]);
+        filter.again(plan, &sections, outputs[w], flush);
     }
 }

@@ -190,6 +190,11 @@ impl Signals {
         kernel.as_ref().filter(enough)
     }
 
+    /// Whether every group has a kernel for so many samples.
+    pub fn serves(&self, samples: usize) -> bool {
+        (0..self.groups.len()).all(|group| self.kernel(group, samples).is_some())
+    }
+
     /// A group's sections over the inputs of W signals, which stay as they are, from the states of each: of W signals,
     /// or of the first of them, beside which the others run from states of 0.
     ///

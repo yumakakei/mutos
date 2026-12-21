@@ -8,6 +8,7 @@
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
 #   ci/measure.sh build PROGRAM
+#   ci/measure.sh loops PROGRAM FILE
 #   ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER [LENGTHS]]
 #
 # Times the shared computational parts at every level of instruction set that a
@@ -16,6 +17,11 @@
 # another in one program, that of the dist profile, as it is distributed.
 #
 # `build` builds mutos-tools and copies it to PROGRAM.
+#
+# `loops` builds a program at PROGRAM that times the loops in assembler of FILE
+# instead, on x86-64 under Linux (ci/loops.rs, and ci/loops.s for how to write
+# them): what instructions and forms of a kernel take on each processor, before
+# a kernel is written. `run` takes it as it takes mutos-tools.
 #
 # `run` writes the processor's name to the directory RESULTS and runs
 # `mutos-tools bench` at all levels ROUNDS times over, for the parts whose names
@@ -32,6 +38,11 @@ set -euo pipefail
 build() {
     cargo build --locked --profile dist --package mutos-tools
     cp target/dist/mutos-tools "$1"
+}
+
+loops() {
+    LOOPS=$(realpath "$2") rustc --edition 2024 -C opt-level=3 -C linker=clang -C link-arg=-fuse-ld=lld \
+        -o "$1" ci/loops.rs
 }
 
 # The processor's name, as the system gives it.
@@ -74,12 +85,16 @@ build)
     (($# == 2)) || { echo "usage: ci/measure.sh build PROGRAM" >&2; exit 2; }
     build "$2"
     ;;
+loops)
+    (($# == 3)) || { echo "usage: ci/measure.sh loops PROGRAM FILE" >&2; exit 2; }
+    loops "$2" "$3"
+    ;;
 run)
     (($# >= 4 && $# <= 6)) || { echo "usage: ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER [LENGTHS]]" >&2; exit 2; }
     run "${@:2}"
     ;;
 *)
-    echo "usage: ci/measure.sh build PROGRAM | ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER [LENGTHS]]" >&2
+    echo "usage: ci/measure.sh build PROGRAM | loops PROGRAM FILE | run PROGRAM RESULTS ROUNDS [FILTER [LENGTHS]]" >&2
     exit 2
     ;;
 esac

@@ -14,10 +14,11 @@ use std::sync::LazyLock;
 /// How a processor with AVX-512 runs vectors of 512 bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wide {
-    /// In units as wide, beside which it loses little: AMD's Zen 5 in desktops and servers, and Intel's
-    /// processors from Sapphire Rapids on.
+    /// In units as wide, beside which it loses little: most of AMD's Zen 5, in desktops, in servers and in Strix Halo,
+    /// and Intel's processors from Sapphire Rapids on.
     Whole,
-    /// In two halves of 256 bits, one after the other: AMD's Zen 4, and Zen 5 in laptops.
+    /// In two halves of 256 bits, one after the other: AMD's Zen 4, and Zen 5 in Strix Point, Krackan Point and
+    /// Gorgon Point.
     Halves,
     /// In units as wide, but with so few of them that vectors of 256 bits take less time: Intel's processors before
     /// Sapphire Rapids.
@@ -26,6 +27,12 @@ pub enum Wide {
 
 /// The leaf of CPUID that tells how wide AMD's processors are inside, "Performance Optimization Identifiers".
 const IDENTIFIERS: u32 = 0x8000_001A;
+
+/// Intel's processors with AVX-512 from before Sapphire Rapids, by their models in family 6: Skylake-X with Cascade
+/// Lake and Cooper Lake, Cannon Lake, four of Ice Lake and one for inference, Tiger Lake twice, and Rocket Lake.
+/// None is to come. What a processor can do does not tell them so well from those after them, as virtual
+/// machines hide some of it: some of those on Emerald Rapids have no AVX-VNNI.
+const FEW: [u32; 10] = [0x55, 0x66, 0x6A, 0x6C, 0x7D, 0x7E, 0x9D, 0x8C, 0x8D, 0xA7];
 
 impl Wide {
     /// How this processor does.
@@ -37,23 +44,25 @@ impl Wide {
             } else {
                 0
             };
-            Wide::of(identifiers, is_x86_feature_detected!("avxvnni"))
+            Wide::of(identifiers, cpuid(1))
         });
         *HERE
     }
 
     /// By what [`IDENTIFIERS`] tells, 0 where a processor has no such leaf, as Intel's have none: its bit 3, FP512,
-    /// stands for units of 512 bits, and its bit 2, FP256, for those of 256. And, where neither is set, by
-    /// whether it has AVX-VNNI, which came to Intel's processors with the units of Sapphire Rapids.
-    fn of(identifiers: u32, vnni: bool) -> Self {
+    /// stands for units of 512 bits, and its bit 2, FP256, for those of 256. And, where neither is set, by the
+    /// family and the model in the processor's signature, which leaf 1 tells.
+    fn of(identifiers: u32, signature: u32) -> Self {
+        let family = signature >> 8 & 0xF;
+        let model = signature >> 12 & 0xF0 | signature >> 4 & 0xF;
         if identifiers & 1 << 3 != 0 {
             Self::Whole
         } else if identifiers & 1 << 2 != 0 {
             Self::Halves
-        } else if vnni {
-            Self::Whole
-        } else {
+        } else if family == 6 && FEW.contains(&model) {
             Self::Few
+        } else {
+            Self::Whole
         }
     }
 }
@@ -83,17 +92,23 @@ mod tests {
     use super::Wide;
 
     #[test]
-    fn each_kind_of_processor_is_told_by_its_bits() {
-        // The identifiers as public records of CPUID have them.
-        for (processor, identifiers, vnni, wide) in [
-            ("Zen 4", 0x6, false, Wide::Halves),
-            ("Zen 5 in a laptop", 0x6, true, Wide::Halves),
-            ("Zen 5 in a desktop or a server", 0xA, true, Wide::Whole),
-            ("Zen 5 whose identifiers a virtual machine hides", 0, true, Wide::Whole),
-            ("Sapphire Rapids", 0, true, Wide::Whole),
-            ("Ice Lake", 0, false, Wide::Few),
+    fn each_kind_of_processor_is_told_by_its_numbers() {
+        // The identifiers and the signatures as public records of CPUID have them.
+        for (processor, identifiers, signature, wide) in [
+            ("Zen 4", 0x6, 0x00A6_0F12, Wide::Halves),
+            ("Zen 5, Strix Point", 0x6, 0x00B2_0F40, Wide::Halves),
+            ("Zen 5, Strix Halo", 0xA, 0x00B7_0F00, Wide::Whole),
+            ("Zen 5, Granite Ridge", 0xA, 0x00B4_0F40, Wide::Whole),
+            ("Zen 5, Turin", 0xA, 0x00B0_0F21, Wide::Whole),
+            ("Cascade Lake", 0, 0x0005_0657, Wide::Few),
+            ("Ice Lake in a server", 0, 0x0006_06A6, Wide::Few),
+            ("Tiger Lake", 0, 0x0008_06C1, Wide::Few),
+            ("Rocket Lake", 0, 0x000A_0671, Wide::Few),
+            ("Sapphire Rapids", 0, 0x0008_06F8, Wide::Whole),
+            ("Emerald Rapids", 0, 0x000C_06F2, Wide::Whole),
+            ("Granite Rapids", 0, 0x000A_06D1, Wide::Whole),
         ] {
-            assert_eq!(Wide::of(identifiers, vnni), wide, "{processor}");
+            assert_eq!(Wide::of(identifiers, signature), wide, "{processor}");
         }
     }
 }

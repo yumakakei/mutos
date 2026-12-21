@@ -13,14 +13,20 @@
 # rust-toolchain.toml names: the layout (rustfmt), clippy with every warning an
 # error (Cargo.toml names the lints), the documentation with every warning of
 # rustdoc an error (a broken link among them), and the tests in the dev and the
-# release profile. Nothing is fetched from crates.io (--locked keeps it that
-# way).
+# release profile; and, on x86-64 under Linux, which alone it is for, that the
+# program that times loops in assembler (ci/measure.sh) builds and runs. Nothing
+# is fetched from crates.io (--locked keeps it that way).
 set -euo pipefail
 
 rustc --version
 cargo --version
 cargo fmt --check
+rustfmt --check --edition 2024 ci/loops.rs
 cargo clippy --workspace --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo test --workspace --locked
 cargo test --workspace --locked --release
+if [[ $(uname -sm) == "Linux x86_64" ]]; then
+  bash ci/measure.sh loops target/loops /dev/null
+  target/loops bench --samples 1
+fi

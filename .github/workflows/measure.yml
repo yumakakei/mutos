@@ -18,7 +18,10 @@
 # those of macOS are of a kind each, so that a few of them are enough.
 #
 #  - The plan job lists the machines, and the build jobs build the program for
-#    each system (ci/measure.sh).
+#    each system (ci/measure.sh). Given loops in assembler, they build the one
+#    that times these instead, which runs on x86-64 Ubuntu alone: so that the
+#    forms that a kernel could take are compared on every processor before one
+#    is written, and without a commit for each.
 #  - Each machine job runs it some rounds over and keeps its times.
 #  - The summary job writes tables for each kind of processor into the run's
 #    summary (scripts/measure_summary.py).
@@ -51,6 +54,9 @@ on:
       lengths:
         description: How many samples a block has, or several such numbers with spaces between them
         default: '512'
+      loops:
+        description: Loops in assembler to time instead of the parts, on x86-64 Ubuntu alone (ci/loops.s)
+        default: ''
 
 permissions:
   contents: read
@@ -74,8 +80,8 @@ jobs:
         id: list
         env:
           X86_64: ${{ inputs.x86-64 }}
-          AARCH64: ${{ inputs.aarch64 }}
-          MACOS: ${{ inputs.macos }}
+          AARCH64: ${{ inputs.loops == '' && inputs.aarch64 || '0' }}
+          MACOS: ${{ inputs.loops == '' && inputs.macos || '0' }}
         run: |
           systems=() machines=()
           add() {  # system count
@@ -125,8 +131,15 @@ jobs:
         run: bash ci/setup.sh
 
       - name: Build the program
+        env:
+          LOOPS: ${{ inputs.loops }}
         run: |
-          bash ci/measure.sh build measured
+          if [[ -n $LOOPS ]]; then
+            printf '%s\n' "$LOOPS" > loops.txt
+            bash ci/measure.sh loops measured loops.txt
+          else
+            bash ci/measure.sh build measured
+          fi
           # In a tar archive, which keeps it executable.
           tar -czf measured.tar.gz measured
 

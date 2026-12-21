@@ -17,7 +17,7 @@ level's time to that of the level before it, which is taken within each round, w
 is the one that plans take on the processor. The parts that have no kernels have one time each.
 
 Machines of one name have tables of their own where they do not have the same levels, as a virtual machine may hide some
-of its processor's.
+of its processor's. The times are in nanoseconds, and those of loops in assembler in cycles, which have no levels.
 """
 
 import json
@@ -27,7 +27,7 @@ from math import exp, log
 from pathlib import Path
 from statistics import fmean, median
 
-# The times of a part at each level, in nanoseconds, by the levels' names, and of a part without kernels under None.
+# The times of a part at each level by the levels' names, and of a part without kernels under None.
 type Times = dict[str | None, float]
 
 
@@ -48,7 +48,7 @@ def table(machines: list[list[dict[str, Times]]], names: list[str]) -> str:
     """The table of these parts, all with kernels or all without, on the machines of one processor."""
     levels = list(machines[0][0][names[0]])
     steps = list(zip(levels[1:], levels, strict=False))
-    head = ["Part", *(f"{level or 'time'}, ns" for level in levels), *(f"{new} / {old}" for new, old in steps)]
+    head = ["Part", *(level or "time" for level in levels), *(f"{new} / {old}" for new, old in steps)]
     lines = [f"| {' | '.join(head)} |", f"| --- |{' ---: |' * (len(head) - 1)}"]
     logarithms = []
     for name in names:
@@ -80,7 +80,8 @@ def main() -> None:
         levels = dict.fromkeys(level for times in first.values() for level in times if level)
         processors[(machine / "processor.txt").read_text(encoding="utf-8").strip(), *levels].append(lengths)
     for (processor, *levels), machines in sorted(processors.items(), key=lambda item: -len(item[1])):
-        print(f"# {processor}\n\nMachines: {len(machines)}, with the levels {', '.join(levels)}\n")
+        has = f", with the levels {', '.join(levels)}" if levels else ""
+        print(f"# {processor}\n\nMachines: {len(machines)}{has}\n")
         for length, first in machines[0].items():
             print(f"## Blocks of {length} samples, {len(first)} rounds\n")
             for kernels in (True, False):

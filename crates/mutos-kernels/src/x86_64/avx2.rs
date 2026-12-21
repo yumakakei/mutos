@@ -672,17 +672,17 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
     };
     Some(match (structure, signals) {
         (Structure::DirectI, 2) => [
-            kernel(direct_1_of_2, 1, [4, 6, 40]),
-            kernel(direct_2_of_2, 1, [4, 6, 12]),
-            kernel(direct_3_of_2, 2, [4, 12, 12]),
-            kernel(direct_4_of_2, 2, [4, 12, 12]),
-            kernel(direct_5_of_2, 3, [2, 12, 12]),
-            kernel(direct_6_of_2, 3, [2, 12, 12]),
+            kernel(direct_1_of_2, 1, [4, 6, 24]),
+            kernel(direct_2_of_2, 1, [4, 6, 1]),
+            kernel(direct_3_of_2, 2, [4, 12, 1]),
+            kernel(direct_4_of_2, 2, [4, 12, 1]),
+            kernel(direct_5_of_2, 3, [2, 12, 1]),
+            kernel(direct_6_of_2, 3, [2, 12, 1]),
             None,
             None,
         ],
         (Structure::DirectI, 4) => [
-            kernel(direct_1_of_4, 1, [4, 6, 12]),
+            kernel(direct_1_of_4, 1, [4, 6, 1]),
             kernel(direct_2_of_4, 2, [4, 12, 1]),
             kernel(direct_3_of_4, 3, [2, 12, 1]),
             None,
@@ -692,7 +692,7 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
             None,
         ],
         (Structure::TransposedII, 2) => [
-            kernel(transposed_1_of_2, 1, [2, 4, 16]),
+            kernel(transposed_1_of_2, 1, [2, 4, 1]),
             kernel(transposed_2_of_2, 1, [2, 4, 1]),
             kernel(transposed_3_of_2, 2, [2, 4, 1]),
             kernel(transposed_4_of_2, 2, [2, 4, 1]),
