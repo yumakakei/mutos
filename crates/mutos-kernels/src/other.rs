@@ -17,7 +17,7 @@ use crate::iir::Structure;
 pub type Kernel<C> = unsafe extern "C" fn(call: *const C);
 
 /// The sets of instructions that kernels are written for: none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Set {
     Portable,
 }

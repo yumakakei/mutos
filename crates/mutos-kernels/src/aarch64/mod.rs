@@ -20,9 +20,8 @@ use crate::iir::Structure;
 /// A kernel, which takes what it goes by from memory.
 pub type Kernel<C> = unsafe extern "C" fn(call: *const C);
 
-/// The sets of instructions that kernels are written for here, from the least preferred, the first of
-/// them none at all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The sets of instructions that kernels are written for here, the first of them none at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Set {
     Portable,
     /// The baseline's NEON, two lanes a vector, with its fused operations.
@@ -30,7 +29,7 @@ pub enum Set {
 }
 
 impl Set {
-    /// The sets that this processor has, as every one has the baseline.
+    /// The sets that this processor has, as every one has the baseline, the most preferred last.
     pub fn available() -> impl Iterator<Item = Self> {
         [Self::Portable, Self::Neon].into_iter()
     }

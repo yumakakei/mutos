@@ -457,7 +457,7 @@ macro_rules! direct_1 {
         concat!(
             $c!($in, $y4, $y4, $at),
             direct!($c, "0", $y4, $x1, $x2, $y1, $y2),
-            $c!(two, $t0, $x2, $x2),
+            $c!(odd, $t0, $x2),
             $c!($out, $x2, $at),
         )
     };

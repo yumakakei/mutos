@@ -48,6 +48,9 @@ on:
       filter:
         description: Only the parts whose names have this in them
         default: ''
+      lengths:
+        description: How many samples a block has, or several such numbers with spaces between them
+        default: '512'
 
 permissions:
   contents: read
@@ -163,10 +166,11 @@ jobs:
           SYSTEM: ${{ matrix.machine.system }}
           ROUNDS: ${{ inputs.rounds }}
           FILTER: ${{ inputs.filter }}
+          LENGTHS: ${{ inputs.lengths }}
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "measure-program-$SYSTEM" --dir .
           tar -xzf measured.tar.gz
-          bash ci/measure.sh run ./measured "results/$MACHINE" "$ROUNDS" "$FILTER"
+          bash ci/measure.sh run ./measured "results/$MACHINE" "$ROUNDS" "$FILTER" "$LENGTHS"
 
       - name: Keep the times
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

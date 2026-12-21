@@ -6,15 +6,18 @@
 # license, in the machine-readable form of the REUSE specification: the GNU
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
-"""Write tables of what ci/measure.sh measured, in Markdown, one for each kind of processor.
+"""Write tables of what ci/measure.sh measured, in Markdown, for each kind of processor and length of the blocks.
 
     python3 scripts/measure_summary.py RESULTS...
 
 Each of RESULTS is the directory of one machine: the processor's name in processor.txt, and what
-`mutos-tools bench --level all --json` wrote in each round, in round-N.json. A part's time at a level is the median over
-the rounds of a machine and then over the machines of the same processor. So is the ratio of a level's time to that of
-the level before it, which is taken within each round, where the two took turns. The parts that have no kernels have one
-time each.
+`mutos-tools bench --level all --json` wrote in each round in blocks of L samples, in L/round-N.json. A part's time at a
+level is the median over the rounds of a machine and then over the machines of the same processor. So is the ratio of a
+level's time to that of the level before it, which is taken within each round, where the two took turns: the last level
+is the one that plans take on the processor. The parts that have no kernels have one time each.
+
+Machines of one name have tables of their own where they do not have the same levels, as a virtual machine may hide some
+of its processor's.
 """
 
 import json
@@ -60,20 +63,29 @@ def table(machines: list[list[dict[str, Times]]], names: list[str]) -> str:
     return "\n".join(lines)
 
 
+def rounds(machine: Path) -> dict[int, list[dict[str, Times]]]:
+    """The rounds of one machine by the length of the blocks."""
+    lengths = sorted(int(results.name) for results in machine.iterdir() if results.is_dir())
+    return {length: [read(file) for file in sorted((machine / f"{length}").glob("round-*.json"))] for length in lengths}
+
+
 def main() -> None:
     """Read the directories and write the tables."""
     if len(sys.argv) == 1:
         sys.exit(__doc__)
     processors = defaultdict(list)
     for machine in map(Path, sys.argv[1:]):
-        name = (machine / "processor.txt").read_text(encoding="utf-8").strip()
-        processors[name].append([read(file) for file in sorted(machine.glob("round-*.json"))])
-    for processor, machines in sorted(processors.items(), key=lambda item: -len(item[1])):
-        print(f"# {processor}\n\nMachines: {len(machines)}, rounds on each: {len(machines[0])}\n")
-        parts = machines[0][0]
-        for kernels in (True, False):
-            if names := [name for name, times in parts.items() if (None not in times) == kernels]:
-                print(table(machines, names) + "\n")
+        lengths = rounds(machine)
+        first = next(iter(lengths.values()))[0]
+        levels = dict.fromkeys(level for times in first.values() for level in times if level)
+        processors[(machine / "processor.txt").read_text(encoding="utf-8").strip(), *levels].append(lengths)
+    for (processor, *levels), machines in sorted(processors.items(), key=lambda item: -len(item[1])):
+        print(f"# {processor}\n\nMachines: {len(machines)}, with the levels {', '.join(levels)}\n")
+        for length, first in machines[0].items():
+            print(f"## Blocks of {length} samples, {len(first)} rounds\n")
+            for kernels in (True, False):
+                if names := [name for name, times in first[0].items() if (None not in times) == kernels]:
+                    print(table([machine[length] for machine in machines], names) + "\n")
 
 
 if __name__ == "__main__":

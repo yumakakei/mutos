@@ -17,17 +17,19 @@
 use crate::arch::Set;
 
 /// A level that this processor has: the portable forms in Rust alone, which are the reference of the
-/// others, or the kernels for a set of instructions, `neon` on AArch64, `avx2` for x86-64-v3 and
-/// `avx512` for x86-64-v4. There is no value for a level that the processor does not have, so that who
-/// holds one may run its kernels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// others, or the kernels for a set of instructions, `neon` on AArch64, `avx2` for x86-64-v3 and, for
+/// x86-64-v4, `avx512` and `avx512-halves`, the latter for processors that run vectors of 512 bits in
+/// two halves. There is no value for a level that the processor does not have, so that who holds one may
+/// run its kernels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Level(Set);
 
 impl Level {
     /// The portable forms, which every processor has.
     pub const PORTABLE: Self = Self(Set::Portable);
 
-    /// The levels that this processor has, from the portable forms to the most preferred.
+    /// The levels that this processor has, from the portable forms to the most preferred, whose kernels take the
+    /// least time on processors of its kind.
     pub fn available() -> impl Iterator<Item = Self> {
         Set::available().map(Self)
     }

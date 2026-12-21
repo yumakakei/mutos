@@ -8,7 +8,7 @@
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
 #   ci/measure.sh build PROGRAM
-#   ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER]
+#   ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER [LENGTHS]]
 #
 # Times the shared computational parts at every level of instruction set that a
 # processor has (docs/DESIGN.md §7.3), for .github/workflows/measure.yml and for
@@ -19,11 +19,13 @@
 #
 # `run` writes the processor's name to the directory RESULTS and runs
 # `mutos-tools bench` at all levels ROUNDS times over, for the parts whose names
-# contain FILTER, or all of them, the results of round N in RESULTS/round-N.json.
-# Within a round the parts and the levels take turns, so that a moment when the
-# machine did something else reaches each of them alike, and each round is a run
-# of its own, whose memory the system places anew. It stays on one core where
-# the system lets a program choose, which macOS does not.
+# contain FILTER, or all of them, in blocks of each of the LENGTHS, numbers of
+# samples with spaces between them, or of 512: the results of round N in blocks
+# of L samples in RESULTS/L/round-N.json. Within a round the lengths, the parts
+# and the levels take turns, so that a moment when the machine did something else
+# reaches each of them alike, and each round is a run of its own, whose memory
+# the system places anew. It stays on one core where the system lets a program
+# choose, which macOS does not.
 # scripts/measure_summary.py makes tables of the results.
 set -euo pipefail
 
@@ -42,22 +44,29 @@ processor() {
 }
 
 run() {
-    local program=$1 results=$2 rounds=$3 filter=${4:-} round
-    local pin=()
-    if ! [[ $rounds =~ ^[1-9][0-9]*$ ]]; then
-        echo "error: the rounds are to be a number from 1, not '$rounds'" >&2
-        return 1
-    fi
+    local program=$1 results=$2 rounds=$3 filter=${4:-} round number
+    local pin=() lengths=()
+    read -r -a lengths <<< "${5:-512}"
+    for number in "$rounds" "${lengths[@]}"; do
+        if ! [[ $number =~ ^[1-9][0-9]*$ ]]; then
+            echo "error: the rounds and the lengths are to be numbers from 1, not '$number'" >&2
+            return 1
+        fi
+    done
     if command -v taskset > /dev/null; then
         pin=(taskset --cpu-list 1)
     fi
     mkdir -p "$results"
     processor | tee "$results/processor.txt"
     for ((round = 1; round <= rounds; round++)); do
-        # An empty array is an unset one to macOS' bash 3.2.
-        ${pin[@]+"${pin[@]}"} "$program" bench --level all --filter "$filter" --json "$results/round-$round.json" > /dev/null
+        for number in "${lengths[@]}"; do
+            mkdir -p "$results/$number"
+            # An empty array is an unset one to macOS' bash 3.2.
+            ${pin[@]+"${pin[@]}"} "$program" bench --level all --filter "$filter" --block "$number" \
+                --json "$results/$number/round-$round.json" > /dev/null
+        done
     done
-    echo "measured in $rounds rounds"
+    echo "measured in $rounds rounds, in blocks of ${lengths[*]} samples"
 }
 
 case "${1:-}" in
@@ -66,11 +75,11 @@ build)
     build "$2"
     ;;
 run)
-    (($# == 4 || $# == 5)) || { echo "usage: ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER]" >&2; exit 2; }
+    (($# >= 4 && $# <= 6)) || { echo "usage: ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER [LENGTHS]]" >&2; exit 2; }
     run "${@:2}"
     ;;
 *)
-    echo "usage: ci/measure.sh build PROGRAM | ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER]" >&2
+    echo "usage: ci/measure.sh build PROGRAM | ci/measure.sh run PROGRAM RESULTS ROUNDS [FILTER [LENGTHS]]" >&2
     exit 2
     ;;
 esac

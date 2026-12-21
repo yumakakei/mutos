@@ -219,7 +219,7 @@ fn the_kernels_of_several_signals_take_noise_and_silence() {
 /// The most signals that this level's kernels run side by side.
 fn widest(level: Level) -> usize {
     match level.name() {
-        "avx512" | "avx2" => 4,
+        "avx512" | "avx512-halves" | "avx2" => 4,
         _ => 2,
     }
 }
