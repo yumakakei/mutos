@@ -29,6 +29,7 @@
 //! on which exact sums, the plans and the tests' references rest.
 #![deny(unsafe_code)]
 
+mod cascade;
 pub mod dd;
 pub mod eft;
 pub mod elementary;

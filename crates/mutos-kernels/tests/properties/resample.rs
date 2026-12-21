@@ -394,11 +394,11 @@ fn run_path(coefficients: &[f64], which: usize, x: &[f64], flush: Flush, sizes: 
             let mut value = input;
             for c in (which..count).step_by(2) {
                 let a = coefficients[c];
-                let difference = value - states[c][1];
-                let y = a.mul_add(difference, states[c][0]);
-                sizes[c][0] = sizes[c][0].max((a * difference).abs());
+                let inputs = a.mul_add(value, states[c][0]);
+                let y = (-a).mul_add(states[c][1], inputs);
+                sizes[c][0] = sizes[c][0].max(inputs.abs());
                 sizes[c][1] = sizes[c][1].max(y.abs());
-                states[c] = [apply(flush, value), apply(flush, y)];
+                states[c] = [value, apply(flush, y)];
                 value = y;
             }
             value
@@ -406,8 +406,8 @@ fn run_path(coefficients: &[f64], which: usize, x: &[f64], flush: Flush, sizes: 
         .collect()
 }
 
-/// ((A₀e)ₖ + (A₁o)ₖ)/2 by whole sequences, e the even inputs and o the odd ones, (A₁o) taken as 0
-/// before the first odd input and each through the rules.
+/// (A₀e)ₖ/2 + (A₁o)ₖ/2 by whole sequences, the half of the second added to that of the first in one
+/// fused step, e the even inputs and o the odd ones, (A₁o) taken as 0 before the first odd input.
 fn decimate_elliptic(coefficients: &[f64], x: &[f64], flush: Flush) -> (Vec<f64>, Vec<[f64; 2]>) {
     let mut sizes = vec![[0.0; 2]; coefficients.len()];
     let even: Vec<f64> = x.iter().step_by(2).copied().collect();
@@ -417,7 +417,7 @@ fn decimate_elliptic(coefficients: &[f64], x: &[f64], flush: Flush) -> (Vec<f64>
     let out = first
         .iter()
         .enumerate()
-        .map(|(k, &e)| f64::midpoint(e, if k == 0 { 0.0 } else { apply(flush, second[k - 1]) }))
+        .map(|(k, &e)| 0.5_f64.mul_add(e, 0.5 * if k == 0 { 0.0 } else { second[k - 1] }))
         .collect();
     (out, sizes)
 }
@@ -475,7 +475,7 @@ fn norm(coefficients: &[f64], which: usize, from: usize) -> Option<f64> {
 /// double-double on the same input (`decimating` or not). A windowed stage's output is a sum of
 /// at most K = (d + 1)/2 + 2 roundings along each term's way, so that it lies within
 /// γ(K)·Σ|hₘ||xₘ| of its value, and (K + 1)·2⁻¹⁰⁷⁴ more for the roundings below the normal numbers.
-/// An elliptic stage's sections round a(x − y₁) within u|a(x − y₁)| and y within u|y|, which reach
+/// An elliptic stage's sections round ax + x₁ within u|ax + x₁| and y within u|y|, which reach
 /// the path's output through the norms of [`norm`]; a decimator's mean of its paths rounds once
 /// more. The double-double sums add a few u² of what they sum, and the bound is raised by 2⁻²⁰ of
 /// itself.

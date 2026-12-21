@@ -261,6 +261,46 @@ fn the_rules_flush_the_recursive_states() {
 }
 
 #[test]
+fn the_rules_reach_states_that_are_small_for_a_moment() {
+    // The states of noise fall below the threshold time and again, between the first and the last of
+    // the samples that the sections take together as well as at the last. The steep stage's paths
+    // have sections enough to run side by side.
+    let flush = Flush {
+        below: 0.005,
+        nonfinite: Nonfinite::Zero,
+    };
+    let mut random = Random::new(67);
+    let numbers: Vec<f64> = (0..5000).map(|_| random.signed()).collect();
+    for (passband, least) in [(0.4, 2), (0.495, 10)] {
+        let plan = plan(1, passband, 150.0, Kind::Elliptic);
+        let Stage::Elliptic(design) = &plan.stages()[0] else {
+            panic!("an elliptic stage")
+        };
+        assert!(design.coefficients.len() >= least, "sections in the paths");
+        let mut decimator = Decimator::new(&plan).expect("a decimator");
+        let mut output = vec![0.0; decimator.outputs(numbers.len())];
+        decimator.run(&plan, &numbers, &mut output, flush);
+        let (mirrored, _) = mirror_decimate(&plan, &numbers, flush);
+        assert!(
+            output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
+            "the decimator is its mirror"
+        );
+        let (kept, _) = mirror_decimate(&plan, &numbers, NONE);
+        assert_ne!(output, kept, "the rule sets a decimator's states to 0");
+        let mut interpolator = Interpolator::new(&plan).expect("an interpolator");
+        let mut output = vec![0.0; 2 * numbers.len()];
+        interpolator.run(&plan, &numbers, &mut output, flush);
+        let (mirrored, _) = mirror_interpolate(&plan, &numbers, flush);
+        assert!(
+            output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
+            "the interpolator is its mirror"
+        );
+        let (kept, _) = mirror_interpolate(&plan, &numbers, NONE);
+        assert_ne!(output, kept, "the rule sets an interpolator's states to 0");
+    }
+}
+
+#[test]
 fn non_finite_states_are_reset_or_kept() {
     let plan = plan(1, 0.4, 100.0, Kind::Elliptic);
     let mut input = vec![0.5; 400];

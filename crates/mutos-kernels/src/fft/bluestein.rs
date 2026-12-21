@@ -7,28 +7,29 @@
 // (LICENSES/GPL-3.0-or-later.txt).
 
 //! Bluestein's algorithm: the transform of a length with large prime factors as a convolution,
-//! taken by transforms of a length of radices 2, 3 and 5 alone.
+//! taken by transforms of a length whose only prime factors are 2, 3 and 5.
 //!
 //! As jk = (j² + k² − (k − j)²)/2, with the chirp wₘ = e^(−πi·m²/n),
 //! Xₖ = wₖ·Σⱼ (xⱼ·wⱼ)·w̄₍ₖ₋ⱼ₎: the chirp's products, the convolution c of aⱼ = xⱼ·wⱼ with
 //! bₘ = w̄ₘ for m from −(n − 1) to n − 1, and the chirp's products again. The convolution is
-//! circular of length L, the least number of radices 2, 3 and 5 alone at least 2n − 1:
-//! c = IFFT(A·B), A = FFT(a) and B = FFT(b)/L, which the plan computes once. Each wₘ takes its
-//! phase from the integer m² mod 2n, exactly, so that its error is the twiddles' μ alone. The
-//! inverse transform is the forward one of the conjugates, conjugated, exactly.
+//! circular of length L, the least multiple of 8 at least 2n − 1 whose prime factors are 2, 3 and 5
+//! alone, so that its stages run in whole blocks (`mixed`): c = IFFT(A·B), A = FFT(a) and
+//! B = FFT(b)/L, which the plan computes once. Each wₘ takes its phase from the integer m² mod 2n,
+//! exactly, so that its error is the twiddles' μ alone.
 
 use std::collections::TryReserveError;
 
-use super::{Complex, ErrorBound, MU, TINY, U, mixed, raised, turns};
+use super::stages::times;
+use super::{ErrorBound, MU, TINY, U, mixed, raised, turns};
 use crate::dd::exact_f64;
 
 /// Whether the transform of length n, of these `radices`, is taken by Bluestein's algorithm: where
-/// a radix is a prime above 5 and the count of operations of the algorithm, two transforms of
+/// a radix is a prime above 7 and the count of operations of the algorithm, two transforms of
 /// length L, the products by B and the chirp's products, is below that of the stages
 /// (`mixed::cost`). The choice is a function of n alone, never of time measured.
 #[must_use]
 pub fn chosen(n: usize, radices: &[usize]) -> bool {
-    if radices.iter().all(|&radix| radix <= 5) {
+    if radices.iter().all(|&radix| radix <= 8) {
         return false;
     }
     let inner = smooth_length(2 * n - 1);
@@ -36,11 +37,11 @@ pub fn chosen(n: usize, radices: &[usize]) -> bool {
     2.0 * inner_cost + 4.0 * float(inner) + 8.0 * float(n) < mixed::cost(n, radices)
 }
 
-/// The least number at least `target` whose prime factors are 2, 3 and 5 alone.
+/// The least multiple of 8 at least `target` whose prime factors are 2, 3 and 5 alone.
 #[must_use]
 pub fn smooth_length(target: usize) -> usize {
     let mut best = usize::MAX;
-    let mut five = 1usize;
+    let mut five = 8;
     loop {
         let mut three = five;
         loop {
@@ -74,10 +75,10 @@ pub struct Bluestein {
     length: usize,
     /// The plan of the transforms of length L.
     inner: mixed::Mixed,
-    /// wₘ = e^(−πi·m²/n) for m from 0 to n − 1.
-    chirp: Vec<Complex>,
-    /// B = FFT(b)/L.
-    spectrum: Vec<Complex>,
+    /// wₘ = e^(−πi·m²/n) for m from 0 to n − 1, the real parts and the imaginary parts.
+    chirp: [Vec<f64>; 2],
+    /// B = FFT(b)/L, likewise.
+    spectrum: [Vec<f64>; 2],
     /// The bound of the error.
     bound: ErrorBound,
 }
@@ -94,38 +95,32 @@ impl Bluestein {
         let twice = u64::try_from(2 * n).expect("a length that fits in 64 bits");
         // e^(−πi·m²/n) = e^(−2πi·(m² mod 2n)/2n), the table's entry m² mod 2n.
         let table = turns::twiddles(twice)?;
-        let mut chirp = Vec::new();
-        chirp.try_reserve_exact(n)?;
-        for m in 0..n {
-            let m = u128::try_from(m).expect("an index that fits in 128 bits");
+        let [mut chirp_re, mut chirp_im] = [zeros(n)?, zeros(n)?];
+        for (m, (re, im)) in (0u128..).zip(chirp_re.iter_mut().zip(&mut chirp_im)) {
             let index = usize::try_from((m * m) % u128::from(twice)).expect("an index below 2n");
-            chirp.push(table[index]);
+            (*re, *im) = (table[index].re, table[index].im);
         }
         drop(table);
-        let mut spectrum = Vec::new();
-        spectrum.try_reserve_exact(inner_length)?;
-        spectrum.resize(inner_length, Complex::ZERO);
-        spectrum[0] = chirp[0].conj();
-        for m in 1..n {
-            spectrum[m] = chirp[m].conj();
-            spectrum[inner_length - m] = chirp[m].conj();
+        let [mut re, mut im] = [zeros(inner_length)?, zeros(inner_length)?];
+        for (m, (&w_re, &w_im)) in chirp_re.iter().zip(&chirp_im).enumerate() {
+            for place in [m, (inner_length - m) % inner_length] {
+                (re[place], im[place]) = (w_re, -w_im);
+            }
         }
-        let mut scratch = Vec::new();
-        scratch.try_reserve_exact(inner.scratch_length())?;
-        scratch.resize(inner.scratch_length(), Complex::ZERO);
-        inner.run(false, &mut spectrum, &mut scratch);
+        let mut scratch = zeros(inner.scratch_length())?;
+        inner.run(&mut re, &mut im, &mut scratch);
         let reciprocal = 1.0 / float(inner_length);
         let mut peak: f64 = 0.0;
-        for value in &mut spectrum {
-            *value = value.scale(reciprocal);
-            peak = peak.max(value.re.abs() + value.im.abs());
+        for (re, im) in re.iter_mut().zip(&mut im) {
+            (*re, *im) = (*re * reciprocal, *im * reciprocal);
+            peak = peak.max(re.abs() + im.abs());
         }
         let bound = bound(n, &inner, raised(peak));
         Ok(Self {
             length: n,
             inner,
-            chirp,
-            spectrum,
+            chirp: [chirp_re, chirp_im],
+            spectrum: [re, im],
             bound,
         })
     }
@@ -145,10 +140,10 @@ impl Bluestein {
         self.inner.radices()
     }
 
-    /// The scratch buffer that [`run`](Self::run) takes: L numbers, and the scratch of the
-    /// transforms inside.
+    /// How many numbers the scratch buffer of [`run`](Self::run) holds: the parts of L complex ones,
+    /// and the scratch buffer of the transforms inside.
     pub fn scratch_length(&self) -> usize {
-        self.inner.length() + self.inner.scratch_length()
+        2 * self.inner.length() + self.inner.scratch_length()
     }
 
     /// The bound of the error.
@@ -156,24 +151,40 @@ impl Bluestein {
         self.bound
     }
 
-    /// The transform of `data`, forward or inverse, in place.
-    pub fn run(&self, inverse: bool, data: &mut [Complex], scratch: &mut [Complex]) {
-        let (work, inner_scratch) = scratch.split_at_mut(self.inner.length());
-        for ((slot, &x), &w) in work.iter_mut().zip(data.iter()).zip(&self.chirp) {
-            let x = if inverse { x.conj() } else { x };
-            *slot = x.mul(w, false);
-        }
-        work[self.length..].fill(Complex::ZERO);
-        self.inner.run(false, work, inner_scratch);
-        for (value, &b) in work.iter_mut().zip(&self.spectrum) {
-            *value = value.mul(b, false);
-        }
-        self.inner.run(true, work, inner_scratch);
-        for ((x, &c), &w) in data.iter_mut().zip(work.iter()).zip(&self.chirp) {
-            let y = c.mul(w, false);
-            *x = if inverse { y.conj() } else { y };
-        }
+    /// The transform of re + i·im, in place.
+    pub fn run(&self, re: &mut [f64], im: &mut [f64], scratch: &mut [f64]) {
+        let (work, scratch) = scratch.split_at_mut(2 * self.inner.length());
+        let (work_re, work_im) = work.split_at_mut(self.inner.length());
+        let (a_re, zeros_re) = work_re.split_at_mut(self.length);
+        let (a_im, zeros_im) = work_im.split_at_mut(self.length);
+        a_re.copy_from_slice(re);
+        a_im.copy_from_slice(im);
+        multiply(a_re, a_im, &self.chirp);
+        zeros_re.fill(0.0);
+        zeros_im.fill(0.0);
+        self.inner.run(work_re, work_im, scratch);
+        multiply(work_re, work_im, &self.spectrum);
+        // The inverse transform, its parts exchanged before and after.
+        self.inner.run(work_im, work_re, scratch);
+        re.copy_from_slice(&work_re[..self.length]);
+        im.copy_from_slice(&work_im[..self.length]);
+        multiply(re, im, &self.chirp);
     }
+}
+
+/// The numbers re + i·im, each times the factor at its place.
+fn multiply(re: &mut [f64], im: &mut [f64], [w_re, w_im]: &[Vec<f64>; 2]) {
+    for ((re, im), (&w_re, &w_im)) in re.iter_mut().zip(im).zip(w_re.iter().zip(w_im)) {
+        (*re, *im) = times((*re, *im), (w_re, w_im));
+    }
+}
+
+/// A buffer of `length` zeros.
+fn zeros(length: usize) -> Result<Vec<f64>, TryReserveError> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(length)?;
+    buffer.resize(length, 0.0);
+    Ok(buffer)
 }
 
 /// The bound of the error of the transform of length n through `inner`, of length L, with B's

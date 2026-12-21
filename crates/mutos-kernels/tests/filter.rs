@@ -202,6 +202,38 @@ fn the_rules_flush_the_recursive_states() {
 }
 
 #[test]
+fn the_rules_reach_states_that_are_small_for_a_moment() {
+    // The states of noise fall below the threshold time and again, between the first and the last of
+    // the samples that the sections take together as well as at the last, in cascades that run in
+    // groups of every size.
+    let flush = Flush {
+        below: 0.005,
+        nonfinite: Nonfinite::Zero,
+    };
+    let mut random = Random::new(61);
+    let numbers: Vec<f64> = (0..5000).map(|_| random.signed()).collect();
+    let sections = sections().repeat(3);
+    for structure in STRUCTURES {
+        for count in [1, 2, 4, 8, 15] {
+            let plan = Plan::new(&sections[..count], structure).expect("a plan");
+            let mut filter = Filter::new(&plan).expect("a filter");
+            let mut output = vec![0.0; numbers.len()];
+            filter.run(&plan, &numbers, &mut output, flush);
+            let (mirrored, _) = mirror(&plan, &numbers, flush);
+            assert!(
+                output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
+                "{structure:?} of {count} sections is its mirror"
+            );
+            let (kept, _) = mirror(&plan, &numbers, NONE);
+            assert_ne!(
+                output, kept,
+                "{structure:?} of {count} sections: the rule sets states to 0"
+            );
+        }
+    }
+}
+
+#[test]
 fn non_finite_states_are_reset_or_kept() {
     let mut input = vec![0.5; 3000];
     input[10] = f64::NAN;

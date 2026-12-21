@@ -92,7 +92,7 @@ cargo clippy --manifest-path "$manifest" --all-targets --locked -- -D warnings
 # .cargo/config.toml: the ones of the project's builds for x86-64 Linux are
 # given again here, so that the targets are linked by LLD and built for
 # x86-64-v3, as the rest of the project is.
-RUSTFLAGS="-C link-arg=-fuse-ld=lld -C target-cpu=x86-64-v3 -C target-feature=-prefer-256-bit" \
+RUSTFLAGS="-C link-arg=-fuse-ld=lld -C target-cpu=x86-64-v3 -C target-feature=-prefer-256-bit,+prefer-no-gather,+prefer-no-scatter" \
   cargo "+$toolchain" fuzz build --fuzz-dir fuzz/libfuzzer
 build=fuzz/libfuzzer/target/x86_64-unknown-linux-gnu/release
 mapfile -t targets < <(cargo "+$toolchain" fuzz list --fuzz-dir fuzz/libfuzzer)

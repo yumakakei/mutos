@@ -298,21 +298,21 @@ fn step(plan: &Plan, index: usize, section: &Section, states: &mut [f64; 4], x: 
     match plan.structure() {
         Structure::DirectI => {
             let [x1, x2, y1, y2] = *states;
-            let s1 = (-section.a2) * y2;
-            let s2 = (-section.a1).mul_add(y1, s1);
-            let s3 = section.b2.mul_add(x2, s2);
-            let s4 = section.b1.mul_add(x1, s3);
-            let y = section.b0.mul_add(x, s4);
+            let s1 = section.b2 * x2;
+            let s2 = section.b1.mul_add(x1, s1);
+            let s3 = section.b0.mul_add(x, s2);
+            let s4 = (-section.a2).mul_add(y2, s3);
+            let y = (-section.a1).mul_add(y1, s4);
             *states = [x, x1, apply(flush, y), y1];
             values[..4].copy_from_slice(&[s1, s2, s3, s4]);
             values[POINTS - 1] = y;
         }
         Structure::TransposedII => {
             let y = section.b0.mul_add(x, states[0]);
-            let inner = (-section.a1).mul_add(y, states[1]);
-            let s1 = section.b1.mul_add(x, inner);
-            let c = (-section.a2) * y;
-            let s2 = section.b2.mul_add(x, c);
+            let inner = section.b1.mul_add(x, states[1]);
+            let s1 = (-section.a1).mul_add(y, inner);
+            let c = section.b2 * x;
+            let s2 = (-section.a2).mul_add(y, c);
             *states = [apply(flush, s1), apply(flush, s2), 0.0, 0.0];
             values[..4].copy_from_slice(&[inner, s1, c, s2]);
             values[POINTS - 1] = y;
@@ -320,10 +320,10 @@ fn step(plan: &Plan, index: usize, section: &Section, states: &mut [f64; 4], x: 
         Structure::StateVariable => match plan.state_variable_sections()[index] {
             StateVariableSection::Second { c1, c2, c3, m0, m1, m2 } => {
                 let v3 = x - states[1];
-                let t = c2 * v3;
-                let v1 = c1.mul_add(states[0], t);
-                let w = c3.mul_add(v3, states[1]);
-                let v2 = c2.mul_add(states[0], w);
+                let t = c1 * states[0];
+                let v1 = c2.mul_add(v3, t);
+                let w = c2.mul_add(states[0], states[1]);
+                let v2 = c3.mul_add(v3, w);
                 let i1 = 2.0_f64.mul_add(v1, -states[0]);
                 let i2 = 2.0_f64.mul_add(v2, -states[1]);
                 let p = m2 * v2;
@@ -366,30 +366,30 @@ fn exact(
     match plan.structure() {
         Structure::DirectI => {
             let [x1, x2, y1, y2] = *states;
-            let s1 = at(0, -y2.mul_f64(section.a2));
-            let s2 = at(1, s1 - y1.mul_f64(section.a1));
-            let s3 = at(2, s2 + x2.mul_f64(section.b2));
-            let s4 = at(3, s3 + x1.mul_f64(section.b1));
-            let y = at(POINTS - 1, s4 + x.mul_f64(section.b0));
+            let s1 = at(0, x2.mul_f64(section.b2));
+            let s2 = at(1, s1 + x1.mul_f64(section.b1));
+            let s3 = at(2, s2 + x.mul_f64(section.b0));
+            let s4 = at(3, s3 - y2.mul_f64(section.a2));
+            let y = at(POINTS - 1, s4 - y1.mul_f64(section.a1));
             *states = [x, x1, y, y1];
             y
         }
         Structure::TransposedII => {
             let y = at(POINTS - 1, states[0] + x.mul_f64(section.b0));
-            let inner = at(0, states[1] - y.mul_f64(section.a1));
-            let s1 = at(1, inner + x.mul_f64(section.b1));
-            let c = at(2, -y.mul_f64(section.a2));
-            let s2 = at(3, c + x.mul_f64(section.b2));
+            let inner = at(0, states[1] + x.mul_f64(section.b1));
+            let s1 = at(1, inner - y.mul_f64(section.a1));
+            let c = at(2, x.mul_f64(section.b2));
+            let s2 = at(3, c - y.mul_f64(section.a2));
             *states = [s1, s2, states[2], states[3]];
             y
         }
         Structure::StateVariable => match plan.state_variable_sections()[index] {
             StateVariableSection::Second { c1, c2, c3, m0, m1, m2 } => {
                 let v3 = at(0, x - states[1]);
-                let t = at(1, v3.mul_f64(c2));
-                let v1 = at(2, states[0].mul_f64(c1) + t);
-                let w = at(3, v3.mul_f64(c3) + states[1]);
-                let v2 = at(4, states[0].mul_f64(c2) + w);
+                let t = at(1, states[0].mul_f64(c1));
+                let v1 = at(2, v3.mul_f64(c2) + t);
+                let w = at(3, states[0].mul_f64(c2) + states[1]);
+                let v2 = at(4, v3.mul_f64(c3) + w);
                 let i1 = at(5, v1.scaled(1) - states[0]);
                 let i2 = at(6, v2.scaled(1) - states[1]);
                 let p = at(7, v2.mul_f64(m2));

@@ -27,7 +27,7 @@
 /// How many elements of each input one pass of [`tree_sum`] takes through the tree: each level of
 /// the tree that a pass is in holds this many partial sums on the stack. It changes no result, as
 /// every element is summed apart from the others.
-const PASS: usize = 64;
+const PASS: usize = 512;
 
 /// A pass's partial sums on the stack, at a cache line's start: a processor's wide loads and
 /// stores then never straddle two lines, whatever the stack's place, which changes from one run of a
@@ -71,35 +71,64 @@ pub fn tree_sum(inputs: &[&[f64]], output: &mut [f64]) {
 }
 
 /// The tree's sum of `inputs[i][start..start + out.len()]` over every i, into `out`, which is at
-/// most [`PASS`] elements long.
+/// most [`PASS`] elements long: a subtree of up to 8 inputs in the processor's registers alone, a
+/// greater one its left subtree's sums first and then its right's added.
 fn node(inputs: &[&[f64]], start: usize, out: &mut [f64]) {
-    let end = start + out.len();
     match inputs {
         [] => out.fill(0.0),
-        [only] => out.copy_from_slice(&only[start..end]),
-        [left, right] => {
-            for ((sum, left), right) in out.iter_mut().zip(&left[start..end]).zip(&right[start..end]) {
-                *sum = *left + *right;
-            }
-        }
+        [only] => out.copy_from_slice(&only[start..start + out.len()]),
         _ => {
-            let (left, right) = inputs.split_at(left_size(inputs.len()));
-            node(left, start, out);
-            if let [only] = right {
-                add(out, &only[start..end]);
-            } else {
-                let mut right_sums = Aligned([0.0; PASS]);
-                let right_sums = &mut right_sums.0[..out.len()];
-                node(right, start, right_sums);
-                add(out, right_sums);
+            if !leaf(inputs, start, out, |_, sum| sum) {
+                let (left, right) = inputs.split_at(left_size(inputs.len()));
+                node(left, start, out);
+                onto(right, start, out);
             }
         }
     }
 }
 
-/// Adds the right subtree's sums to the left's.
-fn add(sums: &mut [f64], right_sums: &[f64]) {
-    for (sum, right_sum) in sums.iter_mut().zip(right_sums) {
-        *sum += *right_sum;
+/// The tree's sum of `inputs`, at least one, added to the left subtree's sums in `out`.
+fn onto(inputs: &[&[f64]], start: usize, out: &mut [f64]) {
+    if !leaf(inputs, start, out, |left, sum| left + sum) {
+        let mut sums = Aligned([0.0; PASS]);
+        let sums = &mut sums.0[..out.len()];
+        node(inputs, start, sums);
+        for (out, sum) in out.iter_mut().zip(sums) {
+            *out += *sum;
+        }
     }
+}
+
+/// The tree over 1 to 8 inputs, each element's additions in the tree's order without its partial
+/// sums leaving the registers, `join`ed with what `out` holds; `false` for more inputs, which it
+/// leaves.
+fn leaf(inputs: &[&[f64]], start: usize, out: &mut [f64], join: impl Fn(f64, f64) -> f64 + Copy) -> bool {
+    /// `out[j]` = `join`(`out[j]`, the sum of the inputs' elements at `start` + j) for every j. A
+    /// macro, as the sum of an array's elements by a closure is a call for each in some builds.
+    macro_rules! each {
+        ([$($x:ident)+], $sum:expr) => {{
+            let length = out.len();
+            $(let $x = &$x[start..start + length];)+
+            for (j, out) in out.iter_mut().enumerate() {
+                $(let $x = $x[j];)+
+                *out = join(*out, $sum);
+            }
+        }};
+    }
+    match *inputs {
+        [x0] => each!([x0], x0),
+        [x0, x1] => each!([x0 x1], x0 + x1),
+        [x0, x1, x2] => each!([x0 x1 x2], (x0 + x1) + x2),
+        [x0, x1, x2, x3] => each!([x0 x1 x2 x3], (x0 + x1) + (x2 + x3)),
+        [x0, x1, x2, x3, x4] => each!([x0 x1 x2 x3 x4], ((x0 + x1) + x2) + (x3 + x4)),
+        [x0, x1, x2, x3, x4, x5] => each!([x0 x1 x2 x3 x4 x5], ((x0 + x1) + x2) + ((x3 + x4) + x5)),
+        [x0, x1, x2, x3, x4, x5, x6] => {
+            each!([x0 x1 x2 x3 x4 x5 x6], ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + x6));
+        }
+        [x0, x1, x2, x3, x4, x5, x6, x7] => {
+            each!([x0 x1 x2 x3 x4 x5 x6 x7], ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + (x6 + x7)));
+        }
+        _ => return false,
+    }
+    true
 }

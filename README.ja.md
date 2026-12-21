@@ -76,7 +76,7 @@ bash ci/fuzz.sh setup
 bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 ```
 
-`ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．`bash ci/python.sh` は，mpmath で定数を導き，テストの参照を書く `scripts/` のスクリプトを，ruff で検査します．
+`ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．`bash ci/python.sh` は，mpmath で定数を導き，テストの参照を書く `scripts/` のスクリプトを，ruff で検査します．手動で起動するワークフロー `measure.yml` は，GitHub のランナーのうち AVX-512 を備えたプロセッサーの上で，`mutos-kernels` の共有の部品の時間を測ります（`ci/measure.sh`）．
 
 ## ライセンス
 

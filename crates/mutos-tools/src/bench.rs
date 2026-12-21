@@ -25,7 +25,7 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use mutos_kernels::fft::{Complex, ComplexFft, RealFft};
+use mutos_kernels::fft::{ComplexFft, RealFft};
 use mutos_kernels::halfband::{self, Decimator, Flush, Interpolator, Kind, Nonfinite};
 use mutos_kernels::iir::prototype::butterworth;
 use mutos_kernels::iir::transform::{Band, sections};
@@ -294,16 +294,6 @@ fn noise(length: usize, seed: u64) -> Vec<f64> {
         .collect()
 }
 
-/// Complex noise.
-fn complex_noise(length: usize, seed: u64) -> Vec<Complex> {
-    noise(2 * length, seed)
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&[re, im]| Complex { re, im })
-        .collect()
-}
-
 /// `engine.flush_below`'s and `engine.nonfinite_state`'s defaults, as the engine runs the parts.
 const FLUSH: Flush = Flush {
     below: f64::from_bits((1023 - 500) << 52),
@@ -371,43 +361,51 @@ fn sums(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The discrete Fourier transforms: of powers of 2, of lengths of radices 3 and 5 too, and of primes,
-/// which Bluestein's algorithm takes. The complex one works in place, so that each call copies its
-/// input first.
+/// The discrete Fourier transforms: of powers of 2, of lengths with the factors 3, 5 and 7, one of
+/// them odd, and of primes, which Bluestein's algorithm takes. The complex one works in place, so
+/// that each call copies its input first.
 fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
-    let zero = Complex { re: 0.0, im: 0.0 };
-    for n in [64_usize, 256, 1024, 4096, 16_384, 65_536, 480, 1000, 44_100, 1009, 4093] {
+    for n in [
+        64_usize, 256, 1024, 4096, 16_384, 65_536, 480, 1000, 441, 44_100, 1009, 4093,
+    ] {
         parts.add(format!("fft complex {n}"), "sample", n, || {
             let plan = ComplexFft::new(n).map_err(text)?;
-            let input = buffer(&complex_noise(n, 7), 0);
-            let mut data = Buffer::new(zero, n, 1);
-            let mut scratch = Buffer::new(zero, plan.scratch_length(), 2);
+            let input = [buffer(&noise(n, 7), 0), buffer(&noise(n, 8), 1)];
+            let [mut re, mut im] = [Buffer::new(0.0, n, 2), Buffer::new(0.0, n, 3)];
+            let mut scratch = Buffer::new(0.0, plan.scratch_length(), 4);
             Ok(Box::new(move || {
-                data.slice_mut().copy_from_slice(black_box(input.slice()));
-                plan.forward(black_box(data.slice_mut()), scratch.slice_mut());
+                re.slice_mut().copy_from_slice(black_box(input[0].slice()));
+                im.slice_mut().copy_from_slice(black_box(input[1].slice()));
+                plan.forward(
+                    black_box(re.slice_mut()),
+                    black_box(im.slice_mut()),
+                    scratch.slice_mut(),
+                );
             }))
         })?;
         parts.add(format!("fft real {n}"), "sample", n, || {
             let plan = RealFft::new(n).map_err(text)?;
             let input = buffer(&noise(n, 11), 0);
-            let mut output = Buffer::new(zero, plan.bins(), 1);
-            let mut scratch = Buffer::new(zero, plan.scratch_length(), 2);
+            let [mut re, mut im] = [Buffer::new(0.0, plan.bins(), 1), Buffer::new(0.0, plan.bins(), 2)];
+            let mut scratch = Buffer::new(0.0, plan.scratch_length(), 3);
             Ok(Box::new(move || {
                 plan.forward(
                     black_box(input.slice()),
-                    black_box(output.slice_mut()),
+                    black_box(re.slice_mut()),
+                    black_box(im.slice_mut()),
                     scratch.slice_mut(),
                 );
             }))
         })?;
         parts.add(format!("fft real inverse {n}"), "sample", n, || {
             let plan = RealFft::new(n).map_err(text)?;
-            let input = buffer(&complex_noise(plan.bins(), 13), 0);
-            let mut output = Buffer::new(0.0, n, 1);
-            let mut scratch = Buffer::new(zero, plan.scratch_length(), 2);
+            let [re, im] = [buffer(&noise(plan.bins(), 13), 0), buffer(&noise(plan.bins(), 14), 1)];
+            let mut output = Buffer::new(0.0, n, 2);
+            let mut scratch = Buffer::new(0.0, plan.scratch_length(), 3);
             Ok(Box::new(move || {
                 plan.inverse(
-                    black_box(input.slice()),
+                    black_box(re.slice()),
+                    black_box(im.slice()),
                     black_box(output.slice_mut()),
                     scratch.slice_mut(),
                 );
@@ -618,7 +616,6 @@ fn json_number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Buffer, LINE, Options, PAGE, buffer, count, json_number, json_string, options, quantile};
-    use mutos_kernels::fft::Complex;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -686,9 +683,9 @@ mod tests {
             assert_eq!(numbers.slice(), [1.5; 100]);
             numbers.slice_mut()[99] = 2.0;
             assert_eq!(numbers.slice()[99].to_bits(), 2.0_f64.to_bits());
-            let complex = buffer(&[Complex { re: 1.0, im: 2.0 }; 33], line);
-            assert_eq!(complex.slice().as_ptr().addr() % PAGE, LINE * line);
-            assert_eq!(complex.slice().len(), 33);
+            let copied = buffer(&[1.0, 2.0, 3.0], line);
+            assert_eq!(copied.slice().as_ptr().addr() % PAGE, LINE * line);
+            assert_eq!(copied.slice(), [1.0, 2.0, 3.0]);
         }
     }
 

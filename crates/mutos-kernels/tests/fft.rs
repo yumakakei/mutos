@@ -160,11 +160,13 @@ fn inputs(random: &mut Random, n: usize) -> Vec<Vec<Complex>> {
     kinds
 }
 
-/// The lengths that the transforms are tried at beyond 300: powers and products of the radices,
-/// primes that the plain sum takes and primes that Bluestein's algorithm takes, shorter in a build
-/// for debugging.
+/// The lengths that the transforms are tried at beyond 300: powers and products of the radices, with
+/// each of them before, between and after others in blocks of every width, and primes that
+/// Bluestein's algorithm takes, shorter in a build for debugging.
 fn longer_lengths() -> Vec<usize> {
-    let mut lengths = vec![343, 360, 512, 625, 729, 961, 1000, 1009, 1024, 2048, 2310, 3125, 4093];
+    let mut lengths = vec![
+        343, 360, 512, 572, 625, 729, 840, 961, 1000, 1009, 1024, 1144, 1331, 2048, 2310, 3125, 4093,
+    ];
     if !cfg!(debug_assertions) {
         lengths.extend([4096, 6561, 8191, 15_625, 16_384, 65_536, 65_537]);
     }
@@ -177,18 +179,23 @@ fn complex_transforms_are_within_their_bounds() {
     for n in (1..=300).chain(longer_lengths()) {
         let plan = ComplexFft::new(n).expect("a plan");
         let reference = reference::Reference::new(n);
-        let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
+        let mut scratch = vec![f64::NAN; plan.scratch_length()];
         for x in inputs(&mut random, n) {
             for inverse in [false, true] {
-                let mut y = x.clone();
+                let [mut re, mut im] = properties::parts(&x);
                 if inverse {
-                    plan.inverse(&mut y, &mut scratch);
+                    plan.inverse(&mut re, &mut im, &mut scratch);
                 } else {
-                    plan.forward(&mut y, &mut scratch);
+                    plan.forward(&mut re, &mut im, &mut scratch);
                 }
                 let expected = reference.transform(&x, inverse);
                 let bound = plan.error_bound();
-                within(&y, &expected, bound.scale * properties::norm(&x) + bound.floor, n);
+                within(
+                    &properties::numbers(&re, &im),
+                    &expected,
+                    bound.scale * properties::norm(&x) + bound.floor,
+                    n,
+                );
             }
         }
     }
@@ -200,18 +207,18 @@ fn real_transforms_are_within_their_bounds() {
     for n in (1..=300).chain(longer_lengths()) {
         let plan = RealFft::new(n).expect("a plan");
         let reference = reference::Reference::new(n);
-        let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
+        let mut scratch = vec![f64::NAN; plan.scratch_length()];
         let bins = plan.bins();
         for x in inputs(&mut random, n) {
             // Forward, of the real parts.
-            let real: Vec<f64> = x.iter().map(|z| z.re).collect();
-            let mut output = vec![Complex::ZERO; bins];
-            plan.forward(&real, &mut output, &mut scratch);
-            let complex: Vec<Complex> = real.iter().map(|&v| Complex::new(v, 0.0)).collect();
+            let [real, _] = properties::parts(&x);
+            let [mut re, mut im] = [vec![f64::NAN; bins], vec![f64::NAN; bins]];
+            plan.forward(&real, &mut re, &mut im, &mut scratch);
+            let complex = properties::numbers(&real, &vec![0.0; n]);
             let expected = reference.transform(&complex, false);
             let bound = plan.error_bound();
             within(
-                &output,
+                &properties::numbers(&re, &im),
                 &expected[..bins],
                 bound.scale * properties::norm(&complex) + bound.floor,
                 n,
@@ -230,9 +237,10 @@ fn real_transforms_are_within_their_bounds() {
                     spectrum[n - k] = Complex::new(bin.re, -bin.im);
                 }
             }
-            let mut back = vec![0.0; n];
-            plan.inverse(&x[..bins], &mut back, &mut scratch);
-            let computed: Vec<Complex> = back.iter().map(|&v| Complex::new(v, 0.0)).collect();
+            let mut back = vec![f64::NAN; n];
+            let [re, im] = properties::parts(&x[..bins]);
+            plan.inverse(&re, &im, &mut back, &mut scratch);
+            let computed = properties::numbers(&back, &vec![0.0; n]);
             let expected: Vec<reference::Wide> = reference
                 .transform(&spectrum, true)
                 .into_iter()
@@ -265,15 +273,27 @@ fn within(computed: &[Complex], expected: &[reference::Wide], bound: f64, n: usi
 
 #[test]
 fn plans_choose_by_length_alone() {
-    let cases: [(usize, &[usize], Option<usize>); 8] = [
+    let cases: [(usize, &[usize], Option<usize>); 20] = [
         (1, &[], None),
-        (6, &[2, 3], None),
-        (1000, &[4, 2, 5, 5, 5], None),
-        (1024, &[4, 4, 4, 4, 4], None),
+        (2, &[2], None),
+        (4, &[4], None),
+        (6, &[3, 2], None),
+        (8, &[8], None),
+        (16, &[8, 2], None),
+        (32, &[8, 4], None),
+        (64, &[8, 8], None),
+        (128, &[8, 4, 4], None),
+        (441, &[7, 3, 3, 7], None),
+        (242, &[2, 11, 11], None),
+        (1000, &[8, 5, 5, 5], None),
+        (1024, &[8, 8, 4, 4], None),
+        (22_050, &[7, 2, 3, 3, 5, 5, 7], None),
+        (44_100, &[4, 3, 3, 5, 5, 7, 7], None),
         (19, &[19], None),
-        (23, &[23], None),
-        (31, &[4, 4, 4], Some(64)),
-        (1009, &[3, 3, 3, 3, 5, 5], Some(2025)),
+        (23, &[8, 2, 3], Some(48)),
+        (113, &[8, 2, 3, 5], Some(240)),
+        (1331, &[11, 11, 11], None),
+        (1009, &[8, 8, 8, 4], Some(2048)),
     ];
     for (n, radices, inner) in cases {
         let plan = ComplexFft::new(n).expect("a plan");
@@ -296,20 +316,21 @@ fn lengths_beyond_reach_are_refused() {
 #[test]
 fn running_a_plan_allocates_nothing() {
     let mut random = Random::new(13);
-    for n in [1, 2, 7, 31, 360, 1009, 1024] {
+    for n in [1, 2, 7, 19, 31, 242, 360, 441, 1009, 1024, 1144] {
+        let mut noise = |length: usize| -> Vec<f64> { (0..length).map(|_| random.signed()).collect() };
         let plan = ComplexFft::new(n).expect("a plan");
-        let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
-        let mut data: Vec<Complex> = (0..n).map(|_| Complex::new(random.signed(), random.signed())).collect();
+        let mut scratch = vec![0.0; plan.scratch_length()];
+        let [mut re, mut im] = [noise(n), noise(n)];
         let real_plan = RealFft::new(n).expect("a plan");
-        let mut real_scratch = vec![Complex::ZERO; real_plan.scratch_length()];
-        let input: Vec<f64> = (0..n).map(|_| random.signed()).collect();
-        let mut bins = vec![Complex::ZERO; real_plan.bins()];
+        let mut real_scratch = vec![0.0; real_plan.scratch_length()];
+        let input = noise(n);
+        let [mut bins_re, mut bins_im] = [vec![0.0; real_plan.bins()], vec![0.0; real_plan.bins()]];
         let mut output = vec![0.0; n];
         let before = common::allocations();
-        plan.forward(&mut data, &mut scratch);
-        plan.inverse(&mut data, &mut scratch);
-        real_plan.forward(&input, &mut bins, &mut real_scratch);
-        real_plan.inverse(&bins, &mut output, &mut real_scratch);
+        plan.forward(&mut re, &mut im, &mut scratch);
+        plan.inverse(&mut re, &mut im, &mut scratch);
+        real_plan.forward(&input, &mut bins_re, &mut bins_im, &mut real_scratch);
+        real_plan.inverse(&bins_re, &bins_im, &mut output, &mut real_scratch);
         assert_eq!(common::allocations(), before, "length {n}");
     }
 }

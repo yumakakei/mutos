@@ -9,7 +9,8 @@
 #
 # The rules of the Python of the repository, which is scripts/ alone: the
 # scripts that derive constants and write the references of the tests, with
-# mpmath (docs/DEPENDENCIES.md). Lines of up to 120 columns, as in the Rust.
+# mpmath (docs/DEPENDENCIES.md), and the one that makes the tables of a
+# measurement. Lines of up to 120 columns, as in the Rust.
 line-length = 120
 target-version = "py314"
 src = ["scripts"]

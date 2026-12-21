@@ -11,44 +11,54 @@
 //! n = R₁R₂⋯Rₛ, in the order [`factors`] fixes. Stage i, of radix R = Rᵢ, takes the transforms of
 //! length L = R₁⋯Rᵢ₋₁ that the stages before it left, interleaved, and makes those of length L·R: the
 //! value at a·L·R + b + r·L, a below n/(L·R), b below L and r below R, is the length-R transform
-//! over s of the value at (a + s·n/(L·R))·L + b times the twiddle e^(∓2πi·sb/(L·R)). The values go
+//! over s of the value at (a + s·n/(L·R))·L + b times the twiddle e^(−2πi·sb/(L·R)). The values go
 //! from one buffer to the other at each stage, every read and write in order, and the last stage
 //! leaves the transform in its natural order, with no bit-reversed permutation.
 //!
-//! The butterflies of radices 2, 3, 4 and 5 are written out; a larger prime p takes the plain sum
-//! of p terms, each two fused steps a part. Each stage errs by at most η of its output's 2-norm:
-//! the twiddles' products by 2u + μ(1 + 2u), μ = u·(1 + 2⁻⁴⁰) the error of a twiddle, and the
-//! butterfly by c(R)·u, c(R) = 1, 4.163332, 2.121321 and 5.774946 for radices 2, 3, 4 and 5 as
-//! `scripts/fft_constants.py` derives them, and 2√((p − 1)(3p − 1)) for the plain sum of a prime p.
-//! As each stage's map is √R times a unitary one, the stages' errors compound to
+//! The numbers between the stages lie in blocks of W, which the stages' loops (`stages`) take as
+//! vectors, the first R₁ places of each holding numbers and the others zeros: W is 8 for a first
+//! radix of 8, 7 or 5, 4 for one of 4 or 3, 2 for 2, and 1 for a greater prime. Every operation runs
+//! in each lane of a block alike, so that the vectors change no result.
+//!
+//! Each stage errs by at most η of its output's 2-norm: the twiddles' products, which the first
+//! stage has none of, by 2u + μ(1 + 2u), μ = u·(1 + 2⁻⁴⁰) the error of a twiddle, and the butterfly
+//! by c(R)·u, c(R) = 1, 2 and 4.615715 for radices 2, 4 and 8, 4.163332, 5.774946 and 7.399778 for
+//! 3, 5 and 7, and [`prime_constant`] for a greater prime, as `scripts/fft_constants.py` derives
+//! them. As each stage's map is √R times a unitary one, the stages' errors compound to
 //! ε = ∏(1 + ηᵢ) − 1 of the transform's 2-norm, √n·‖x‖₂.
 
 use std::collections::TryReserveError;
 
-use super::{Complex, ErrorBound, MU, TINY, U, raised, turns};
+use super::aligned::{self, LINE, Table};
+use super::stages::{self, Block, Eight, Four, Odd, Prime, Radix, Two};
+use super::{ErrorBound, MU, TINY, U, raised, turns};
 use crate::dd::exact_f64;
 
-/// The radices of a transform of length n, in the order of its stages: as many 4s as divide it,
-/// then a 2 where one is left, then its 3s and its 5s, then its other prime factors from the least.
+/// How many numbers lie between the two buffers of the stages, nine cache lines: a processor that
+/// finds an earlier write by the last 12 bits of its address takes a write at the same place of a
+/// buffer that starts 4096 bytes away, or a multiple of it, for one to the number that it reads.
+const APART: usize = 9 * LINE;
+
+/// The radices of a transform of length n, at least 1, in the order of its stages. Of its factors 2,
+/// as many 8s as leave a power of 4 over, and then the 4s, at most two; where there are 1 or 4 of
+/// them, for which that leaves no 8 or a first radix of 4, a 2 after the 8. Then its other prime
+/// factors from the least. Where there are fewer than two factors 2, the greatest of the factors 7, 5
+/// and 3 comes first of all, as the first radix is how many numbers a block holds.
 #[must_use]
 pub fn factors(n: usize) -> Vec<usize> {
+    let twos = n.trailing_zeros();
+    let (eights, fours, two) = match (twos / 3, twos % 3) {
+        (eights @ (0 | 1), 1) => (eights, 0, 1),
+        (eights, 1) => (eights - 1, 2, 0),
+        (eights, 2) => (eights, 1, 0),
+        (eights, _) => (eights, 0, 0),
+    };
     let mut radices = Vec::new();
-    let mut rest = n;
-    while rest.is_multiple_of(4) {
-        radices.push(4);
-        rest /= 4;
+    for (radix, count) in [(8, eights), (4, fours), (2, two)] {
+        radices.extend((0..count).map(|_| radix));
     }
-    if rest.is_multiple_of(2) {
-        radices.push(2);
-        rest /= 2;
-    }
-    for radix in [3, 5] {
-        while rest.is_multiple_of(radix) {
-            radices.push(radix);
-            rest /= radix;
-        }
-    }
-    let mut p = 7;
+    let mut rest = n >> twos;
+    let mut p = 3;
     while p <= rest / p {
         while rest.is_multiple_of(p) {
             radices.push(p);
@@ -59,30 +69,52 @@ pub fn factors(n: usize) -> Vec<usize> {
     if rest > 1 {
         radices.push(rest);
     }
+    if twos < 2
+        && let Some(place) = [7, 5, 3]
+            .iter()
+            .find_map(|p| radices.iter().position(|radix| radix == p))
+    {
+        radices[..=place].rotate_right(1);
+    }
     radices
 }
 
-/// The count of operations of a transform of length n in stages of `radices`, per number: for
-/// each stage, the twiddles' products, 4 operations each for (R − 1)/R of the numbers, and the
-/// butterfly's, 2, 14/3, 4 and 36/5 for radices 2, 3, 4 and 5, and 4(p − 1) for the plain sum of a
-/// prime p. It compares plans; it is never measured.
+/// The count of operations of a transform of length n in stages of `radices`, by vectors of 4: for
+/// each stage but the first, the twiddles' products, 4 operations each for (R − 1)/R of the numbers,
+/// and for each the butterfly's, per number 2, 4 and 13/2 for radices 2, 4 and 8, and (10h + 4h²)/p,
+/// h = (p − 1)/2, for an odd p; and all of them as many times over as the vectors of a block have
+/// places for each number that it holds. It compares plans; it is never measured.
 #[must_use]
 pub fn cost(n: usize, radices: &[usize]) -> f64 {
     let per_number: f64 = radices
         .iter()
-        .map(|&radix| {
+        .enumerate()
+        .map(|(stage, &radix)| {
             let r = float(radix);
+            let half = float(radix / 2);
             let butterfly = match radix {
                 2 => 2.0,
-                3 => 14.0 / 3.0,
                 4 => 4.0,
-                5 => 36.0 / 5.0,
-                _ => 4.0 * (r - 1.0),
+                8 => 6.5,
+                _ => (10.0 * half + 4.0 * half * half) / r,
             };
-            4.0 * (r - 1.0) / r + butterfly
+            let twiddles = if stage == 0 { 0.0 } else { 4.0 * (r - 1.0) / r };
+            twiddles + butterfly
         })
         .sum();
-    float(n) * per_number
+    let (_, used) = block(radices);
+    float(n) * per_number * float(used.next_multiple_of(4)) / float(used)
+}
+
+/// W, how many places a block has for a transform in stages of `radices`, and how many of them hold
+/// numbers.
+fn block(radices: &[usize]) -> (usize, usize) {
+    match radices.first() {
+        Some(&radix @ (8 | 7 | 5)) => (8, radix),
+        Some(&radix @ (4 | 3)) => (4, radix),
+        Some(2) => (2, 2),
+        _ => (1, 1),
+    }
 }
 
 /// `n` as a binary64, which holds every length of a transform exactly.
@@ -97,10 +129,14 @@ pub struct Mixed {
     length: usize,
     /// The radices of the stages, in order.
     radices: Vec<usize>,
-    /// The stages, in order.
+    /// How many numbers a block holds ([`block`]).
+    used: usize,
+    /// The constants of the first stage's butterfly ([`Stage::roots`]), where that makes the blocks.
+    first: Vec<f64>,
+    /// The stages, in order, but the first where it makes the blocks.
     stages: Vec<Stage>,
-    /// The scratch buffer that running takes: the other buffer of the stages, and the inputs and
-    /// outputs of the plain sum of the largest prime radix.
+    /// The scratch buffer that running takes: a buffer of the numbers, a second one where a stage
+    /// takes them from one to the other, and the blocks of the largest radix above 7.
     scratch: usize,
     /// ε, the bound of the error relative to the transform's 2-norm.
     epsilon: f64,
@@ -108,17 +144,15 @@ pub struct Mixed {
     floor: f64,
 }
 
-/// One stage of radix R, taking the transforms of length `span` to those of length `span`·R.
+/// One stage of radix R, taking the transforms of a span L to those of L·R.
 #[derive(Debug)]
 struct Stage {
     /// R.
     radix: usize,
-    /// The length of the transforms that the stage takes.
-    span: usize,
-    /// e^(−2πi·sb/(span·R)) for b from 0 to span − 1 and s from 1 to R − 1, s the faster.
-    twiddles: Vec<Complex>,
-    /// The butterfly's constants: sin 2π/3 for radix 3; cos 2π/5, sin 2π/5, cos 4π/5 and sin 4π/5
-    /// for radix 5; e^(−2πik/p) for k from 0 to p − 1 for the plain sum of a prime p.
+    /// e^(−2πi·sb/(L·R)) for b from 0 to L − 1, a block for as many of them as a block of the numbers
+    /// holds, and s from 1 to R − 1, s the faster.
+    twiddles: Table,
+    /// cos 2πk/p and then sin 2πk/p for k from 0 to p − 1, of an odd radix p.
     roots: Vec<f64>,
 }
 
@@ -130,41 +164,47 @@ impl Mixed {
     /// If the plan's memory cannot be had.
     pub fn new(n: usize, radices: &[usize]) -> Result<Self, TryReserveError> {
         let table = turns::twiddles(u64::try_from(n).expect("a length that fits in 64 bits"))?;
+        let (width, used) = block(radices);
         let mut stages = Vec::new();
         stages.try_reserve_exact(radices.len())?;
-        let mut span = 1;
-        let mut largest_plain = 0;
-        for &radix in radices {
-            // e^(−2πi·sb/(span·R)) is the n-th root's power s·b·n/(span·R), below n.
+        let mut span = used;
+        for &radix in &radices[usize::from(used > 1)..] {
+            // e^(−2πi·sb/(L·R)) is the n-th root's power s·b·n/(L·R), below n; a place without a number
+            // has none.
             let groups = n / (span * radix);
-            let mut twiddles = Vec::new();
-            twiddles.try_reserve_exact((radix - 1) * span)?;
-            for b in 0..span {
-                for s in 1..radix {
-                    twiddles.push(table[s * b * groups]);
-                }
-            }
-            let roots = roots(radix)?;
-            if radix > 5 {
-                largest_plain = largest_plain.max(radix);
-            }
+            let blocks = (0..span / used).flat_map(|b| (1..radix).map(move |s| (b, s)));
+            let numbers = blocks.flat_map(|(b, s)| {
+                let powers = (0..width).map(move |lane| (lane < used).then_some(s * (b * used + lane) * groups));
+                let (cosines, sines) = (powers.clone(), powers);
+                cosines
+                    .map(|power| power.map_or(0.0, |power| table[power].re))
+                    .chain(sines.map(|power| power.map_or(0.0, |power| table[power].im)))
+            });
             stages.push(Stage {
                 radix,
-                span,
-                twiddles,
-                roots,
+                twiddles: Table::new(2 * (radix - 1) * (span / used) * width, numbers)?,
+                roots: roots(radix)?,
             });
             span *= radix;
         }
         let mut owned = Vec::new();
         owned.try_reserve_exact(radices.len())?;
         owned.extend_from_slice(radices);
+        let buffer = 2 * (n / used) * width;
+        let buffers = if stages.len() > usize::from(used == width) {
+            2 * buffer + APART
+        } else {
+            buffer
+        };
+        let spare = radices.iter().copied().filter(|&radix| radix > 8).max().unwrap_or(0);
         let (epsilon, floor) = error(n, radices);
         Ok(Self {
             length: n,
             radices: owned,
+            used,
+            first: if used > 1 { roots(used)? } else { Vec::new() },
             stages,
-            scratch: n + 2 * largest_plain,
+            scratch: LINE - 1 + buffers + 2 * width * spare,
             epsilon,
             floor,
         })
@@ -180,7 +220,7 @@ impl Mixed {
         &self.radices
     }
 
-    /// The scratch buffer that [`run`](Self::run) takes.
+    /// How many numbers the scratch buffer of [`run`](Self::run) holds.
     pub fn scratch_length(&self) -> usize {
         self.scratch
     }
@@ -203,75 +243,137 @@ impl Mixed {
         }
     }
 
-    /// The transform of `data`, forward or inverse, in place.
-    pub fn run(&self, inverse: bool, data: &mut [Complex], scratch: &mut [Complex]) {
-        let (buffer, temporaries) = scratch.split_at_mut(self.length);
-        let mut in_data = true;
-        for stage in &self.stages {
-            if in_data {
-                stage.run(inverse, data, buffer, temporaries);
-            } else {
-                stage.run(inverse, buffer, data, temporaries);
+    /// The transform of re + i·im, in place.
+    pub fn run(&self, re: &mut [f64], im: &mut [f64], scratch: &mut [f64]) {
+        let first = || prime(self.used, &self.first);
+        // The second of the constants: as many butterflies side by side as took the least time with
+        // AVX2, of the counts for which the compiler makes vectors of them on every system.
+        match self.used {
+            8 => self.in_blocks::<8, 4, 8, 7>(Eight, re, im, scratch),
+            7 => self.in_blocks::<8, 4, 7, 6>(Odd::<7>::new(first()), re, im, scratch),
+            5 => self.in_blocks::<8, 8, 5, 4>(Odd::<5>::new(first()), re, im, scratch),
+            4 => self.in_blocks::<4, 16, 4, 3>(Four, re, im, scratch),
+            3 => self.in_blocks::<4, 16, 3, 2>(Odd::<3>::new(first()), re, im, scratch),
+            2 => self.in_blocks::<2, 32, 2, 1>(Two, re, im, scratch),
+            _ => {
+                let buffers = self.buffers::<1>(scratch);
+                for (y, (&re, &im)) in buffers[0].iter_mut().zip(re.iter().zip(&*im)) {
+                    *y = [[re], [im]];
+                }
+                self.rest::<1, 1>(buffers, re, im);
             }
-            in_data = !in_data;
-        }
-        if !in_data {
-            data.copy_from_slice(buffer);
         }
     }
+
+    /// The transform whose first stage, of `radix`, makes the blocks of the others, L of them at a
+    /// time.
+    fn in_blocks<const W: usize, const L: usize, const R: usize, const M: usize>(
+        &self,
+        radix: impl Radix<R, M>,
+        re: &mut [f64],
+        im: &mut [f64],
+        scratch: &mut [f64],
+    ) {
+        let buffers = self.buffers::<W>(scratch);
+        stages::first::<W, L, R, M, _>(radix, re, im, buffers[0]);
+        self.rest::<W, R>(buffers, re, im);
+    }
+
+    /// The two buffers of the numbers, the second empty where no stage takes it, and the blocks of a
+    /// radix above 7.
+    fn buffers<'a, const W: usize>(&self, scratch: &'a mut [f64]) -> [&'a mut [Block<W>]; 3] {
+        let start = aligned::offset(scratch);
+        let scratch = &mut scratch[start..];
+        let buffer = 2 * (self.length / self.used) * W;
+        let (first, rest) = scratch.split_at_mut(buffer);
+        let (second, spare) = if self.stages.len() > usize::from(self.used == W) {
+            rest[APART..].split_at_mut(buffer)
+        } else {
+            rest.split_at_mut(0)
+        };
+        [first, second, spare].map(|numbers| numbers.as_chunks_mut::<W>().0.as_chunks_mut::<2>().0)
+    }
+
+    /// The stages after the first, from one buffer to the other, and the last of them to re and im
+    /// where the blocks hold W numbers; else the R numbers of each block after them.
+    fn rest<const W: usize, const R: usize>(&self, buffers: [&mut [Block<W>]; 3], re: &mut [f64], im: &mut [f64]) {
+        let [mut from, mut to, spare] = buffers;
+        let (last, between) = match self.stages.split_last() {
+            Some((last, between)) if R == W => (Some(last), between),
+            _ => (None, &self.stages[..]),
+        };
+        for stage in between {
+            stage.middle(from, to, spare);
+            std::mem::swap(&mut from, &mut to);
+        }
+        match last {
+            Some(last) => last.last(from, re, im, spare),
+            None => stages::unpack::<W, R>(from, re, im),
+        }
+    }
+}
+
+/// The constants of the butterfly of `radix` out of its `roots` ([`Stage::roots`]).
+fn prime(radix: usize, roots: &[f64]) -> Prime<'_> {
+    let (cosines, sines) = roots.split_at(radix);
+    Prime { cosines, sines }
 }
 
 /// The butterfly's constants for `radix` ([`Stage::roots`]), each rounded once from double-double.
 fn roots(radix: usize) -> Result<Vec<f64>, TryReserveError> {
     let mut roots = Vec::new();
-    match radix {
-        2 | 4 => {}
-        3 => roots.push(turns::cos_sin_turns(1, 3).1),
-        5 => {
-            let (c1, s1) = turns::cos_sin_turns(1, 5);
-            let (c2, s2) = turns::cos_sin_turns(2, 5);
-            roots.extend_from_slice(&[c1, s1, c2, s2]);
-        }
-        p => {
-            let n = u64::try_from(p).expect("a radix that fits in 64 bits");
-            roots.try_reserve_exact(2 * p)?;
-            for k in 0..n {
-                let (cosine, sine) = turns::cos_sin_turns(k, n);
-                roots.extend_from_slice(&[cosine, -sine + 0.0]);
-            }
-        }
+    if radix % 2 == 1 {
+        let n = u64::try_from(radix).expect("a radix that fits in 64 bits");
+        roots.try_reserve_exact(2 * radix)?;
+        roots.extend((0..n).map(|k| turns::cos_sin_turns(k, n).0));
+        roots.extend((0..n).map(|k| turns::cos_sin_turns(k, n).1));
     }
     Ok(roots)
 }
 
-/// c(R), the error of the butterfly of `radix` in units of u of its output's 2-norm: those that
-/// `scripts/fft_constants.py` derives for radices 2, 3, 4 and 5, rounded up, and
-/// 2√((p − 1)(3p − 1)) for the plain sum of a prime p.
+/// c(R), the error of the butterfly of `radix` in units of u of its output's 2-norm, as
+/// `scripts/fft_constants.py` derives it, rounded up.
 fn butterfly_constant(radix: usize) -> f64 {
     match radix {
         2 => 1.0,
         3 => 4.163_332,
-        4 => 2.121_321,
+        4 => 2.0,
         5 => 5.774_946,
-        p => {
-            let p = float(p);
-            2.0 * ((p - 1.0) * (3.0 * p - 1.0)).sqrt()
-        }
+        7 => 7.399_778,
+        8 => 4.615_715,
+        p => prime_constant(p),
     }
+}
+
+/// c(p) of a prime p above 7: ‖G‖₂‖W‖₂/√p with ‖G‖₂² ≤ 5p/2 − 1 and
+/// ‖W‖₂² ≤ 2 + 1/(2 sin²(π/(2p + 4))) + p(p − 1)/4 + 3p/2, G the ways by which the butterfly's
+/// roundings reach its outputs and W the values that they round, as `scripts/fft_constants.py`
+/// derives them. The sine is taken as x(1 − x²/6), at most itself.
+fn prime_constant(p: usize) -> f64 {
+    let p = float(p);
+    let angle = std::f64::consts::PI / (2.0 * p + 4.0);
+    let sine = angle * (1.0 - angle * angle / 6.0);
+    let g = 2.5 * p - 1.0;
+    let w = 2.0 + 0.5 / (sine * sine) + p * (p - 1.0) / 4.0 + 1.5 * p;
+    raised((g * w / p).sqrt())
 }
 
 /// ε and the floor of a transform of length n in stages of `radices`.
 ///
-/// Each stage's η is 2u + μ(1 + 2u) for its twiddles' products and c(R)·u of its output, the latter
-/// raised by the twiddles' error and by 2⁻³⁰ for the terms of second order; ε = ∏(1 + ηᵢ) − 1 is
-/// summed as ε ← ε + η + εη, which cancels nothing. Each rounding below the normal numbers adds at
-/// most 2⁻¹⁰⁷⁵ absolutely, which a stage's twiddles and butterflies carry to its output as at most
-/// 64R·√n·2⁻¹⁰⁷⁵ in the 2-norm and the later stages grow by at most √n: the floor is
-/// n·ΣR·2⁻¹⁰⁶⁹.
+/// Each stage's η is 2u + μ(1 + 2u) for its twiddles' products, which the first has none of, and
+/// c(R)·u of its output, the latter raised by the twiddles' error and by 2⁻³⁰ for the terms of
+/// second order; ε = ∏(1 + ηᵢ) − 1 is summed as ε ← ε + η + εη, which cancels nothing. Each rounding
+/// below the normal numbers adds at most 2⁻¹⁰⁷⁵ absolutely, which a stage's twiddles and butterflies
+/// carry to its output as at most 64R·√n·2⁻¹⁰⁷⁵ in the 2-norm and the later stages grow by at most
+/// √n: the floor is n·ΣR·2⁻¹⁰⁶⁹.
 fn error(n: usize, radices: &[usize]) -> (f64, f64) {
-    let twiddle = 2.0 * U + MU * (1.0 + 2.0 * U);
     let mut epsilon: f64 = 0.0;
-    for &radix in radices {
+    for (stage, &radix) in radices.iter().enumerate() {
+        let twiddle = if stage == 0 {
+            0.0
+        } else {
+            2.0 * U + MU * (1.0 + 2.0 * U)
+        };
         let eta = twiddle + butterfly_constant(radix) * U * (1.0 + twiddle) * (1.0 + 2.0f64.powi(-30));
         epsilon = epsilon + eta + epsilon * eta;
     }
@@ -283,157 +385,48 @@ fn error(n: usize, radices: &[usize]) -> (f64, f64) {
 }
 
 impl Stage {
-    /// The stage, from `source` to `target`.
-    fn run(&self, inverse: bool, source: &[Complex], target: &mut [Complex], temporaries: &mut [Complex]) {
-        let radix = self.radix;
-        let span = self.span;
-        let groups = source.len() / (span * radix);
-        let stride = groups * span;
-        for a in 0..groups {
-            for b in 0..span {
-                let from = a * span + b;
-                let to = a * span * radix + b;
-                match radix {
-                    2 => {
-                        let v = [source[from], self.twiddled(source[from + stride], b, 1, inverse)];
-                        target[to] = v[0].add(v[1]);
-                        target[to + span] = v[0].sub(v[1]);
-                    }
-                    3 => {
-                        let v = [
-                            source[from],
-                            self.twiddled(source[from + stride], b, 1, inverse),
-                            self.twiddled(source[from + 2 * stride], b, 2, inverse),
-                        ];
-                        let y = radix_3(v, self.roots[0], inverse);
-                        for (r, value) in y.into_iter().enumerate() {
-                            target[to + r * span] = value;
-                        }
-                    }
-                    4 => {
-                        let v = [
-                            source[from],
-                            self.twiddled(source[from + stride], b, 1, inverse),
-                            self.twiddled(source[from + 2 * stride], b, 2, inverse),
-                            self.twiddled(source[from + 3 * stride], b, 3, inverse),
-                        ];
-                        let y = radix_4(v, inverse);
-                        for (r, value) in y.into_iter().enumerate() {
-                            target[to + r * span] = value;
-                        }
-                    }
-                    5 => {
-                        let mut v = [source[from]; 5];
-                        for (s, value) in v.iter_mut().enumerate().skip(1) {
-                            *value = self.twiddled(source[from + s * stride], b, s, inverse);
-                        }
-                        let y = radix_5(v, &self.roots, inverse);
-                        for (r, value) in y.into_iter().enumerate() {
-                            target[to + r * span] = value;
-                        }
-                    }
-                    p => {
-                        let (inputs, outputs) = temporaries[..2 * p].split_at_mut(p);
-                        inputs[0] = source[from];
-                        for (s, value) in inputs.iter_mut().enumerate().skip(1) {
-                            *value = self.twiddled(source[from + s * stride], b, s, inverse);
-                        }
-                        plain(inputs, outputs, &self.roots, inverse);
-                        for (r, &value) in outputs.iter().enumerate() {
-                            target[to + r * span] = value;
-                        }
-                    }
-                }
+    /// The twiddles, in blocks.
+    fn blocks<const W: usize>(&self) -> &[Block<W>] {
+        self.twiddles.numbers().as_chunks::<W>().0.as_chunks::<2>().0
+    }
+
+    /// The butterfly's constants.
+    fn prime(&self) -> Prime<'_> {
+        prime(self.radix, &self.roots)
+    }
+
+    /// The stage, between two others. The radices that no plan has after the first in blocks of W are
+    /// not compiled for them: 4 and 8 but in blocks of 8, and any below 11 in blocks of 1.
+    fn middle<const W: usize>(&self, x: &[Block<W>], y: &mut [Block<W>], spare: &mut [Block<W>]) {
+        let w = self.blocks::<W>();
+        match self.radix {
+            2 if W > 2 => stages::middle(Two, w, x, y),
+            4 if W == 8 => stages::middle(Four, w, x, y),
+            8 if W == 8 => stages::middle(Eight, w, x, y),
+            3 if W > 2 => stages::middle(Odd::<3>::new(self.prime()), w, x, y),
+            5 if W > 2 => stages::middle(Odd::<5>::new(self.prime()), w, x, y),
+            7 if W > 2 => stages::middle(Odd::<7>::new(self.prime()), w, x, y),
+            _ => stages::odd(self.prime(), w, x, spare, |place, block| y[place] = *block),
+        }
+    }
+
+    /// The stage, the last one, to re and im, as [`middle`](Self::middle).
+    fn last<const W: usize>(&self, x: &[Block<W>], re: &mut [f64], im: &mut [f64], spare: &mut [Block<W>]) {
+        let w = self.blocks::<W>();
+        match self.radix {
+            2 if W > 2 => stages::last(Two, w, x, re, im),
+            4 if W == 8 => stages::last(Four, w, x, re, im),
+            8 if W == 8 => stages::last(Eight, w, x, re, im),
+            3 if W > 2 => stages::last(Odd::<3>::new(self.prime()), w, x, re, im),
+            5 if W > 2 => stages::last(Odd::<5>::new(self.prime()), w, x, re, im),
+            7 if W > 2 => stages::last(Odd::<7>::new(self.prime()), w, x, re, im),
+            _ => {
+                let (re, im) = (re.as_chunks_mut::<W>().0, im.as_chunks_mut::<W>().0);
+                stages::odd(self.prime(), w, x, spare, |place, block| {
+                    re[place] = block[0];
+                    im[place] = block[1];
+                });
             }
         }
-    }
-
-    /// `v` times the twiddle of b and s, conjugated where `inverse`; v itself where b is 0, whose
-    /// twiddles are 1, so that the first value of every group is taken exactly.
-    #[inline]
-    fn twiddled(&self, v: Complex, b: usize, s: usize, inverse: bool) -> Complex {
-        if b == 0 {
-            v
-        } else {
-            v.mul(self.twiddles[b * (self.radix - 1) + s - 1], inverse)
-        }
-    }
-}
-
-/// ±i·v: −i·v forward and i·v inverse, exactly.
-#[inline]
-fn rotate(v: Complex, inverse: bool) -> Complex {
-    if inverse { v.times_i() } else { v.times_minus_i() }
-}
-
-/// The butterfly of radix 3: s = v₁ + v₂, d = v₁ − v₂, y₀ = v₀ + s, t = v₀ − s/2 in one fused step,
-/// u = sin(2π/3)·d, and y₁, y₂ = t ± (∓i)u.
-#[inline]
-fn radix_3(v: [Complex; 3], sine: f64, inverse: bool) -> [Complex; 3] {
-    let sum = v[1].add(v[2]);
-    let difference = v[1].sub(v[2]);
-    let t = Complex::new((-0.5f64).mul_add(sum.re, v[0].re), (-0.5f64).mul_add(sum.im, v[0].im));
-    let u = rotate(difference.scale(sine), inverse);
-    [v[0].add(sum), t.add(u), t.sub(u)]
-}
-
-/// The butterfly of radix 4: t₀ = v₀ + v₂, t₁ = v₀ − v₂, t₂ = v₁ + v₃, t₃ = v₁ − v₃, then
-/// y₀ = t₀ + t₂, y₂ = t₀ − t₂, and y₁, y₃ = t₁ ± (∓i)t₃.
-#[inline]
-fn radix_4(v: [Complex; 4], inverse: bool) -> [Complex; 4] {
-    let t0 = v[0].add(v[2]);
-    let t1 = v[0].sub(v[2]);
-    let t2 = v[1].add(v[3]);
-    let t3 = rotate(v[1].sub(v[3]), inverse);
-    [t0.add(t2), t1.add(t3), t0.sub(t2), t1.sub(t3)]
-}
-
-/// The butterfly of radix 5, c₁, s₁, c₂ and s₂ the cosines and sines of 2π/5 and 4π/5:
-/// a₁ = v₁ + v₄, b₁ = v₁ − v₄, a₂ = v₂ + v₃, b₂ = v₂ − v₃, y₀ = (v₀ + a₁) + a₂;
-/// t₁ = c₂a₂ + (c₁a₁ + v₀) and t₂ = c₁a₂ + (c₂a₁ + v₀), each a fused step;
-/// u₁ = s₂b₂ + s₁b₁ and u₂ = −s₁b₂ + s₂b₁, the first product of each rounded;
-/// y₁, y₄ = t₁ ± (∓i)u₁ and y₂, y₃ = t₂ ± (∓i)u₂.
-#[inline]
-fn radix_5(v: [Complex; 5], roots: &[f64], inverse: bool) -> [Complex; 5] {
-    let (c1, s1, c2, s2) = (roots[0], roots[1], roots[2], roots[3]);
-    let a1 = v[1].add(v[4]);
-    let b1 = v[1].sub(v[4]);
-    let a2 = v[2].add(v[3]);
-    let b2 = v[2].sub(v[3]);
-    let y0 = v[0].add(a1).add(a2);
-    let t1 = Complex::new(
-        c2.mul_add(a2.re, c1.mul_add(a1.re, v[0].re)),
-        c2.mul_add(a2.im, c1.mul_add(a1.im, v[0].im)),
-    );
-    let t2 = Complex::new(
-        c1.mul_add(a2.re, c2.mul_add(a1.re, v[0].re)),
-        c1.mul_add(a2.im, c2.mul_add(a1.im, v[0].im)),
-    );
-    let u1 = rotate(
-        Complex::new(s2.mul_add(b2.re, s1 * b1.re), s2.mul_add(b2.im, s1 * b1.im)),
-        inverse,
-    );
-    let u2 = rotate(
-        Complex::new((-s1).mul_add(b2.re, s2 * b1.re), (-s1).mul_add(b2.im, s2 * b1.im)),
-        inverse,
-    );
-    [y0, t1.add(u1), t2.add(u2), t2.sub(u2), t1.sub(u1)]
-}
-
-/// The plain sum of a prime radix p: yᵣ = v₀ + Σₛ w^(rs)·vₛ over s ≥ 1, w = e^(∓2πi/p), each term
-/// added in two fused steps a part, s from 1 up.
-fn plain(inputs: &[Complex], outputs: &mut [Complex], roots: &[f64], inverse: bool) {
-    let p = inputs.len();
-    for (r, output) in outputs.iter_mut().enumerate() {
-        let mut re = inputs[0].re;
-        let mut im = inputs[0].im;
-        for (s, v) in inputs.iter().enumerate().skip(1) {
-            let k = (r * s) % p;
-            let c = roots[2 * k];
-            let d = if inverse { -roots[2 * k + 1] } else { roots[2 * k + 1] };
-            re = (-d).mul_add(v.im, c.mul_add(v.re, re));
-            im = d.mul_add(v.re, c.mul_add(v.im, im));
-        }
-        *output = Complex::new(re, im);
     }
 }

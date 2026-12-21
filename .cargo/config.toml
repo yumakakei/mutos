@@ -22,21 +22,34 @@
 # Wherever code is compiled for AVX-512, it takes vectors of 512 bits: LLVM
 # keeps to 256 bits for x86-64-v4 and for Intel's processors of AVX-512 unless
 # told otherwise, which -prefer-256-bit turned off does, for code compiled for
-# AVX-512 within a build and for the whole of a build for x86-64-v4. It changes
-# nothing where AVX-512 is not enabled. rustc passes the feature to LLVM and
-# warns that it does not know it; the warning is expected
+# AVX-512 within a build and for the whole of a build for x86-64-v4. Nor does it
+# take gathers and scatters, which LLVM would make there of loops over numbers
+# that do not lie side by side: prefer-no-gather and prefer-no-scatter, which
+# Clang's -mno-gather and -mno-scatter set, keep it from them. How fast they are
+# differs from one processor to the next, and on many they are slower than
+# single loads and stores: a form that takes them is written for the processors
+# that gain by them, in assembly, and chosen at run time. None of the three
+# changes anything where AVX-512 is not enabled. rustc passes them to LLVM and
+# warns that it does not know them; the warnings are expected
 # (rust-lang/rust#162235, ci/targets.sh).
 
 [target.x86_64-pc-windows-msvc]
 linker = "lld-link"
-rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=-prefer-256-bit"]
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "target-feature=-prefer-256-bit,+prefer-no-gather,+prefer-no-scatter",
+]
 
 [target.aarch64-pc-windows-msvc]
 linker = "lld-link"
 
 [target.x86_64-unknown-linux-gnu]
 linker = "clang"
-rustflags = ["-C", "link-arg=-fuse-ld=lld", "-C", "target-cpu=x86-64-v3", "-C", "target-feature=-prefer-256-bit"]
+rustflags = [
+    "-C", "link-arg=-fuse-ld=lld",
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "target-feature=-prefer-256-bit,+prefer-no-gather,+prefer-no-scatter",
+]
 
 [target.aarch64-unknown-linux-gnu]
 linker = "clang"

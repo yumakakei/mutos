@@ -39,7 +39,8 @@
 # (ci/fuzz.sh): the targets, outside the workspace, are built by a pinned
 # nightly toolchain and cargo-fuzz with the address sanitizer. An input that
 # fails is kept as an artifact of the run. The long fuzzing, once a day, is a
-# workflow of its own (fuzz.yml).
+# workflow of its own (fuzz.yml), and so is the measuring of the kernels, which
+# is started by hand (measure.yml).
 #
 # The checkout is plain git, in a repository of SHA-256 and reftable as this one
 # is, and every tool comes from a script of ci/, pinned and checked there. The

@@ -11,7 +11,9 @@
 //! [`ComplexFft`] is the plan of the transform of n complex numbers,
 //! Xₖ = Σⱼ xⱼ e^(−2πi·jk/n), forward, and with e^(+2πi·jk/n), inverse, neither normalized, as
 //! FFTW does: the inverse of the forward transform is n times the input. [`RealFft`] is the plan of
-//! the transform of n real numbers, giving its bins 0 to ⌊n/2⌋, and of its inverse.
+//! the transform of n real numbers, giving its bins 0 to ⌊n/2⌋, and of its inverse. Both take
+//! complex numbers as an array of real parts and one of imaginary parts, which vectors of any
+//! length read and write without rearranging them, in the transforms and in what takes the bins.
 //!
 //! A plan is made once, off the audio thread, and is a function of its length alone (docs/
 //! ALGORITHMS.md §1): its factorization into radices, or Bluestein's algorithm where the length has
@@ -23,9 +25,11 @@
 //! Each plan bounds its own error ([`ErrorBound`]), from an analysis of the roundings of the
 //! operations that it runs, which the tests hold it to against references in double-double.
 
+mod aligned;
 mod bluestein;
 mod mixed;
 mod real;
+mod stages;
 pub mod turns;
 
 use std::collections::TryReserveError;
@@ -57,54 +61,6 @@ impl Complex {
     #[must_use]
     pub const fn new(re: f64, im: f64) -> Self {
         Self { re, im }
-    }
-
-    /// self + other, each part rounded once.
-    #[inline]
-    fn add(self, other: Self) -> Self {
-        Self::new(self.re + other.re, self.im + other.im)
-    }
-
-    /// self − other, each part rounded once.
-    #[inline]
-    fn sub(self, other: Self) -> Self {
-        Self::new(self.re - other.re, self.im - other.im)
-    }
-
-    /// The conjugate, exactly.
-    #[inline]
-    fn conj(self) -> Self {
-        Self::new(self.re, -self.im)
-    }
-
-    /// −i·self, exactly.
-    #[inline]
-    fn times_minus_i(self) -> Self {
-        Self::new(self.im, -self.re)
-    }
-
-    /// i·self, exactly.
-    #[inline]
-    fn times_i(self) -> Self {
-        Self::new(-self.im, self.re)
-    }
-
-    /// self·w, or self·w̄ where `conjugate`, each part one product rounded and one fused step:
-    /// within 2u of the product normwise (Jeannerod, Kornerup, Louvet and Muller, "Error Bounds on
-    /// Complex Floating-Point Multiplication with an FMA", *Mathematics of Computation* 86, 2017).
-    #[inline]
-    fn mul(self, w: Self, conjugate: bool) -> Self {
-        let w_im = if conjugate { -w.im } else { w.im };
-        Self::new(
-            self.re.mul_add(w.re, -(self.im * w_im)),
-            self.re.mul_add(w_im, self.im * w.re),
-        )
-    }
-
-    /// Both parts times a real `factor`, each rounded once.
-    #[inline]
-    fn scale(self, factor: f64) -> Self {
-        Self::new(self.re * factor, self.im * factor)
     }
 }
 
@@ -166,9 +122,9 @@ pub struct ComplexFft {
 /// How a complex transform is computed.
 #[derive(Debug)]
 enum Form {
-    /// Radices 2, 3, 4, 5 and larger primes, in stages (`mixed`).
+    /// Radices 2, 4, 8 and odd primes, in stages (`mixed`).
     Mixed(mixed::Mixed),
-    /// Bluestein's algorithm, through transforms of a length of radices 2, 3 and 5 alone.
+    /// Bluestein's algorithm, through transforms of a length whose prime factors are 2, 3 and 5.
     Bluestein(Box<bluestein::Bluestein>),
 }
 
@@ -208,7 +164,7 @@ impl ComplexFft {
         }
     }
 
-    /// How many complex numbers the scratch buffer of [`forward`](Self::forward) and
+    /// How many numbers the scratch buffer of [`forward`](Self::forward) and
     /// [`inverse`](Self::inverse) holds at least.
     #[must_use]
     pub fn scratch_length(&self) -> usize {
@@ -234,40 +190,38 @@ impl ComplexFft {
         self.bound
     }
 
-    /// The forward transform of `data`, in place.
+    /// The forward transform of the numbers re + i·im, in place.
     ///
     /// # Panics
     ///
-    /// If `data` is not the plan's length long, or `scratch` is shorter than
+    /// If `re` and `im` are not the plan's length long, or `scratch` is shorter than
     /// [`scratch_length`](Self::scratch_length).
-    pub fn forward(&self, data: &mut [Complex], scratch: &mut [Complex]) {
-        self.run(false, data, scratch);
-    }
-
-    /// The inverse transform of `data`, in place, not normalized.
-    ///
-    /// # Panics
-    ///
-    /// As [`forward`](Self::forward).
-    pub fn inverse(&self, data: &mut [Complex], scratch: &mut [Complex]) {
-        self.run(true, data, scratch);
-    }
-
-    /// The transform of `data` in the direction asked.
-    fn run(&self, inverse: bool, data: &mut [Complex], scratch: &mut [Complex]) {
-        assert_eq!(
-            data.len(),
-            self.length(),
-            "the data of a transform of the plan's length"
-        );
+    pub fn forward(&self, re: &mut [f64], im: &mut [f64], scratch: &mut [f64]) {
+        for part in [&*re, &*im] {
+            assert_eq!(
+                part.len(),
+                self.length(),
+                "the numbers of a transform of the plan's length"
+            );
+        }
         assert!(
             scratch.len() >= self.scratch_length(),
             "a scratch buffer as long as the plan asks"
         );
         match &self.form {
-            Form::Mixed(plan) => plan.run(inverse, data, scratch),
-            Form::Bluestein(plan) => plan.run(inverse, data, scratch),
+            Form::Mixed(plan) => plan.run(re, im, scratch),
+            Form::Bluestein(plan) => plan.run(re, im, scratch),
         }
+    }
+
+    /// The inverse transform of the numbers re + i·im, in place, not normalized: the forward one
+    /// with the parts exchanged before and after it, exactly, as exchanging them takes z to i·z̄.
+    ///
+    /// # Panics
+    ///
+    /// As [`forward`](Self::forward).
+    pub fn inverse(&self, re: &mut [f64], im: &mut [f64], scratch: &mut [f64]) {
+        self.forward(im, re, scratch);
     }
 }
 

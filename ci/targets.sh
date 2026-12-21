@@ -12,15 +12,17 @@
 # Builds the workspace for the levels of x86-64 offered beside the default one.
 # The default build is for x86-64-v3 (.cargo/config.toml), which ci/rust.sh
 # builds and tests; beside it there is a build for x86-64-v4 (docs/DESIGN.md
-# §7.3), with vectors of 512 bits. LLVM keeps to 256 bits for x86-64-v4 unless
-# told otherwise, which -prefer-256-bit turned off does: .cargo/config.toml turns
-# it off for every build for x86-64, and this build adds only the target CPU to
-# the flags there. rustc passes the feature to LLVM, and warns that it does not
-# know it: such features are to become an error once their replacement,
-# -Zllvm-target-feature, is stable with -Zbuild-std (rust-lang/rust#162235), and
-# the builds will then take the replacement. The target is named, so that build
-# scripts, which run here, are built for this processor; the builds go to
-# target/targets/.
+# §7.3), with vectors of 512 bits and neither gathers nor scatters. LLVM keeps
+# to 256 bits for x86-64-v4 and makes gathers and scatters unless told
+# otherwise, which three of its tunings do: .cargo/config.toml sets them for
+# every build for x86-64, and this build adds only the target CPU to the flags
+# there. rustc passes them to LLVM, and warns that it does not know them: such
+# features are to become an error once their replacement, -Zllvm-target-feature,
+# is stable with -Zbuild-std (rust-lang/rust#162235), and the builds will then
+# take the replacement. LLVM only warns of a tuning that it does not know, so
+# that the program built is read for what the tunings are to bring about. The
+# target is named, so that build scripts, which run here, are built for this
+# processor; the builds go to target/targets/.
 #
 # With `test`, each build's tests run too, where the processor has what the
 # build needs: AVX-512 F, BW, CD, DQ and VL besides x86-64-v3's AVX2, FMA, BMI1,
@@ -32,6 +34,9 @@
 # tested, and the features that it lacks and the processor that LLVM names are
 # printed.
 set -euo pipefail
+
+# shellcheck source=ci/vectors.sh
+source "$(dirname "$0")/vectors.sh"
 
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*) triple=x86_64-pc-windows-msvc ;;
@@ -54,6 +59,17 @@ missing() {
     echo "${absent[*]}"
 }
 
+# Fails unless a program takes registers of 512 bits, and no gather or scatter.
+check_vectors() {
+    local program=$1 wide spread
+    read -r wide spread < <(count_vectors "$program")
+    echo "$program: $wide instructions on 512 bits, $spread gathers and scatters"
+    if ((wide == 0 || spread > 0)); then
+        echo "error: the tunings of .cargo/config.toml did not reach LLVM" >&2
+        return 1
+    fi
+}
+
 builds=(
     'v4 ["-C", "target-cpu=x86-64-v4"] avx2 fma bmi1 bmi2 f16c lzcnt movbe avx512f avx512bw avx512cd avx512dq avx512vl'
 )
@@ -66,6 +82,7 @@ for build in "${builds[@]}"; do
         --config "target.$triple.rustflags=$flags")
     echo "== x86-64-$name: $flags"
     cargo build "${arguments[@]}" --all-targets
+    check_vectors "target/targets/$triple/release/mutos-tools"
     if [[ "${1:-}" == test ]]; then
         lacking=$(missing "${needs[@]}")
         if [[ -z $lacking ]]; then

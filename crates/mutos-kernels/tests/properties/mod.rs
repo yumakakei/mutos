@@ -160,7 +160,8 @@ pub fn fft_input(choice: u8, numbers: &[f64]) -> Vec<u8> {
 /// takes them as they are; and the real inverse takes them in pairs as its bins, whose number b
 /// makes a length of 2(b − 1), or of 2b − 1 for an odd one. A plan of length 0 is refused. Then:
 ///
-/// - the transform taken twice gives the same numbers ([`same`]);
+/// - the transform taken twice, the second time with a scratch buffer that starts elsewhere, gives the
+///   same numbers ([`same`]), whatever the buffers held before;
 /// - where the numbers are finite and below 2⁴⁰⁰ in size, the transform lies within its bound of the
 ///   reference in double-double ([`reference`]), raised by 2⁻²⁰ of itself for the roundings of the
 ///   measure.
@@ -203,15 +204,16 @@ fn complex_fft(data: &[Complex], inverse: bool, tame: bool) {
         Err(PlanError::ZeroLength) if data.is_empty() => return,
         Err(error) => panic!("a plan of length {} refused: {error}", data.len()),
     };
-    let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
-    let mut runs = [data.to_vec(), data.to_vec()];
-    for run in &mut runs {
+    let runs = [0, 1].map(|start| {
+        let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
+        let [mut re, mut im] = parts(data);
         if inverse {
-            plan.inverse(run, &mut scratch);
+            plan.inverse(&mut re, &mut im, &mut scratch[start..]);
         } else {
-            plan.forward(run, &mut scratch);
+            plan.forward(&mut re, &mut im, &mut scratch[start..]);
         }
-    }
+        numbers(&re, &im)
+    });
     assert!(
         runs[0]
             .iter()
@@ -234,11 +236,12 @@ fn real_forward(data: &[f64], tame: bool) {
         Err(PlanError::ZeroLength) if data.is_empty() => return,
         Err(error) => panic!("a plan of length {} refused: {error}", data.len()),
     };
-    let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
-    let mut runs = [vec![Complex::ZERO; plan.bins()], vec![Complex::ZERO; plan.bins()]];
-    for run in &mut runs {
-        plan.forward(data, run, &mut scratch);
-    }
+    let runs = [0, 1].map(|start| {
+        let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
+        let [mut re, mut im] = [vec![f64::NAN; plan.bins()], vec![f64::NAN; plan.bins()]];
+        plan.forward(data, &mut re, &mut im, &mut scratch[start..]);
+        numbers(&re, &im)
+    });
     assert!(
         runs[0]
             .iter()
@@ -267,11 +270,13 @@ fn real_inverse(bins: &[Complex], length: usize, tame: bool) {
         Err(PlanError::ZeroLength) if length == 0 => return,
         Err(error) => panic!("a plan of length {length} refused: {error}"),
     };
-    let mut scratch = vec![Complex::ZERO; plan.scratch_length()];
-    let mut runs = [vec![0.0; length], vec![0.0; length]];
-    for run in &mut runs {
-        plan.inverse(bins, run, &mut scratch);
-    }
+    let [re, im] = parts(bins);
+    let runs = [0, 1].map(|start| {
+        let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
+        let mut output = vec![f64::NAN; length];
+        plan.inverse(&re, &im, &mut output, &mut scratch[start..]);
+        output
+    });
     assert!(
         runs[0].iter().zip(&runs[1]).all(|(&a, &b)| same(a, b)),
         "a real inverse transform of length {length} taken twice gives other numbers"
@@ -311,6 +316,18 @@ fn within(computed: &[Complex], expected: &[Wide], bound: f64, length: usize) {
         error <= allowed,
         "a transform of length {length}: an error of {error:e}, beyond its bound {allowed:e}"
     );
+}
+
+/// The real and the imaginary parts of complex numbers, as the transforms take them.
+#[must_use]
+pub fn parts(x: &[Complex]) -> [Vec<f64>; 2] {
+    [x.iter().map(|z| z.re).collect(), x.iter().map(|z| z.im).collect()]
+}
+
+/// The complex numbers of these parts.
+#[must_use]
+pub fn numbers(re: &[f64], im: &[f64]) -> Vec<Complex> {
+    re.iter().zip(im).map(|(&re, &im)| Complex::new(re, im)).collect()
 }
 
 /// The 2-norm of complex numbers, scaled by the largest part so that no square underflows or

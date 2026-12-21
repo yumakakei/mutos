@@ -31,6 +31,14 @@ pub struct Flush {
 }
 
 impl Flush {
+    /// Whether the rules may have had work to do on states that were as small as `least` over some
+    /// samples and are now `states`, had they been left out: a state that is not finite stays so in
+    /// every recursion here, as each state's next value takes a product with it, so that the last
+    /// ones tell of all. A state of 0 counts as one below the threshold.
+    pub(crate) fn concerns(self, least: f64, states: impl IntoIterator<Item = f64>) -> bool {
+        least < self.below || (self.nonfinite == Nonfinite::Zero && states.into_iter().any(|state| !state.is_finite()))
+    }
+
     /// The rules applied to one state; a state set to 0 for not being finite counted in `resets`.
     pub(crate) fn apply(self, state: &mut f64, resets: &mut u64) {
         if !state.is_finite() {

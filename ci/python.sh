@@ -13,7 +13,8 @@
 # Checks the Python of the repository, which is scripts/ alone, with ruff
 # (ruff.toml): its rules, and its layout. RUFF names the program where it is
 # not ruff on PATH. The scripts themselves are run by hand, with mpmath, when
-# what they derive or write is to change (docs/DEPENDENCIES.md).
+# what they derive or write is to change (docs/DEPENDENCIES.md), but for
+# measure_summary.py, which measure.yml runs.
 set -euo pipefail
 
 ruff=${RUFF:-ruff}
