@@ -6,9 +6,9 @@
 // General Public License, version 3 or any later version
 // (LICENSES/GPL-3.0-or-later.txt).
 
-//! `mutos-tools bench` as a program: every part runs once, the table and the JSON give each a time
-//! above 0, a filter takes the parts that it names, and arguments that it does not take are
-//! refused. How long the parts take is not checked, as it differs with the machine.
+//! `mutos-tools bench` as a program: every part runs, the table and the JSON give each a time above 0,
+//! a filter takes the parts that it names, and arguments that it does not take are refused. How long
+//! the parts take is not checked, as it differs with the machine.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -37,12 +37,14 @@ fn values(json: &str, key: &str) -> Vec<String> {
 fn every_part_runs_and_is_timed() {
     let json = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bench.json");
     let path = json.to_str().expect("a path of characters");
+    // Ten microseconds are a hundred ticks of Windows' clock, one of which can be longer than a block
+    // of 16 samples takes.
     let output = run(&[
         "bench",
         "--samples",
         "1",
         "--time",
-        "0",
+        "0.01",
         "--block",
         "16",
         "--json",

@@ -155,16 +155,19 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
     (place - below).mul_add(next - sorted[index], sorted[index])
 }
 
-/// How many calls of a part take the least time asked together: the count doubled from 1 until a
-/// timed run of it does.
+/// How many calls of a part take the least time asked together: the count doubled from 1 until two
+/// timed runs of it in a row do, as one alone may have waited for memory or for another program.
 fn calls(part: &mut Part, least: Duration) -> usize {
     let mut calls = 1_usize;
     loop {
-        let start = Instant::now();
-        for _ in 0..calls {
-            (part.run)();
-        }
-        if start.elapsed() >= least || calls >= usize::MAX / 2 {
+        let mut long = || {
+            let start = Instant::now();
+            for _ in 0..calls {
+                (part.run)();
+            }
+            start.elapsed() >= least
+        };
+        if long() && long() || calls >= usize::MAX / 2 {
             return calls;
         }
         calls *= 2;
