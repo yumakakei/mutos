@@ -9,7 +9,8 @@
 //! IIR filters as cascades of second-order sections (docs/ALGORITHMS.md §2.3): a [`Plan`] of
 //! sections in one of three structures, direct form I, transposed direct form II or the
 //! state-variable filter of trapezoidal integration, run by a [`Filter`] that holds one channel's
-//! states; their frequency response; and the second-order designs of [`design`].
+//! states, or by several side by side ([`Filter::run_all`]); their frequency response; and the
+//! second-order designs of [`design`].
 //!
 //! A section is H(z) = (b₀ + b₁z⁻¹ + b₂z⁻²)/(1 + a₁z⁻¹ + a₂z⁻²), a first-order one the same with
 //! b₂ = a₂ = 0. A plan holds its sections as they are given, and the coefficients by which its
@@ -26,6 +27,7 @@ use crate::level::Level;
 pub mod design;
 pub mod prototype;
 mod run;
+mod signals;
 pub mod transform;
 
 pub use crate::flush::{Flush, Nonfinite};
@@ -253,6 +255,9 @@ impl Structure {
     }
 }
 
+/// The numbers of signals that run side by side, those in between beside signals of zeros.
+const SIDE_BY_SIDE: [usize; 2] = [2, 4];
+
 /// A plan of sections in one structure, read-only, which every channel that runs it shares.
 #[derive(Debug)]
 pub struct Plan {
@@ -261,6 +266,8 @@ pub struct Plan {
     coefficients: Vec<[f64; COEFFICIENTS]>,
     /// The coefficients laid out for the level's kernels, where it has them.
     kernels: Option<arch::Cascade>,
+    /// The same for its kernels of as many signals side by side as [`SIDE_BY_SIDE`] has.
+    several: [Option<arch::Signals>; SIDE_BY_SIDE.len()],
     level: Level,
 }
 
@@ -311,6 +318,7 @@ impl Plan {
             structure,
             coefficients,
             kernels: None,
+            several: [const { None }; SIDE_BY_SIDE.len()],
             level: Level::PORTABLE,
         };
         plan.at(Level::best())
@@ -324,6 +332,9 @@ impl Plan {
     /// [`Error::Memory`] where its memory cannot be had.
     pub fn at(mut self, level: Level) -> Result<Self, Error> {
         self.kernels = arch::Cascade::new(level, self.structure, &self.coefficients)?;
+        for (several, signals) in self.several.iter_mut().zip(SIDE_BY_SIDE) {
+            *several = arch::Signals::new(level, self.structure, signals, &self.coefficients)?;
+        }
         self.level = level;
         Ok(self)
     }

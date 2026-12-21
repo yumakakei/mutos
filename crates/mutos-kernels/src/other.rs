@@ -10,7 +10,7 @@
 
 #![allow(clippy::unused_self, reason = "the same calls as where there are kernels")]
 
-use super::{cascade, paths, windowed};
+use super::{cascade, paths, signals, windowed};
 use crate::iir::Structure;
 
 /// A kernel, of which there is none.
@@ -40,6 +40,10 @@ impl Set {
     }
 
     pub fn cascade(self, _: Structure) -> Option<cascade::Kernels> {
+        None
+    }
+
+    pub fn signals(self, _: Structure, _: usize, _: usize) -> Option<signals::Kernels> {
         None
     }
 }

@@ -31,6 +31,11 @@ impl<const N: usize> Scratch<N> {
 
     /// So many zeros, at most N.
     pub fn zeros(&mut self, count: usize) -> &mut [f64] {
-        self.copy_of(&Self::ZEROS[..count])
+        self.copy_of(Self::none(count))
+    }
+
+    /// So many zeros, at most N, that nothing changes.
+    pub fn none(count: usize) -> &'static [f64] {
+        &Self::ZEROS[..count]
     }
 }

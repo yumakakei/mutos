@@ -159,7 +159,8 @@ fn take(reader: &mut Reader<'_>, sections: &mut Vec<Section>) -> bool {
 ///
 /// - the output of the input in one call is that of the input divided at points that the seed
 ///   chooses, and that of a snapshot taken at one of them and restored ([`same`]);
-/// - the output is that of the plain implementation of [`mirror`], bit for bit but NaN;
+/// - the output is that of the plain implementation of [`mirror`], bit for bit but NaN, and so is that of
+///   each of several signals that run side by side;
 /// - with no rule for the states, where the numbers are finite and below 2⁴⁰⁰ in size, each section
 ///   within [`check`]'s bound of the same section in double-double on the same input.
 pub fn filter(bytes: &[u8]) {
@@ -198,9 +199,20 @@ pub fn filter(bytes: &[u8]) {
         return;
     };
     let (mirrored, _) = mirror(&plan, &numbers, flush);
+    // From two to five signals of the same numbers, each from another place on and round to it.
+    let count = usize::try_from(seed % 4).expect("a small number") + 2;
+    let signals: Vec<Vec<f64>> = (0..count)
+        .map(|index| {
+            let mut signal = numbers.clone();
+            signal.rotate_left(numbers.len() * index / count);
+            signal
+        })
+        .collect();
+    let others: Vec<Vec<f64>> = signals.iter().map(|signal| mirror(&plan, signal, flush).0).collect();
     for level in Level::available() {
         plan = plan.at(level).expect("a plan at the level");
         running(&plan, &numbers, flush, seed, &mirrored);
+        side_by_side(&plan, &signals, flush, seed, &others);
     }
     if numbers.iter().all(|x| x.abs() < 2.0_f64.powi(400)) {
         let none = Flush {
@@ -214,6 +226,48 @@ pub fn filter(bytes: &[u8]) {
     }
 }
 
+/// Where the seed divides so many numbers, from 0 to their end.
+fn cuts(seed: u64, length: usize) -> Vec<usize> {
+    let mut state = seed;
+    let mut points = vec![0, length];
+    for _ in 0..(seed % 7) {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let n = u64::try_from(length).expect("a count") + 1;
+        points.push(usize::try_from((state >> 33) % n).expect("a point"));
+    }
+    points.sort_unstable();
+    points
+}
+
+/// The promises of running several signals side by side, whose outputs by the plain implementation, in the order
+/// of whose operations every level takes its own, are `mirrored`: each signal's outputs, of the input divided
+/// at points that the seed chooses, and the filters' states, by which each goes on alone.
+fn side_by_side(plan: &Plan, signals: &[Vec<f64>], flush: Flush, seed: u64, mirrored: &[Vec<f64>]) {
+    let length = signals[0].len();
+    let mut filters: Vec<Filter> = signals.iter().map(|_| Filter::new(plan).expect("a filter")).collect();
+    let mut outputs = vec![vec![0.0; length]; signals.len()];
+    let points = cuts(seed, length);
+    // The last part by each filter alone.
+    let last = points.len() - 2;
+    for (index, pair) in points.windows(2).enumerate() {
+        let part = pair[0]..pair[1];
+        let inputs: Vec<&[f64]> = signals.iter().map(|signal| &signal[part.clone()]).collect();
+        let mut parts: Vec<&mut [f64]> = outputs.iter_mut().map(|output| &mut output[part.clone()]).collect();
+        if index < last || last == 0 {
+            Filter::run_all(&mut filters, plan, &inputs, &mut parts, flush);
+        } else {
+            for ((filter, input), output) in filters.iter_mut().zip(inputs).zip(parts) {
+                filter.run(plan, input, output, flush);
+            }
+        }
+    }
+    for (output, mirrored) in outputs.iter().zip(mirrored) {
+        agree("beside others", output, mirrored);
+    }
+}
+
 /// The promises of running a plan's filter on these numbers, whose outputs by the plain implementation are
 /// `mirrored`.
 fn running(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64, mirrored: &[f64]) {
@@ -221,16 +275,7 @@ fn running(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64, mirrored: &[f6
     let mut whole = vec![0.0; numbers.len()];
     filter.run(plan, numbers, &mut whole, flush);
     // Divided, with a snapshot at the second cut.
-    let mut state = seed;
-    let mut points = vec![0, numbers.len()];
-    for _ in 0..(seed % 7) {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        let n = u64::try_from(numbers.len()).expect("a count") + 1;
-        points.push(usize::try_from((state >> 33) % n).expect("a point"));
-    }
-    points.sort_unstable();
+    let points = cuts(seed, numbers.len());
     let mut fresh = Filter::new(plan).expect("a filter");
     let mut parts = vec![0.0; numbers.len()];
     let mut snapshot = None;

@@ -31,6 +31,7 @@ const KEPT: usize = 4 * WIDEST;
 
 /// What a kernel goes by.
 #[repr(C)]
+#[derive(Clone, Copy, Debug)]
 pub struct Call {
     inputs: *const f64,
     outputs: *mut f64,
@@ -58,32 +59,48 @@ pub struct Call {
 }
 
 /// How the sections lie in a kernel's rows: a number of vectors, each of so many lanes, and the sections in turn
-/// from vector to vector, so that they go on from one to the next without a shuffle.
+/// from vector to vector, so that they go on from one to the next without a shuffle. A lane holds a number of
+/// each of so many signals side by side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rows {
     pub vectors: usize,
     pub lanes: usize,
+    pub signals: usize,
 }
 
 impl Rows {
+    /// How many numbers a vector has.
+    pub const fn length(self) -> usize {
+        self.lanes * self.signals
+    }
+
     /// How many numbers a row has.
     pub const fn width(self) -> usize {
-        self.vectors * self.lanes
+        self.vectors * self.length()
     }
 
-    /// The place of a section's number in a row.
-    pub const fn place(self, section: usize) -> usize {
-        section % self.vectors * self.lanes + section / self.vectors
+    /// The place of a section's number of a signal in a row.
+    pub const fn place(self, section: usize, signal: usize) -> usize {
+        section % self.vectors * self.length() + section / self.vectors * self.signals + signal
     }
 
-    /// For each section of a full row in turn, a row of all bits at its place and of none elsewhere.
-    pub const fn masks<const W: usize>(self) -> [[u64; W]; W] {
-        assert!(W == self.width(), "a mask of a row's width");
-        let mut out = [[0; W]; W];
-        let mut section = 0;
-        while section < W {
-            out[section][self.place(section)] = u64::MAX;
-            section += 1;
+    /// The section and the signal whose number is at a place.
+    pub const fn held(self, place: usize) -> (usize, usize) {
+        let (vector, number) = (place / self.length(), place % self.length());
+        (number / self.signals * self.vectors + vector, number % self.signals)
+    }
+
+    /// For each of the S sections of a full row in turn, a row of all bits at its places and of none elsewhere.
+    pub const fn masks<const W: usize, const S: usize>(self) -> [[u64; W]; S] {
+        assert!(
+            W == self.width() && S == self.vectors * self.lanes,
+            "a mask of a row's width for each section"
+        );
+        let mut out = [[0; W]; S];
+        let mut place = 0;
+        while place < W {
+            out[self.held(place).0][place] = u64::MAX;
+            place += 1;
         }
         out
     }
@@ -117,9 +134,10 @@ pub struct Kernel {
 /// no more time.
 pub type Kernels = [Option<Kernel>; WIDEST];
 
-/// Where a kernel tells of a section's state, the first or the second that the rules concern, behind the two rows
-/// of states that it keeps: the place among the numbers, and by how many bits to shift it.
-pub type Told = fn(rows: Rows, section: usize, state: usize) -> (usize, u32);
+/// Where a kernel tells of a state, the first or the second that the rules concern, of which the rows have the
+/// number at a place, behind the two rows of states that it keeps: the place among the numbers, and by how
+/// many bits to shift it.
+pub type Told = fn(rows: Rows, place: usize, state: usize) -> (usize, u32);
 
 /// The place of a half of a number: which number, and by how many bits to shift it.
 pub fn half(half: usize) -> (usize, u32) {
@@ -134,18 +152,16 @@ fn packed(which: usize, lane: usize) -> usize {
 
 /// [`Told`] where the kernel packs the high halves of the one state of a vector and of the next one, and gathers
 /// as [`Small`] does.
-pub fn vectors(rows: Rows, section: usize, _: usize) -> (usize, u32) {
-    let place = rows.place(section);
-    let (vector, lane) = (place / rows.lanes, place % rows.lanes);
-    half(vector / 2 * (2 * rows.lanes) + packed(vector % 2, lane))
+pub fn vectors(rows: Rows, place: usize, _: usize) -> (usize, u32) {
+    let (vector, number) = (place / rows.length(), place % rows.length());
+    half(vector / 2 * (2 * rows.length()) + packed(vector % 2, number))
 }
 
 /// [`Told`] where the kernel packs the high halves of the two states of each vector, and gathers as [`Small`]
 /// does.
-pub fn states(rows: Rows, section: usize, state: usize) -> (usize, u32) {
-    let place = rows.place(section);
-    let (vector, lane) = (place / rows.lanes, place % rows.lanes);
-    half(vector * (2 * rows.lanes) + packed(state, lane))
+pub fn states(rows: Rows, place: usize, state: usize) -> (usize, u32) {
+    let (vector, number) = (place / rows.length(), place % rows.length());
+    half(vector * (2 * rows.length()) + packed(state, number))
 }
 
 /// Where a kernel keeps what it does of one section, among the numbers that it keeps as that section ends.
@@ -158,29 +174,43 @@ struct Place {
     told: [Option<(usize, u32)>; 2],
 }
 
-/// The places of what a kernel keeps of sections of these coefficients.
-fn places(structure: Structure, kernel: Kernel, coefficients: &[[f64; COEFFICIENTS]]) -> [Place; WIDEST] {
-    let width = kernel.rows.width();
-    let mut places = [Place::default(); WIDEST];
-    for (section, (place, &[_, _, c2, _, c4, c5, _])) in places.iter_mut().zip(coefficients).enumerate() {
-        // Whether the rules concern its second state: of direct form I's two outputs, the one before was the last
-        // one a sample ago, and a first-order section keeps its second state at 0.
-        let second = match structure {
-            Structure::DirectI => false,
-            Structure::TransposedII => c2 != 0.0 || c4 != 0.0,
-            Structure::StateVariable => c4 != 0.0 || c5 != 0.0,
-        };
+/// Whether a section keeps its second state at 0, as one of the first order does.
+pub fn rests(structure: Structure, &[_, _, c2, _, c4, c5, _]: &[f64; COEFFICIENTS]) -> bool {
+    match structure {
+        Structure::DirectI => false,
+        Structure::TransposedII => c2 == 0.0 && c4 == 0.0,
+        Structure::StateVariable => c4 == 0.0 && c5 == 0.0,
+    }
+}
+
+impl Place {
+    /// The place of what a kernel keeps of a section of these coefficients.
+    fn new(structure: Structure, kernel: &Kernel, section: usize, coefficients: &[f64; COEFFICIENTS]) -> Self {
+        // Of direct form I's two outputs, the one before was the last one a sample ago.
+        let second = structure != Structure::DirectI && !rests(structure, coefficients);
+        let (width, at) = (kernel.rows.width(), kernel.rows.place(section, 0));
         let told = |state: usize| {
-            let (place, shift) = (kernel.told)(kernel.rows, section, state);
+            let (place, shift) = (kernel.told)(kernel.rows, at, state);
             (2 * width + place, shift)
         };
-        let at = kernel.rows.place(section);
-        *place = Place {
+        Self {
             states: [at, width + at],
             told: [Some(told(0)), second.then(|| told(1))],
-        };
+        }
     }
-    places
+}
+
+/// The numbers of a table for some groups of sections, each a kernel's rows and its sections' coefficients: for
+/// each vector of a row in turn its number for each coefficient, 0 where no section lies.
+pub fn numbers<'a>(groups: impl Iterator<Item = (Rows, &'a [[f64; COEFFICIENTS]])>) -> impl Iterator<Item = f64> {
+    groups.flat_map(|(rows, taken)| {
+        (0..COEFFICIENTS * rows.width()).map(move |place| {
+            let (place, number) = (place / rows.length(), place % rows.length());
+            let (vector, coefficient) = (place / COEFFICIENTS, place % COEFFICIENTS);
+            let (section, _) = rows.held(vector * rows.length() + number);
+            taken.get(section).map_or(0.0, |taken| taken[coefficient])
+        })
+    })
 }
 
 /// Some sections of a cascade that run side by side.
@@ -224,11 +254,17 @@ impl Cascade {
         for (index, taken) in coefficients.chunks(WIDEST).enumerate() {
             let kernel = kernels[taken.len() - 1];
             let from = index * WIDEST;
+            let mut places = [Place::default(); WIDEST];
+            if let Some(kernel) = &kernel {
+                for (section, (place, coefficients)) in places.iter_mut().zip(taken).enumerate() {
+                    *place = Place::new(structure, kernel, section, coefficients);
+                }
+            }
             groups.push(Group {
                 sections: from..from + taken.len(),
                 kernel,
                 rows,
-                places: kernel.map_or_else(Default::default, |kernel| places(structure, kernel, taken)),
+                places,
             });
             rows += kernel.map_or(0, |kernel| COEFFICIENTS * kernel.rows.width());
         }
@@ -238,16 +274,7 @@ impl Cascade {
         let laid = groups
             .iter()
             .filter_map(|group| Some((group.kernel?.rows, &coefficients[group.sections.clone()])));
-        let numbers = laid.flat_map(|(rows, taken)| {
-            (0..COEFFICIENTS * rows.width()).map(move |place| {
-                let (place, lane) = (place / rows.lanes, place % rows.lanes);
-                let (vector, coefficient) = (place / COEFFICIENTS, place % COEFFICIENTS);
-                let at = vector * rows.lanes + lane;
-                let section = (0..taken.len()).find(|&section| rows.place(section) == at);
-                section.map_or(0.0, |section| taken[section][coefficient])
-            })
-        });
-        let table = Table::new(rows, numbers)?;
+        let table = Table::new(rows, numbers(laid))?;
         Ok(Some(Self {
             structure,
             table,

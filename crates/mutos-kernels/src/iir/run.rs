@@ -45,8 +45,8 @@ use crate::scratch::Scratch;
 /// past inputs, and both states of the other structures.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Filter {
-    states: Vec<[f64; 4]>,
-    resets: u64,
+    pub(super) states: Vec<[f64; 4]>,
+    pub(super) resets: u64,
 }
 
 impl Filter {
@@ -69,16 +69,8 @@ impl Filter {
     ///
     /// If the filter is not of this plan's shape, or if `output` is shorter than `input`.
     pub fn run(&mut self, plan: &Plan, input: &[f64], output: &mut [f64], flush: Flush) {
-        assert_eq!(self.states.len(), plan.sections.len(), "a filter run with its own plan");
         assert!(output.len() >= input.len(), "room for the outputs");
-        if plan.structure == Structure::StateVariable {
-            // A first-order section leaves its second state as it is, which another plan may have moved.
-            for (state, section) in self.states.iter_mut().zip(&plan.sections) {
-                if section.is_first_order() {
-                    state[1] = 0.0;
-                }
-            }
-        }
+        self.begin(plan);
         let rules = &mut Rules {
             flush,
             resets: &mut self.resets,
@@ -99,6 +91,21 @@ impl Filter {
                 if !kernels.run(group, states, from, samples, flush) {
                     samples.copy_from_slice(from);
                     plain(plan, sections, states, samples, rules);
+                }
+            }
+        }
+    }
+
+    /// The states made ready for a run with this plan, which is to be of the filter's shape.
+    pub(super) fn begin(&mut self, plan: &Plan) {
+        assert_eq!(self.states.len(), plan.sections.len(), "a filter run with its own plan");
+        if plan.structure == Structure::StateVariable {
+            // A first-order section leaves its second state as it is, which another plan may have moved. One that is
+            // not finite stays, as a run that was not divided here would keep it: 0 times an input that is not
+            // finite makes one of the section's own.
+            for (state, section) in self.states.iter_mut().zip(&plan.sections) {
+                if section.is_first_order() && state[1].is_finite() {
+                    state[1] = 0.0;
                 }
             }
         }
@@ -226,7 +233,13 @@ impl Step<7> for Variable {
 }
 
 /// These sections of a plan by the portable form, in place.
-fn plain(plan: &Plan, sections: Range<usize>, states: &mut [[f64; 4]], samples: &mut [f64], rules: &mut Rules<'_>) {
+pub(super) fn plain(
+    plan: &Plan,
+    sections: Range<usize>,
+    states: &mut [[f64; 4]],
+    samples: &mut [f64],
+    rules: &mut Rules<'_>,
+) {
     let taken = &plan.coefficients[sections];
     let five = |l: usize| {
         let [c0, c1, c2, c3, c4, ..] = taken[l];

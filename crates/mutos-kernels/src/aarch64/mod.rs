@@ -10,9 +10,11 @@
 //! x18, which some systems keep for themselves, and the low halves of v8 to v15, so that they take v0 to v7
 //! and v16 to v31.
 
+#[macro_use]
 mod neon;
+mod signals;
 
-use super::{cascade, paths, windowed};
+use super::{cascade, paths, signals as several, windowed};
 use crate::iir::Structure;
 
 /// A kernel, which takes what it goes by from memory.
@@ -54,6 +56,13 @@ impl Set {
     /// The kernels of the sections of a cascade.
     pub fn cascade(self, structure: Structure) -> Option<cascade::Kernels> {
         (self == Self::Neon).then(|| neon::cascade(structure))
+    }
+
+    /// The kernels of the sections of a cascade of so many for this many signals side by side.
+    pub fn signals(self, structure: Structure, signals: usize, _: usize) -> Option<several::Kernels> {
+        (self == Self::Neon)
+            .then(|| signals::signals(structure, signals))
+            .flatten()
     }
 }
 

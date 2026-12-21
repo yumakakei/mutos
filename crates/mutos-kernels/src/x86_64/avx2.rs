@@ -12,7 +12,7 @@ use core::arch::naked_asm;
 
 use super::cascade::{self, Rows};
 use super::side_by_side::side_by_side;
-use super::{Kernel, paths, windowed};
+use super::{Kernel, paths, several as signals, windowed};
 use crate::iir::Structure;
 
 /// One windowed halfband kernel, of the vectors of outputs in `$v`, `$inputs` bytes from the inputs of
@@ -641,17 +641,151 @@ paths_each! {
         not_second
 }
 
+/// How the sections of this many signals lie in vectors.
+const fn several(vectors: usize, signals: usize) -> Rows {
+    Rows {
+        vectors,
+        lanes: 4 / signals,
+        signals,
+    }
+}
+
+/// The kernels of a structure's sections for two signals side by side, two sections a vector, or for four, one
+/// section a vector.
+pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<signals::Kernels> {
+    // Three vectors are the most that direct form I has registers for: from four sections on, two signals at a time
+    // take less time than four.
+    if structure == Structure::DirectI && signals == 4 && sections > 3 {
+        return None;
+    }
+    let kernel = |run, vectors, [lag, period, from]: [usize; 3]| {
+        Some(signals::Kernel {
+            run,
+            rows: several(vectors, signals),
+            lag,
+            period,
+            least: false,
+            // Where the registers do not go round for a place of each vector's own.
+            merged: vectors == if structure == Structure::DirectI { 3 } else { 4 },
+            from,
+        })
+    };
+    Some(match (structure, signals) {
+        (Structure::DirectI, 2) => [
+            kernel(direct_1_of_2, 1, [4, 6, 40]),
+            kernel(direct_2_of_2, 1, [4, 6, 12]),
+            kernel(direct_3_of_2, 2, [4, 12, 12]),
+            kernel(direct_4_of_2, 2, [4, 12, 12]),
+            kernel(direct_5_of_2, 3, [2, 12, 12]),
+            kernel(direct_6_of_2, 3, [2, 12, 12]),
+            None,
+            None,
+        ],
+        (Structure::DirectI, 4) => [
+            kernel(direct_1_of_4, 1, [4, 6, 12]),
+            kernel(direct_2_of_4, 2, [4, 12, 1]),
+            kernel(direct_3_of_4, 3, [2, 12, 1]),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ],
+        (Structure::TransposedII, 2) => [
+            kernel(transposed_1_of_2, 1, [2, 4, 16]),
+            kernel(transposed_2_of_2, 1, [2, 4, 1]),
+            kernel(transposed_3_of_2, 2, [2, 4, 1]),
+            kernel(transposed_4_of_2, 2, [2, 4, 1]),
+            kernel(transposed_5_of_2, 3, [1, 3, 1]),
+            kernel(transposed_6_of_2, 3, [1, 3, 1]),
+            kernel(transposed_7_of_2, 4, [1, 3, 1]),
+            kernel(transposed_8_of_2, 4, [1, 3, 1]),
+        ],
+        (Structure::TransposedII, 4) => [
+            kernel(transposed_1_of_4, 1, [2, 4, 1]),
+            kernel(transposed_2_of_4, 2, [2, 4, 1]),
+            kernel(transposed_3_of_4, 3, [1, 3, 1]),
+            kernel(transposed_4_of_4, 4, [1, 3, 1]),
+            None,
+            None,
+            None,
+            None,
+        ],
+        (Structure::StateVariable, 2) => [
+            kernel(variable_1_of_2, 1, [2, 2, 12]),
+            kernel(variable_2_of_2, 1, [2, 2, 1]),
+            kernel(variable_3_of_2, 2, [2, 2, 1]),
+            kernel(variable_4_of_2, 2, [2, 2, 1]),
+            kernel(variable_5_of_2, 3, [1, 1, 1]),
+            kernel(variable_6_of_2, 3, [1, 1, 1]),
+            kernel(variable_7_of_2, 4, [1, 1, 1]),
+            kernel(variable_8_of_2, 4, [1, 1, 1]),
+        ],
+        (Structure::StateVariable, 4) => [
+            kernel(variable_1_of_4, 1, [2, 2, 1]),
+            kernel(variable_2_of_4, 2, [2, 2, 1]),
+            kernel(variable_3_of_4, 3, [1, 1, 1]),
+            kernel(variable_4_of_4, 4, [1, 1, 1]),
+            None,
+            None,
+            None,
+            None,
+        ],
+        _ => return None,
+    })
+}
+
+// The kernels by their sections and signals, each with the outputs of its last section and the vector where this lies.
+direct_in_1!(halves_256: direct_1_of_2 low 0 (1), direct_2_of_2 high 0 (1 1));
+direct_in_2!(halves_256: direct_3_of_2 high 0 (1 1 1), direct_4_of_2 high 1 (1 1 1 1));
+direct_in_3!(halves_256 merged: direct_5_of_2 high 1 (1 1 1 1 1), direct_6_of_2 high 2 (1 1 1 1 1 1));
+direct_in_1!(whole_256: direct_1_of_4 all 0 (1));
+direct_in_2!(whole_256: direct_2_of_4 all 1 (1 1));
+direct_in_3!(whole_256 merged: direct_3_of_4 all 2 (1 1 1));
+transposed_in_1!(halves_256: transposed_1_of_2 low 0 (1), transposed_2_of_2 high 0 (1 1));
+transposed_in_2!(halves_256: transposed_3_of_2 high 0 (1 1 1), transposed_4_of_2 high 1 (1 1 1 1));
+transposed_in_3!(halves_256: transposed_5_of_2 high 1 (1 1 1 1 1), transposed_6_of_2 high 2 (1 1 1 1 1 1));
+transposed_in_4!(
+    halves_256 merged:
+    transposed_7_of_2 high 2 (1 1 1 1 1 1 1),
+    transposed_8_of_2 high 3 (1 1 1 1 1 1 1 1)
+);
+transposed_in_1!(whole_256: transposed_1_of_4 all 0 (1));
+transposed_in_2!(whole_256: transposed_2_of_4 all 1 (1 1));
+transposed_in_3!(whole_256: transposed_3_of_4 all 2 (1 1 1));
+transposed_in_4!(whole_256 merged: transposed_4_of_4 all 3 (1 1 1 1));
+variable_in_1!(halves_256: variable_1_of_2 low 0 (1), variable_2_of_2 high 0 (1 1));
+variable_in_2!(halves_256: variable_3_of_2 high 0 (1 1 1), variable_4_of_2 high 1 (1 1 1 1));
+variable_in_3!(halves_256: variable_5_of_2 high 1 (1 1 1 1 1), variable_6_of_2 high 2 (1 1 1 1 1 1));
+variable_in_4!(halves_256 merged: variable_7_of_2 high 2 (1 1 1 1 1 1 1), variable_8_of_2 high 3 (1 1 1 1 1 1 1 1));
+variable_in_1!(whole_256: variable_1_of_4 all 0 (1));
+variable_in_2!(whole_256: variable_2_of_4 all 1 (1 1));
+variable_in_3!(whole_256: variable_3_of_4 all 2 (1 1 1));
+variable_in_4!(whole_256 merged: variable_4_of_4 all 3 (1 1 1 1));
+
 /// Up to two sections in half a vector, up to four in one, and up to eight in two.
-const TWO: Rows = Rows { vectors: 1, lanes: 2 };
-const FOUR: Rows = Rows { vectors: 1, lanes: 4 };
-const PAIRS: Rows = Rows { vectors: 2, lanes: 4 };
+const TWO: Rows = Rows {
+    vectors: 1,
+    lanes: 2,
+    signals: 1,
+};
+const FOUR: Rows = Rows {
+    vectors: 1,
+    lanes: 4,
+    signals: 1,
+};
+const PAIRS: Rows = Rows {
+    vectors: 2,
+    lanes: 4,
+    signals: 1,
+};
 static TWO_MASKS: [[u64; 2]; 2] = TWO.masks();
 static FOUR_MASKS: [[u64; 4]; 4] = FOUR.masks();
 static PAIRS_MASKS: [[u64; 8]; 8] = PAIRS.masks();
 
 /// Where a kernel tells of the one state of one vector: its high halves stay in their lanes.
-fn alone(rows: Rows, section: usize, _: usize) -> (usize, u32) {
-    cascade::half(2 * rows.place(section) + 1)
+fn alone(_: Rows, place: usize, _: usize) -> (usize, u32) {
+    cascade::half(2 * place + 1)
 }
 
 /// The kernels of a structure's sections, for one section to eight: in half a vector, whose last section lies in

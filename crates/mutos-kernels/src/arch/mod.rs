@@ -20,6 +20,7 @@
 )]
 mod cascade;
 mod paths;
+mod signals;
 #[cfg(test)]
 mod tests;
 mod windowed;
@@ -37,6 +38,7 @@ mod set;
 pub use cascade::Cascade;
 pub use paths::paths;
 pub use set::Set;
+pub use signals::Signals;
 pub use windowed::Windowed;
 
 /// By what the kernels tell of the states that a threshold makes small: they add [`Small::bias`] to the

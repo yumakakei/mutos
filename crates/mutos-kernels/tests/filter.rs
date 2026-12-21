@@ -8,8 +8,8 @@
 
 //! Running the IIR filters: the property that the fuzz target checks, on bytes at random and on
 //! plans and signals made for it; long runs within their bounds of double-double in every
-//! structure; the three structures giving the same response; the rules for the recursive states;
-//! and running and restoring without allocating.
+//! structure; the three structures giving the same response; several signals side by side; the
+//! rules for the recursive states; and running and restoring without allocating.
 
 mod common;
 mod properties;
@@ -303,6 +303,115 @@ fn every_length_of_a_block_gives_the_same_bits() {
     }
 }
 
+/// Each signal's outputs by filters that run side by side, the inputs in blocks of these lengths in turn.
+fn all(plan: &Plan, signals: &[Vec<f64>], blocks: &[usize], flush: Flush) -> (Vec<Vec<f64>>, Vec<Filter>) {
+    let mut filters: Vec<Filter> = signals.iter().map(|_| Filter::new(plan).expect("a filter")).collect();
+    let mut outputs: Vec<Vec<f64>> = signals.iter().map(|_| Vec::new()).collect();
+    let (mut from, mut turn) = (0, 0);
+    while from < signals[0].len() {
+        let taken = blocks[turn % blocks.len()].min(signals[0].len() - from);
+        let inputs: Vec<&[f64]> = signals.iter().map(|signal| &signal[from..from + taken]).collect();
+        // The outputs of all signals in one piece of memory, with marks around it and between them.
+        let gap = 5;
+        let made = within(signals.len() * (taken + gap), |memory| {
+            let mut slices: Vec<&mut [f64]> = memory.chunks_mut(taken + gap).collect();
+            let between: Vec<u64> = slices
+                .iter()
+                .flat_map(|slice| &slice[taken..])
+                .map(|x| x.to_bits())
+                .collect();
+            Filter::run_all(&mut filters, plan, &inputs, &mut slices, flush);
+            let after = slices.iter().flat_map(|slice| &slice[taken..]).map(|x| x.to_bits());
+            assert!(after.eq(between), "nothing written between the outputs");
+        });
+        for (output, made) in outputs.iter_mut().zip(made.chunks(taken + gap)) {
+            output.extend_from_slice(&made[..taken]);
+        }
+        (from, turn) = (from + taken, turn + 1);
+    }
+    (outputs, filters)
+}
+
+#[test]
+fn signals_side_by_side_are_the_plain_recursion() {
+    // Every number of signals up to more than run side by side at once, through cascades of every number of
+    // sections up to more than one group, in blocks of many lengths: each signal has the outputs of the plain
+    // recursion, whose operations every level takes in the same order, and the filters go on as they are.
+    let mut random = Random::new(83);
+    let signals: Vec<Vec<f64>> = (0..9).map(|_| (0..1100).map(|_| random.signed()).collect()).collect();
+    let sections = sections().repeat(3);
+    for count in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13] {
+        at_each_level(&sections[..count], |plan| {
+            let mirrored: Vec<Vec<f64>> = signals.iter().map(|signal| mirror(plan, signal, USUAL).0).collect();
+            for taken in 1..=signals.len() {
+                for blocks in [&[1100][..], &[1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233]] {
+                    let (outputs, _) = all(plan, &signals[..taken], blocks, USUAL);
+                    for (index, (output, mirrored)) in outputs.iter().zip(&mirrored).enumerate() {
+                        assert!(
+                            output.iter().zip(mirrored).all(|(a, b)| a.to_bits() == b.to_bits()),
+                            "signal {index} of {taken} through {count} sections of {:?} at {:?} in blocks of {}…",
+                            plan.structure(),
+                            plan.level(),
+                            blocks[0]
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn the_rules_reach_each_signal_s_states_that_are_small_for_a_moment() {
+    // As for one signal, for several side by side: about one state of all signals falls below the threshold in a
+    // block, and the signal that it is of takes the rule, while the others go on without. Cascades of
+    // sections of the second order alone, and with some of the first, whose second state is always 0.
+    const BLOCK: usize = 64;
+    let mut random = Random::new(89);
+    let mut noise = || (0..300 * BLOCK).map(|_| random.signed()).collect::<Vec<f64>>();
+    let signals: Vec<Vec<f64>> = (0..4).map(|_| noise()).collect();
+    let second = |index: u32| cookbook(Kind::Allpass, f64::from(index).mul_add(0.03, 0.12), 0.8, 0.0);
+    let first = Section {
+        b0: 0.4,
+        b1: 1.0,
+        b2: 0.0,
+        a1: 0.4,
+        a2: 0.0,
+    };
+    for count in 1..=8 {
+        for some in [false, true] {
+            let sections: Vec<Section> = (0..count)
+                .map(|index| {
+                    if some && index % 3 == 1 {
+                        first
+                    } else {
+                        second(index).expect("an allpass")
+                    }
+                })
+                .collect();
+            at_each_level(&sections, |plan| {
+                for taken in [2_u32, 3, 4] {
+                    let flush = Flush {
+                        below: 0.008 / f64::from(count * taken),
+                        nonfinite: Nonfinite::Zero,
+                    };
+                    let signals = &signals[..usize::try_from(taken).expect("a count")];
+                    let (outputs, _) = all(plan, signals, &[BLOCK], flush);
+                    for (index, (signal, output)) in signals.iter().zip(&outputs).enumerate() {
+                        let (mirrored, _) = mirror(plan, signal, flush);
+                        assert!(
+                            output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
+                            "signal {index} of {taken} through {count} sections of {:?} at {:?}",
+                            plan.structure(),
+                            plan.level()
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
 #[test]
 fn a_first_order_section_keeps_no_other_plan_s_state() {
     // The states of a cascade that another plan ran before, whose sections were of the second order.
@@ -353,6 +462,38 @@ fn non_finite_states_are_reset_or_kept() {
 }
 
 #[test]
+fn non_finite_states_do_not_depend_on_how_the_input_is_divided() {
+    let mut input = vec![0.5; 200];
+    input[70] = f64::INFINITY;
+    // Every kind of section, and one of the first order alone, whose own output stays infinite for a while.
+    for sections in [sections(), sections()[4..].to_vec()] {
+        at_each_level(&sections, |plan| {
+            for flush in [USUAL, NONE] {
+                let mut whole = vec![0.0; input.len()];
+                Filter::new(plan)
+                    .expect("a filter")
+                    .run(plan, &input, &mut whole, flush);
+                for length in [1, 7, 71] {
+                    let mut filter = Filter::new(plan).expect("a filter");
+                    let mut parts = vec![0.0; input.len()];
+                    for (input, output) in input.chunks(length).zip(parts.chunks_mut(length)) {
+                        filter.run(plan, input, output, flush);
+                    }
+                    let differ = (0..input.len()).find(|&index| !same(whole[index], parts[index]));
+                    assert_eq!(
+                        differ,
+                        None,
+                        "{:?} at {:?} in blocks of {length} under {flush:?}",
+                        plan.structure(),
+                        plan.level()
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn running_and_restoring_allocate_nothing() {
     let mut random = Random::new(7);
     let input: Vec<f64> = (0..512).map(|_| random.signed()).collect();
@@ -365,7 +506,54 @@ fn running_and_restoring_allocate_nothing() {
         filter.copy_from(&snapshot);
         filter.reset();
         assert_eq!(allocations(), before, "running and restoring allocate nothing");
+        // Three signals side by side, one of them silent and one that the rules take again.
+        let mut filters = [&filter; 3].map(|filter| filter.try_clone().expect("a filter"));
+        let inputs = [&input[..], &[0.0; 512], &[1e-200; 512]];
+        let mut outputs = [[0.0; 512]; 3];
+        let before = allocations();
+        Filter::run_all(
+            &mut filters,
+            plan,
+            &inputs,
+            &mut outputs.each_mut().map(|output| &mut output[..]),
+            USUAL,
+        );
+        assert_eq!(allocations(), before, "running several signals allocates nothing");
     });
+}
+
+#[test]
+fn non_finite_states_of_one_signal_are_reset_or_kept_beside_others() {
+    let mut random = Random::new(97);
+    let mut noise = || (0..700).map(|_| random.signed()).collect::<Vec<f64>>();
+    let mut signals = [noise(), noise(), noise(), noise()];
+    signals[2][300] = f64::INFINITY;
+    for nonfinite in [Nonfinite::Zero, Nonfinite::Keep] {
+        let flush = Flush { nonfinite, ..USUAL };
+        at_each_level(&sections(), |plan| {
+            let (outputs, mut filters) = all(plan, &signals, &[256], flush);
+            for (index, (signal, output)) in signals.iter().zip(&outputs).enumerate() {
+                let (mirrored, _) = mirror(plan, signal, flush);
+                let agrees = output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b));
+                assert!(agrees, "signal {index} of {:?} at {:?}", plan.structure(), plan.level());
+                assert_eq!(
+                    filters[index].take_resets() > 0,
+                    index == 2 && nonfinite == Nonfinite::Zero,
+                    "the states set to 0 of signal {index}"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+#[should_panic(expected = "inputs of one length")]
+fn signals_side_by_side_are_of_one_length() {
+    let plan = Plan::new(&sections(), Structure::DirectI).expect("a plan");
+    let mut filters = [&plan; 2].map(|plan| Filter::new(plan).expect("a filter"));
+    let mut outputs = [[0.0; 4]; 2];
+    let mut outputs = outputs.each_mut().map(|output| &mut output[..]);
+    Filter::run_all(&mut filters, &plan, &[&[0.0; 4], &[0.0; 3]], &mut outputs, USUAL);
 }
 
 #[test]

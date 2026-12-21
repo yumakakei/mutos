@@ -8,11 +8,13 @@
 
 //! The kernels for x86-64: functions of `extern "sysv64"`, the same on every system.
 
+#[macro_use]
+mod signals;
 mod avx2;
 mod avx512;
 mod side_by_side;
 
-use super::{cascade, paths, windowed};
+use super::{cascade, paths, signals as several, windowed};
 use crate::iir::Structure;
 
 /// A kernel, which takes what it goes by from memory.
@@ -75,6 +77,16 @@ impl Set {
             Self::Portable => None,
             Self::Avx2 => Some(avx2::cascade(structure)),
             Self::Avx512 => Some(avx512::cascade(structure)),
+        }
+    }
+
+    /// The kernels of the sections of a cascade of so many for this many signals side by side, where they take less
+    /// time than those for fewer.
+    pub fn signals(self, structure: Structure, signals: usize, sections: usize) -> Option<several::Kernels> {
+        match self {
+            Self::Portable => None,
+            Self::Avx2 => avx2::signals(structure, signals, sections),
+            Self::Avx512 => avx512::signals(structure, signals),
         }
     }
 }

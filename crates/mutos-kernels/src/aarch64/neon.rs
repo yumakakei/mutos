@@ -552,7 +552,11 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
     let kernel = |run, vectors, [lag, period, kept]: [usize; 3], told| {
         Some(cascade::Kernel {
             run,
-            rows: Rows { vectors, lanes: 2 },
+            rows: Rows {
+                vectors,
+                lanes: 2,
+                signals: 1,
+            },
             masks: match vectors {
                 1 => MASKS_1.as_flattened(),
                 2 => MASKS_2.as_flattened(),
@@ -602,10 +606,30 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
     }
 }
 
-static MASKS_1: [[u64; 2]; 2] = Rows { vectors: 1, lanes: 2 }.masks();
-static MASKS_2: [[u64; 4]; 4] = Rows { vectors: 2, lanes: 2 }.masks();
-static MASKS_3: [[u64; 6]; 6] = Rows { vectors: 3, lanes: 2 }.masks();
-static MASKS_4: [[u64; 8]; 8] = Rows { vectors: 4, lanes: 2 }.masks();
+static MASKS_1: [[u64; 2]; 2] = Rows {
+    vectors: 1,
+    lanes: 2,
+    signals: 1,
+}
+.masks();
+static MASKS_2: [[u64; 4]; 4] = Rows {
+    vectors: 2,
+    lanes: 2,
+    signals: 1,
+}
+.masks();
+static MASKS_3: [[u64; 6]; 6] = Rows {
+    vectors: 3,
+    lanes: 2,
+    signals: 1,
+}
+.masks();
+static MASKS_4: [[u64; 8]; 8] = Rows {
+    vectors: 4,
+    lanes: 2,
+    signals: 1,
+}
+.masks();
 
 /// The kernel of sections side by side from the code of its parts, each a string of instructions.
 ///

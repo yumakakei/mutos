@@ -12,7 +12,7 @@ use core::arch::naked_asm;
 
 use super::cascade::{self, Rows};
 use super::side_by_side::side_by_side;
-use super::{Kernel, avx2, windowed};
+use super::{Kernel, avx2, several as signals, windowed};
 use crate::iir::Structure;
 
 /// One windowed halfband kernel, of the vectors of outputs in `$v`, `$inputs` bytes from the inputs of
@@ -170,8 +170,8 @@ windowed_both! {
 }
 
 /// Where a kernel keeps the least magnitude of a state: in a row for each state.
-fn least(rows: Rows, section: usize, state: usize) -> (usize, u32) {
-    (state * rows.width() + rows.place(section), 0)
+fn least(rows: Rows, place: usize, state: usize) -> (usize, u32) {
+    (state * rows.width() + place, 0)
 }
 
 /// The kernels of a structure's sections, for one section to eight: AVX2's for up to four, and all others in one
@@ -179,7 +179,11 @@ fn least(rows: Rows, section: usize, state: usize) -> (usize, u32) {
 pub fn cascade(structure: Structure) -> cascade::Kernels {
     let kernel = |run, [lag, period, kept]: [usize; 3]| cascade::Kernel {
         run,
-        rows: Rows { vectors: 1, lanes: 8 },
+        rows: Rows {
+            vectors: 1,
+            lanes: 8,
+            signals: 1,
+        },
         masks: &[],
         last: 0,
         lag,
@@ -206,6 +210,137 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
         Some(cascade::Kernel { last: 7, ..more }),
     ]
 }
+
+/// How the sections of this many signals lie in vectors.
+const fn several(vectors: usize, signals: usize) -> Rows {
+    Rows {
+        vectors,
+        lanes: 8 / signals,
+        signals,
+    }
+}
+
+/// The kernels of a structure's sections for two signals side by side, four sections a vector, or for four, two
+/// sections a vector; and AVX2's where the sections would leave half a vector empty.
+pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels> {
+    let kernel = |run, vectors, [lag, period]: [usize; 2]| {
+        Some(signals::Kernel {
+            run,
+            rows: several(vectors, signals),
+            lag,
+            period,
+            least: true,
+            merged: false,
+            from: 1,
+        })
+    };
+    let [one, two, ..] = avx2::signals(structure, signals, 1).unwrap_or_default();
+    Some(match (structure, signals) {
+        (Structure::DirectI, 2) => [
+            one,
+            two,
+            kernel(direct_3_of_2, 1, [4, 6]),
+            kernel(direct_4_of_2, 1, [4, 6]),
+            kernel(direct_5_of_2, 2, [4, 12]),
+            kernel(direct_6_of_2, 2, [4, 12]),
+            kernel(direct_7_of_2, 2, [4, 12]),
+            kernel(direct_8_of_2, 2, [4, 12]),
+        ],
+        (Structure::DirectI, 4) => [
+            one,
+            kernel(direct_2_of_4, 1, [4, 6]),
+            kernel(direct_3_of_4, 2, [4, 12]),
+            kernel(direct_4_of_4, 2, [4, 12]),
+            kernel(direct_5_of_4, 3, [2, 12]),
+            kernel(direct_6_of_4, 3, [2, 12]),
+            kernel(direct_7_of_4, 4, [2, 16]),
+            kernel(direct_8_of_4, 4, [2, 16]),
+        ],
+        (Structure::TransposedII, 2) => [
+            one,
+            two,
+            kernel(transposed_3_of_2, 1, [2, 4]),
+            kernel(transposed_4_of_2, 1, [2, 4]),
+            kernel(transposed_5_of_2, 2, [2, 4]),
+            kernel(transposed_6_of_2, 2, [2, 4]),
+            kernel(transposed_7_of_2, 2, [2, 4]),
+            kernel(transposed_8_of_2, 2, [2, 4]),
+        ],
+        (Structure::TransposedII, 4) => [
+            one,
+            kernel(transposed_2_of_4, 1, [2, 4]),
+            kernel(transposed_3_of_4, 2, [2, 4]),
+            kernel(transposed_4_of_4, 2, [2, 4]),
+            kernel(transposed_5_of_4, 3, [1, 3]),
+            kernel(transposed_6_of_4, 3, [1, 3]),
+            kernel(transposed_7_of_4, 4, [1, 3]),
+            kernel(transposed_8_of_4, 4, [1, 3]),
+        ],
+        (Structure::StateVariable, 2) => [
+            one,
+            two,
+            kernel(variable_3_of_2, 1, [2, 2]),
+            kernel(variable_4_of_2, 1, [2, 2]),
+            kernel(variable_5_of_2, 2, [2, 2]),
+            kernel(variable_6_of_2, 2, [2, 2]),
+            kernel(variable_7_of_2, 2, [2, 2]),
+            kernel(variable_8_of_2, 2, [2, 2]),
+        ],
+        (Structure::StateVariable, 4) => [
+            one,
+            kernel(variable_2_of_4, 1, [2, 2]),
+            kernel(variable_3_of_4, 2, [2, 2]),
+            kernel(variable_4_of_4, 2, [2, 2]),
+            kernel(variable_5_of_4, 3, [1, 1]),
+            kernel(variable_6_of_4, 3, [1, 1]),
+            kernel(variable_7_of_4, 4, [1, 1]),
+            kernel(variable_8_of_4, 4, [1, 1]),
+        ],
+        _ => return None,
+    })
+}
+
+// The kernels by their sections and signals, each with the outputs of its last section and the vector where this lies.
+direct_in_1!(quarters_512: direct_3_of_2 third 0 (1 1 1), direct_4_of_2 fourth 0 (1 1 1 1));
+direct_in_2!(
+    quarters_512:
+    direct_5_of_2 third 0 (1 1 1 1 1),
+    direct_6_of_2 third 1 (1 1 1 1 1 1),
+    direct_7_of_2 fourth 0 (1 1 1 1 1 1 1),
+    direct_8_of_2 fourth 1 (1 1 1 1 1 1 1 1)
+);
+direct_in_1!(halves_512: direct_2_of_4 high 0 (1 1));
+direct_in_2!(halves_512: direct_3_of_4 high 0 (1 1 1), direct_4_of_4 high 1 (1 1 1 1));
+direct_in_3!(halves_512 apart: direct_5_of_4 high 1 (1 1 1 1 1), direct_6_of_4 high 2 (1 1 1 1 1 1));
+direct_in_4!(halves_512: direct_7_of_4 high 2 (1 1 1 1 1 1 1), direct_8_of_4 high 3 (1 1 1 1 1 1 1 1));
+transposed_in_1!(quarters_512: transposed_3_of_2 third 0 (1 1 1), transposed_4_of_2 fourth 0 (1 1 1 1));
+transposed_in_2!(
+    quarters_512:
+    transposed_5_of_2 third 0 (1 1 1 1 1),
+    transposed_6_of_2 third 1 (1 1 1 1 1 1),
+    transposed_7_of_2 fourth 0 (1 1 1 1 1 1 1),
+    transposed_8_of_2 fourth 1 (1 1 1 1 1 1 1 1)
+);
+transposed_in_1!(halves_512: transposed_2_of_4 high 0 (1 1));
+transposed_in_2!(halves_512: transposed_3_of_4 high 0 (1 1 1), transposed_4_of_4 high 1 (1 1 1 1));
+transposed_in_3!(halves_512: transposed_5_of_4 high 1 (1 1 1 1 1), transposed_6_of_4 high 2 (1 1 1 1 1 1));
+transposed_in_4!(
+    halves_512 apart:
+    transposed_7_of_4 high 2 (1 1 1 1 1 1 1),
+    transposed_8_of_4 high 3 (1 1 1 1 1 1 1 1)
+);
+variable_in_1!(quarters_512: variable_3_of_2 third 0 (1 1 1), variable_4_of_2 fourth 0 (1 1 1 1));
+variable_in_2!(
+    quarters_512:
+    variable_5_of_2 third 0 (1 1 1 1 1),
+    variable_6_of_2 third 1 (1 1 1 1 1 1),
+    variable_7_of_2 fourth 0 (1 1 1 1 1 1 1),
+    variable_8_of_2 fourth 1 (1 1 1 1 1 1 1 1)
+);
+variable_in_1!(halves_512: variable_2_of_4 high 0 (1 1));
+variable_in_2!(halves_512: variable_3_of_4 high 0 (1 1 1), variable_4_of_4 high 1 (1 1 1 1));
+variable_in_3!(halves_512: variable_5_of_4 high 1 (1 1 1 1 1), variable_6_of_4 high 2 (1 1 1 1 1 1));
+variable_in_4!(halves_512 apart: variable_7_of_4 high 2 (1 1 1 1 1 1 1), variable_8_of_4 high 3 (1 1 1 1 1 1 1 1));
 
 // The parts of the kernels of sections side by side, all in one vector, which take the registers by their numbers,
 // as AVX2's do. zmm6 and zmm7 hold the least magnitudes of the states, zmm8 the inputs, zmm9 what is of no

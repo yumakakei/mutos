@@ -533,9 +533,38 @@ fn filters(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
                     filter.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
                 }))
             })?;
+            several::<2>(parts, block, structure, name, count)?;
+            several::<4>(parts, block, structure, name, count)?;
         }
     }
     Ok(())
+}
+
+/// N signals through one plan of `count` sections, side by side.
+fn several<const N: usize>(
+    parts: &mut Collection<'_>,
+    block: usize,
+    structure: Structure,
+    name: &str,
+    count: u32,
+) -> Result<(), String> {
+    let name = format!("iir {name} {count} sections, {N} signals");
+    parts.add_at_each_level(&name, "sample of a signal", block * N, |level| {
+        let prototype = butterworth(2 * count).map_err(text)?;
+        let sections = sections(&prototype, Band::Lowpass { edge: 0.1 }).map_err(text)?;
+        let plan = iir::Plan::new(&sections, structure).map_err(text)?;
+        let plan = plan.at(level).map_err(text)?;
+        let filters = (0..N).map(|_| Filter::new(&plan).map_err(text));
+        let mut filters = filters.collect::<Result<Vec<_>, _>>()?;
+        let inputs: [Buffer<f64>; N] =
+            core::array::from_fn(|w| buffer(&noise(block, 23 + u64::try_from(w).unwrap_or(0)), 2 * w));
+        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| Buffer::new(0.0, block, 2 * w + 1));
+        Ok(Box::new(move || {
+            let inputs = inputs.each_ref().map(Buffer::slice);
+            let mut outputs = outputs.each_mut().map(Buffer::slice_mut);
+            Filter::run_all(&mut filters, &plan, black_box(&inputs), black_box(&mut outputs), FLUSH);
+        }))
+    })
 }
 
 /// The profile that this program was built with, from the name of its directory: `target/dist`
