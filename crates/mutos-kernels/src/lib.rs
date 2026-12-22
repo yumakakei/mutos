@@ -41,5 +41,6 @@ pub mod flush;
 pub mod halfband;
 pub mod iir;
 pub mod level;
+#[expect(unsafe_code, reason = "room that is read only where it has been written")]
 mod scratch;
 pub mod sum;

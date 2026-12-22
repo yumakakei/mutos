@@ -24,7 +24,7 @@ use super::{Plan, Stage};
 use crate::arch;
 use crate::cascade::{CHUNK, Rules, Step, cascade};
 use crate::flush::Flush;
-use crate::scratch::Scratch;
+use crate::scratch::{Kept, Room, Scratch};
 
 /// The last inputs of a windowed stage of one kind, from the oldest, and room after them for those
 /// of a chunk.
@@ -62,9 +62,16 @@ impl Line {
     }
 
     /// Takes the inputs, at most [`CHUNK`], after those that it holds, and how many.
-    fn append(&mut self, inputs: impl Iterator<Item = f64>) -> usize {
+    fn append(&mut self, inputs: &[f64]) -> usize {
+        self.samples[self.history..][..inputs.len()].copy_from_slice(inputs);
+        inputs.len()
+    }
+
+    /// The same of every second input from one on.
+    fn append_every_second(&mut self, inputs: &[f64], from: usize) -> usize {
+        let inputs = inputs.iter().skip(from).step_by(2);
         let mut count = 0;
-        for (sample, input) in self.samples[self.history..].iter_mut().zip(inputs) {
+        for (sample, &input) in self.samples[self.history..].iter_mut().zip(inputs) {
             *sample = input;
             count += 1;
         }
@@ -152,22 +159,24 @@ impl Sections {
         }
     }
 
-    /// As the kernels take them, where they are so: each section's last input is the last output of the one before it.
-    fn rows(&mut self) -> Option<arch::Rows<'_>> {
+    /// As the kernels take them, where they are so: each section's last input is the last output of the one before it. What a
+    /// kernel writes as the next ones are the states from then on, but after [`Sections::back`].
+    fn turn(&mut self) -> Option<arch::Rows<'_>> {
         let later = self.later?;
+        self.later = Some(!later);
         let half = self.rows.len() / 2;
         let (one, other) = self.rows.split_at_mut(half);
         let (now, next) = if later { (&*other, one) } else { (&*one, other) };
         Some(arch::Rows { now, next })
     }
 
-    /// Takes the next states that a kernel has written.
-    fn turn(&mut self) {
+    /// Takes the states again that were handed to a kernel, and not those that it has written.
+    fn back(&mut self) {
         self.later = self.later.map(|later| !later);
     }
 
-    /// As [`cascade`] takes them, while `run` does.
-    fn each(&mut self, run: impl FnOnce(&mut [[f64; 4]])) {
+    /// As [`cascade`] takes them, while `run` does, and after it too where there are no kernels to take them next.
+    fn each(&mut self, kernels: bool, run: impl FnOnce(&mut [[f64; 4]])) {
         if self.later.is_some() {
             for section in 0..self.each.len() {
                 let [x1, y1] = self.state(section);
@@ -176,6 +185,9 @@ impl Sections {
         }
         run(&mut self.each);
         self.later = None;
+        if !kernels {
+            return;
+        }
         // A rule may have set a section's last output to 0, but not the input of the next one.
         let own = self.each.len().div_ceil(2);
         let follows = |section: usize| {
@@ -217,6 +229,14 @@ impl PartialEq for Sections {
 }
 
 impl State {
+    /// An elliptic stage's sections, and the input that is pending.
+    fn elliptic(&mut self) -> (&mut Sections, &mut f64) {
+        let Self::Elliptic { sections, pending } = self else {
+            unreachable!("a state of its stage");
+        };
+        (sections, pending)
+    }
+
     /// A stage's state at rest, a decimator's (`decimating`) or an interpolator's, with its kernel's
     /// layout of a windowed stage's taps.
     fn new(stage: &Stage, kernel: Option<&arch::Windowed>, decimating: bool) -> Result<Self, TryReserveError> {
@@ -355,7 +375,9 @@ fn path(coefficients: &[f64], sections: &mut [[f64; 4]], which: usize, samples: 
 }
 
 /// Both paths of an elliptic stage for one signal by the portable form, one after the other, into pairs of outputs, lane 0
-/// one of path `first` and lane 1 one of the other: `input` gives the kth input of each path.
+/// one of path `first` and lane 1 one of the other: `input` gives the kth input of each path. It is no part of the functions
+/// that call it, whose usual way is by the kernels.
+#[inline(never)]
 fn both_paths(
     coefficients: &[f64],
     sections: &mut [[f64; 4]],
@@ -605,6 +627,56 @@ impl Decimator {
     }
 }
 
+/// A stage, and what of each signal goes through it at a time.
+#[derive(Clone, Copy)]
+struct At {
+    /// The stage's place in the plan.
+    place: usize,
+    /// How many stages the inputs have gone through before.
+    turn: usize,
+    /// Whether the stage gives the outputs of the whole, and no other's inputs.
+    last: bool,
+    /// Where they begin among the inputs of the whole, and the outputs among those of the whole.
+    start: usize,
+    written: usize,
+    /// How many inputs the stage has, and how many outputs.
+    count: usize,
+    given: usize,
+}
+
+/// A signal on its way through the stages: what one gives to the next lies in two places in turn.
+struct Through<'a, 'b> {
+    states: &'a mut [State],
+    resets: &'a mut u64,
+    input: &'a [f64],
+    output: &'a mut [f64],
+    kept: &'a mut [Kept<'b>; 2],
+}
+
+impl Through<'_, '_> {
+    /// The state of a stage, with the count of what the rules set to 0, its inputs, and the room for its outputs.
+    #[inline(always)]
+    fn stage(&mut self, at: At) -> (&mut State, &mut u64, &[f64], Room<'_>) {
+        let [one, other] = &mut *self.kept;
+        let (from, to) = if at.turn.is_multiple_of(2) {
+            (other, one)
+        } else {
+            (one, other)
+        };
+        let inputs = if at.turn == 0 {
+            &self.input[at.start..][..at.count]
+        } else {
+            &from.numbers()[..at.count]
+        };
+        let outputs = if at.last {
+            Room::over(&mut self.output[at.written..][..at.given])
+        } else {
+            to.room(at.given)
+        };
+        (&mut self.states[at.place], self.resets, inputs, outputs)
+    }
+}
+
 /// W signals, each through its own decimator of the plan, N inputs at a time, and the count of the outputs of each.
 ///
 /// H is N/2 + 1, the most outputs of a stage, and R is N + 2, the most numbers in whole pairs of its inputs with one before
@@ -622,82 +694,78 @@ fn decimate<const W: usize, const N: usize, const H: usize, const R: usize>(
         "a decimator run with its own plan"
     );
     assert!(
-        inputs.iter().all(|input| input.len() == length)
-            && decimators.iter().all(|decimator| decimator.odd == decimators[0].odd),
+        inputs[1..].iter().all(|input| input.len() == length)
+            && decimators[1..]
+                .iter()
+                .all(|decimator| decimator.odd.iter().eq(&decimators[0].odd)),
         "signals of one length, whose decimators have taken as many inputs before"
     );
-    let stages = plan.stages.len();
+    if plan.stages.is_empty() {
+        for (input, output) in inputs.iter().zip(outputs) {
+            output[..length].copy_from_slice(input);
+        }
+        return length;
+    }
     // The outputs of a stage, which are the next one's inputs, and the pairs of outputs of an elliptic stage's paths.
     let mut held = [const { [const { Scratch::<H>::new() }; 2] }; W];
+    let mut kept = held.each_mut().map(|held| held.each_mut().map(Kept::new));
     let mut rooms = [const { Scratch::<R>::new() }; W];
-    let few = length.min(N);
-    let kept = |stage: usize| if stages > stage { (few >> stage) + 1 } else { 0 };
-    let mut held = held
-        .each_mut()
-        .map(|[one, other]| [one.zeros(kept(1)), other.zeros(kept(2))]);
+    let mut odd = [const { None }; W];
+    let mut each = decimators
+        .iter_mut()
+        .zip(&mut odd)
+        .zip(inputs.iter().zip(outputs).zip(&mut kept));
+    let mut signals: [Through<'_, '_>; W] = core::array::from_fn(|_| {
+        let ((decimator, odd), ((input, output), kept)) = each.next().expect("a signal for each decimator");
+        *odd = Some(&mut decimator.odd[..]);
+        Through {
+            states: &mut decimator.states,
+            resets: &mut decimator.resets,
+            input,
+            output,
+            kept,
+        }
+    });
+    let mut odd = odd.map(|odd| odd.expect("whether each stage's next input is an odd one"));
     let mut written = 0;
     for start in (0..length).step_by(N) {
         let mut count = N.min(length - start);
-        for (turn, place) in (0..stages).rev().enumerate() {
-            let (stage, kernels) = (&plan.stages[place], &plan.kernels[place]);
-            let odd = decimators[0].odd[place];
-            let given = count.saturating_sub(usize::from(odd)).div_ceil(2);
-            let mut sources: [&[f64]; W] = [&[]; W];
-            let mut targets: [&mut [f64]; W] = core::array::from_fn(|_| Default::default());
-            let each = sources
-                .iter_mut()
-                .zip(&mut targets)
-                .zip(&mut held)
-                .zip(inputs.iter().zip(&mut *outputs));
-            for (((source, target), [one, other]), (input, output)) in each {
-                let (from, to) = if turn % 2 == 0 { (other, one) } else { (one, other) };
-                *source = if turn == 0 {
-                    &input[start..][..count]
-                } else {
-                    &from[..count]
-                };
-                *target = if place == 0 {
-                    &mut output[written..][..given]
-                } else {
-                    &mut to[..given]
-                };
-            }
-            match stage {
+        for (turn, place) in (0..plan.stages.len()).rev().enumerate() {
+            let begins_odd = odd[0][place];
+            let at = At {
+                place,
+                turn,
+                last: place == 0,
+                start,
+                written,
+                count,
+                given: count.saturating_sub(usize::from(begins_odd)).div_ceil(2),
+            };
+            let kernels = &plan.kernels[place];
+            match &plan.stages[place] {
                 Stage::Windowed(design) => {
-                    for ((decimator, source), target) in decimators.iter_mut().zip(sources).zip(targets) {
-                        decimate_windowed(
-                            design,
-                            kernels.windowed(),
-                            &mut decimator.states[place],
-                            odd,
-                            source,
-                            target,
-                        );
+                    for signal in &mut signals {
+                        let (state, _, inputs, outputs) = signal.stage(at);
+                        decimate_windowed(design, kernels.windowed(), state, begins_odd, inputs, outputs);
                     }
                 }
                 Stage::Elliptic(design) => {
-                    let mut taken = decimators.each_mut().map(|decimator| decimator.elliptic(place, flush));
-                    let rooms = &mut rooms;
+                    let coefficients = &design.coefficients;
                     decimate_elliptic(
-                        &design.coefficients,
+                        coefficients,
                         kernels.elliptic(),
-                        &mut taken,
-                        odd,
-                        sources,
-                        targets,
-                        rooms,
+                        &mut signals,
+                        at,
+                        begins_odd,
+                        &mut rooms,
+                        flush,
                     );
                 }
             }
-            for decimator in &mut *decimators {
-                decimator.odd[place] ^= count % 2 == 1;
+            for odd in &mut odd {
+                odd[place] ^= count % 2 == 1;
             }
-            count = given;
-        }
-        if stages == 0 {
-            for (input, output) in inputs.iter().zip(&mut *outputs) {
-                output[start..][..count].copy_from_slice(&input[start..][..count]);
-            }
+            count = at.given;
         }
         written += count;
     }
@@ -712,7 +780,7 @@ fn decimate_windowed(
     state: &mut State,
     odd: bool,
     inputs: &[f64],
-    outputs: &mut [f64],
+    outputs: Room<'_>,
 ) {
     let State::Windowed { taken, middle } = state else {
         unreachable!("a state of its stage");
@@ -722,21 +790,21 @@ fn decimate_windowed(
     match kernel {
         // The outputs' inputs lie two apart in the line, and the middle ones between them.
         Some(kernel) if arch::Windowed::STRIDE == 2 => {
-            let count = taken.append(inputs.iter().copied());
+            let count = taken.append(inputs);
             let line = &taken.samples[even_from..];
             kernel.down(line, &line[design.taps.len() - 1..], outputs);
             taken.advance(count);
         }
         kernel => {
-            let every_second = |from: usize| inputs.iter().skip(from).step_by(2).copied();
-            let count = taken.append(every_second(even_from));
-            let others = middle.append(every_second(odd_from));
+            let count = taken.append_every_second(inputs, even_from);
+            let others = middle.append_every_second(inputs, odd_from);
             // The middle of an output's window is the odd input (d + 1)/2 before the one that
             // follows its even input.
             let between = &middle.samples[even_from..];
             if let Some(kernel) = kernel {
                 kernel.down(&taken.samples, between, outputs);
             } else {
+                let outputs = outputs.numbers();
                 pairs(&design.taps, 1.0, &taken.samples, outputs);
                 for (y, middle) in outputs.iter_mut().zip(between) {
                     *y = design.taps[0].mul_add(*middle, *y);
@@ -748,59 +816,74 @@ fn decimate_windowed(
     }
 }
 
-/// An elliptic stage's state of one signal, and the rules for it.
-struct Held<'a> {
-    sections: &'a mut Sections,
-    pending: &'a mut f64,
-    rules: Rules<'a>,
-}
-
 /// The inputs of W signals through one elliptic stage of a decimator, the first of them odd ones or not, into their
 /// outputs, one for each even input.
 fn decimate_elliptic<const W: usize, const R: usize>(
     coefficients: &[f64],
     kernels: Option<&arch::Paths>,
-    held: &mut [Held<'_>; W],
+    signals: &mut [Through<'_, '_>; W],
+    at: At,
     odd: bool,
-    inputs: [&[f64]; W],
-    mut outputs: [&mut [f64]; W],
     rooms: &mut [Scratch<R>; W],
+    flush: Flush,
 ) {
-    let (given, count) = (inputs[0].len(), outputs[0].len());
     // Each even input goes with the odd one before it, the first with the one held where it opens the chunk.
-    let pending = (!odd).then(|| held.each_ref().map(|held| *held.pending));
-    let paired = inputs.map(|inputs| &inputs[..(2 * count).saturating_sub(usize::from(!odd))]);
-    let flush = held[0].rules.flush;
-    let mut stands = [false; W];
-    if let Some(kernels) = kernels {
-        let mut states = held.each_mut().map(|held| held.sections.rows());
-        let rooms = rooms.each_mut().map(Scratch::room);
-        let made = kernels.down(&mut states, pending, &paired, rooms, &mut outputs, flush);
-        stands = made.unwrap_or(stands);
+    let paired = (2 * at.given).saturating_sub(usize::from(!odd));
+    // Where the next input is an even one, the last was an odd one, and waits for it.
+    let waits = odd == (at.count % 2 == 1);
+    let mut held = [None; W];
+    let mut each = signals.iter_mut().zip(&mut *rooms).zip(&mut held);
+    let stands = kernels.and_then(|kernels| {
+        kernels.down::<W>(at.given, flush, || {
+            let ((signal, room), held) = each.next().expect("a signal for each place");
+            let (state, _, inputs, outputs) = signal.stage(at);
+            let (sections, pending) = state.elliptic();
+            let before = *pending;
+            *held = Some(before);
+            if waits && let Some(&last) = inputs.last() {
+                *pending = last;
+            }
+            arch::Down {
+                states: sections.turn(),
+                pending: (!odd).then_some(before),
+                inputs: &inputs[..paired],
+                pairs: room.room(),
+                outputs,
+            }
+        })
+    });
+    let stands = stands.unwrap_or([false; W]);
+    if stands == [true; W] {
+        return;
     }
-    for w in 0..W {
-        let held = &mut held[w];
-        if stands[w] {
-            held.sections.turn();
-        } else if count > 0 {
-            let pairs = rooms[w].zeros(2 * count).as_chunks_mut().0;
-            let paired = paired[w];
-            let input = |which: usize, k: usize| match (&pending, which, k) {
-                (Some(pending), 1, 0) => pending[w],
-                (Some(_), 1, _) => paired[2 * k - 1],
-                (Some(_), ..) => paired[2 * k],
-                (None, ..) => paired[2 * k + 1 - which],
-            };
-            let rules = &mut held.rules;
-            held.sections
-                .each(|sections| both_paths(coefficients, sections, 1, input, pairs, rules));
-            arch::halves(pairs, outputs[w]);
+    for (((signal, room), held), stands) in signals.iter_mut().zip(rooms).zip(held).zip(stands) {
+        if stands {
+            continue;
         }
-        // Where the next input is an even one, the last was an odd one, and waits for it.
-        if odd == (given % 2 == 1)
-            && let Some(&last) = inputs[w].last()
-        {
-            *held.pending = last;
+        let (state, resets, inputs, outputs) = signal.stage(at);
+        let (sections, pending) = state.elliptic();
+        if let Some(before) = held {
+            sections.back();
+            *pending = before;
+        }
+        if at.given > 0 {
+            let rules = &mut Rules { flush, resets };
+            let pending = (!odd).then_some(*pending);
+            let pairs = room.zeros(2 * at.given).as_chunks_mut().0;
+            let inputs = &inputs[..paired];
+            let input = |which: usize, k: usize| match (pending, which, k) {
+                (Some(pending), 1, 0) => pending,
+                (Some(_), 1, _) => inputs[2 * k - 1],
+                (Some(_), ..) => inputs[2 * k],
+                (None, ..) => inputs[2 * k + 1 - which],
+            };
+            sections.each(kernels.is_some(), |sections| {
+                both_paths(coefficients, sections, 1, input, pairs, rules);
+            });
+            arch::halves(pairs, outputs.numbers());
+        }
+        if waits && let Some(&last) = inputs.last() {
+            *pending = last;
         }
     }
 }
@@ -810,22 +893,12 @@ impl Decimator {
     fn is_of(&self, plan: &Plan) -> bool {
         fit(&self.states, plan, true)
     }
-
-    /// The state of an elliptic stage by its place, with the rules for it.
-    fn elliptic(&mut self, place: usize, flush: Flush) -> Held<'_> {
-        Held::of(&mut self.states[place], &mut self.resets, flush)
-    }
 }
 
 impl Interpolator {
     /// Whether its states are those of this plan's stages.
     fn is_of(&self, plan: &Plan) -> bool {
         fit(&self.states, plan, false)
-    }
-
-    /// The state of an elliptic stage by its place, with the rules for it.
-    fn elliptic(&mut self, place: usize, flush: Flush) -> Held<'_> {
-        Held::of(&mut self.states[place], &mut self.resets, flush)
     }
 }
 
@@ -834,19 +907,6 @@ fn fit(states: &[State], plan: &Plan, decimating: bool) -> bool {
     let mut each = states.iter().zip(plan.stages.iter().zip(&plan.kernels));
     states.len() == plan.stages.len()
         && each.all(|(state, (stage, kernels))| state.fits(stage, kernels.windowed(), decimating))
-}
-
-impl<'a> Held<'a> {
-    fn of(state: &'a mut State, resets: &'a mut u64, flush: Flush) -> Self {
-        let State::Elliptic { sections, pending } = state else {
-            unreachable!("a state of its stage");
-        };
-        Self {
-            sections,
-            pending,
-            rules: Rules { flush, resets },
-        }
-    }
 }
 
 /// The state of an interpolator for one channel: each stage's state.
@@ -1019,62 +1079,53 @@ fn interpolate<const W: usize, const N: usize>(
     let few = N >> together;
     // The outputs of a stage that are the inputs of another one.
     let mut held = [const { [const { Scratch::<N>::new() }; 2] }; W];
-    let most = length.min(few) << (together - usize::from(rest == 0));
-    let kept = [together + rest.min(1) > 1, together + rest.min(1) > 2].map(|kept| if kept { most } else { 0 });
-    let mut held = held
-        .each_mut()
-        .map(|[one, other]| [one.zeros(kept[0]), other.zeros(kept[1])]);
+    let mut kept = held.each_mut().map(|held| held.each_mut().map(Kept::new));
     let mut written = 0;
     for start in (0..length).step_by(few) {
         let mut count = few.min(length - start);
+        let mut each = interpolators
+            .iter_mut()
+            .zip(inputs)
+            .zip(outputs.iter_mut().zip(&mut kept));
+        let mut signals: [Through<'_, '_>; W] = core::array::from_fn(|_| {
+            let ((interpolator, input), (output, kept)) = each.next().expect("a signal for each interpolator");
+            Through {
+                states: &mut interpolator.states,
+                resets: &mut interpolator.resets,
+                input,
+                output,
+                kept,
+            }
+        });
         for turn in 0..together {
             let place = first + turn;
-            let (stage, kernels) = (&plan.stages[place], &plan.kernels[place]);
-            let mut sources: [&[f64]; W] = [&[]; W];
-            let mut targets: [&mut [f64]; W] = core::array::from_fn(|_| Default::default());
-            let each = sources
-                .iter_mut()
-                .zip(&mut targets)
-                .zip(&mut held)
-                .zip(inputs.iter().zip(&mut *outputs));
-            for (((source, target), [one, other]), (input, output)) in each {
-                let (from, to) = if turn % 2 == 0 { (other, one) } else { (one, other) };
-                *source = if turn == 0 {
-                    &input[start..][..count]
-                } else {
-                    &from[..count]
-                };
-                *target = if turn + 1 == stages {
-                    &mut output[written..][..2 * count]
-                } else {
-                    &mut to[..2 * count]
-                };
-            }
-            match stage {
+            let at = At {
+                place,
+                turn,
+                last: turn + 1 == stages,
+                start,
+                written,
+                count,
+                given: 2 * count,
+            };
+            let kernels = &plan.kernels[place];
+            match &plan.stages[place] {
                 Stage::Windowed(design) => {
-                    for ((interpolator, source), target) in interpolators.iter_mut().zip(sources).zip(targets) {
-                        interpolate_windowed(
-                            design,
-                            kernels.windowed(),
-                            &mut interpolator.states[place],
-                            source,
-                            target,
-                        );
+                    for signal in &mut signals {
+                        let (state, _, inputs, outputs) = signal.stage(at);
+                        interpolate_windowed(design, kernels.windowed(), state, inputs, outputs);
                     }
                 }
                 Stage::Elliptic(design) => {
-                    let mut taken = interpolators
-                        .each_mut()
-                        .map(|interpolator| interpolator.elliptic(place, flush));
-                    interpolate_elliptic(&design.coefficients, kernels.elliptic(), &mut taken, sources, targets);
+                    interpolate_elliptic(&design.coefficients, kernels.elliptic(), &mut signals, at, flush);
                 }
             }
-            count *= 2;
+            count = at.given;
         }
         if rest > 0 {
-            let made = held
+            let made = kept
                 .each_ref()
-                .map(|held| &held[usize::from(together % 2 == 0)][..count]);
+                .map(|kept| &kept[usize::from(together % 2 == 0)].numbers()[..count]);
             let mut left = outputs.each_mut().map(|output| &mut output[written..]);
             interpolate::<W, N>(interpolators, plan, first + together, &made, &mut left, flush);
             count <<= rest;
@@ -1090,12 +1141,12 @@ fn interpolate_windowed(
     kernel: Option<&arch::Windowed>,
     state: &mut State,
     inputs: &[f64],
-    outputs: &mut [f64],
+    outputs: Room<'_>,
 ) {
     let State::Windowed { taken, .. } = state else {
         unreachable!("a state of its stage");
     };
-    let count = taken.append(inputs.iter().copied());
+    let count = taken.append(inputs);
     if let Some(kernel) = kernel {
         let line = &taken.samples[..];
         // The middle's input is (d − 1)/2 before the output's own.
@@ -1107,7 +1158,8 @@ fn interpolate_windowed(
         // The middle's input is (d − 1)/2 before the output's own.
         let half = taken.history;
         let middle = &taken.samples[half - (half - 1) / 2..];
-        for ((out, &sum), &middle) in outputs.as_chunks_mut::<2>().0.iter_mut().zip(&*sums).zip(middle) {
+        let outputs = outputs.numbers().as_chunks_mut::<2>().0;
+        for ((out, &sum), &middle) in outputs.iter_mut().zip(&*sums).zip(middle) {
             *out = [sum, middle];
         }
     }
@@ -1118,24 +1170,39 @@ fn interpolate_windowed(
 fn interpolate_elliptic<const W: usize>(
     coefficients: &[f64],
     kernels: Option<&arch::Paths>,
-    held: &mut [Held<'_>; W],
-    inputs: [&[f64]; W],
-    outputs: [&mut [f64]; W],
+    signals: &mut [Through<'_, '_>; W],
+    at: At,
+    flush: Flush,
 ) {
-    let mut outputs = outputs.map(|outputs| outputs.as_chunks_mut::<2>().0);
-    let flush = held[0].rules.flush;
+    let mut taken = false;
+    let mut each = signals.iter_mut();
     let stands = kernels.and_then(|kernels| {
-        let mut states = held.each_mut().map(|held| held.sections.rows());
-        kernels.up(&mut states, &inputs, &mut outputs, flush)
+        kernels.up::<W>(at.count, flush, || {
+            let (state, _, inputs, outputs) = each.next().expect("a signal for each place").stage(at);
+            taken = true;
+            arch::Up {
+                states: state.elliptic().0.turn(),
+                inputs,
+                outputs,
+            }
+        })
     });
     let stands = stands.unwrap_or([false; W]);
-    for (((held, stands), inputs), outputs) in held.iter_mut().zip(stands).zip(inputs).zip(outputs) {
+    if stands == [true; W] {
+        return;
+    }
+    for (signal, stands) in signals.iter_mut().zip(stands) {
         if stands {
-            held.sections.turn();
-        } else {
-            let (input, rules) = (|_: usize, k: usize| inputs[k], &mut held.rules);
-            held.sections
-                .each(|sections| both_paths(coefficients, sections, 0, input, outputs, rules));
+            continue;
         }
+        let (state, resets, inputs, outputs) = signal.stage(at);
+        let sections = state.elliptic().0;
+        if taken {
+            sections.back();
+        }
+        let (outputs, rules) = (outputs.numbers().as_chunks_mut().0, &mut Rules { flush, resets });
+        sections.each(kernels.is_some(), |sections| {
+            both_paths(coefficients, sections, 0, |_, k| inputs[k], outputs, rules);
+        });
     }
 }

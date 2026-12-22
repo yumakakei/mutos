@@ -21,14 +21,16 @@
 //! first of the list takes the next. After a step the register at the front goes to the end.
 //!
 //! What differs between the kinds of vectors is in a macro for each, [`pair_128`] to [`pairs_512`], by a keyword: `v`
-//! the registers' name; `enter` what it takes from its caller, and `leave`; `row` a pair of each signal from the call,
-//! taken one by one, as they were written; `pairs` the inputs as pairs, of which the first lies in the call, and
-//! `singles` each input for both paths; `give` the outputs; `level` a level's two operations; `lane` the lane that no
+//! the registers' name; `states` where each signal's rows of states lie, `state` one of the rows, a pair of each signal,
+//! `nexts` where those after the samples go, and `keep` one of them; `enter` what it takes from its caller, and
+//! `leave`; `row` a pair of each signal from the call, taken one by one, as they were written; `pairs` the inputs as
+//! pairs, of which the first lies in the call, and `singles` each input for both paths; `give` the outputs; `level` a level's two operations; `lane` the lane that no
 //! section takes in the last level, whose input goes on as it is; `watch` what tells of small outputs, of some
 //! levels, and `watched` what is kept of it; `spare` a register of no role.
 //!
 //! rdi the call, rsi the first signal's inputs, r11 its outputs, rdx the coefficients, rcx the steps, and the others how
-//! far the samples of the other signals lie from the first's.
+//! far the samples of the other signals lie from the first's; before the first step and after the last one, these and rax
+//! hold where the rows of the states lie.
 
 /// One signal, for AVX2. xmm13 is spare, xmm14 the bias of [`super::super::Small`] and xmm15 what tells of small
 /// outputs, of any level.
@@ -36,6 +38,10 @@
 macro_rules! pair_128 {
     (v) => { "xmm" };
     (spare) => { "13" };
+    (states) => { "mov rax, [rdi + 320]\n" };
+    (state, $r:expr, $row:literal) => { concat!("vmovupd xmm", $r, ", [rax + 16*", $row, "]\n") };
+    (nexts) => { "mov rax, [rdi + 352]\n" };
+    (keep, $r:literal, $row:literal) => { concat!("vmovupd [rax + 16*", $row, "], xmm", $r, "\n") };
     (enter) => { "vmovdqa xmm14, [rdi + 128]\nvpxor xmm15, xmm15, xmm15\n" };
     (leave) => { "" };
     (watched $levels:tt) => { "vmovdqu [rdi + 192], xmm15\n" };
@@ -55,6 +61,20 @@ macro_rules! pair_128 {
 macro_rules! pairs_256 {
     (v) => { "ymm" };
     (spare) => { "13" };
+    (states) => { "mov rax, [rdi + 320]\nmov r10, [rdi + 328]\n" };
+    (state, $r:expr, $row:literal) => {
+        concat!(
+            "vmovupd xmm", $r, ", [rax + 16*", $row, "]\n",
+            "vinsertf128 ymm", $r, ", ymm", $r, ", [r10 + 16*", $row, "], 1\n"
+        )
+    };
+    (nexts) => { "mov rax, [rdi + 352]\nmov r10, [rdi + 360]\n" };
+    (keep, $r:literal, $row:literal) => {
+        concat!(
+            "vmovupd [rax + 16*", $row, "], xmm", $r, "\n",
+            "vextractf128 [r10 + 16*", $row, "], ymm", $r, ", 1\n"
+        )
+    };
     (enter) => {
         "mov r8, [rdi + 40]\nmov r9, [rdi + 64]\nvmovdqa ymm14, [rdi + 128]\nvpxor xmm15, xmm15, xmm15\n"
     };
@@ -93,7 +113,9 @@ macro_rules! pairs_256 {
 }
 
 /// Two signals, for AVX-512: the least magnitude of each level's outputs in the registers 16 up, in turn over them, +∞
-/// at first, and k1 the second signal's lanes.
+/// at first, and k1 the second signal's lanes. As that says nothing of a state that is not finite, each of those after
+/// the samples is taken times 0, in ymm15, and added to ymm14: 0 where all are finite, and else no number, which the
+/// least magnitude then is as well.
 #[rustfmt::skip] // An instruction a line.
 macro_rules! pairs_vl {
     (v) => { "ymm" };
@@ -108,7 +130,13 @@ macro_rules! pairs_vl {
          .endr\n"
     };
     (leave) => { "" };
-    (watched $levels:tt) => { concat!(least_of!("ymm" $levels), "vmovupd [rdi + 192], ymm16\n") };
+    (nexts) => { concat!(pairs_256!(nexts), "vxorpd xmm14, xmm14, xmm14\nvxorpd xmm15, xmm15, xmm15\n") };
+    (keep, $r:literal, $row:literal) => {
+        concat!(pairs_256!(keep, $r, $row), "vfmadd231pd ymm14, ymm15, ymm", $r, "\n")
+    };
+    (watched $levels:tt) => {
+        concat!(least_of!("ymm" $levels), "vaddpd ymm16, ymm16, ymm14\nvmovupd [rdi + 192], ymm16\n")
+    };
     (singles, $r:expr, $at:expr) => {
         concat!(
             "vbroadcastsd ymm", $r, ", [rsi + ", $at, "]\n",
@@ -125,6 +153,33 @@ macro_rules! pairs_vl {
 macro_rules! pairs_512 {
     (v) => { "zmm" };
     (spare) => { "13" };
+    (states) => { "mov rax, [rdi + 320]\nmov r8, [rdi + 328]\nmov r9, [rdi + 336]\nmov r10, [rdi + 344]\n" };
+    (state, $r:expr, $row:literal) => {
+        concat!(
+            "vmovupd xmm", $r, ", [rax + 16*", $row, "]\n",
+            "vinsertf128 ymm", $r, ", ymm", $r, ", [r8 + 16*", $row, "], 1\n",
+            "vmovupd xmm13, [r9 + 16*", $row, "]\n",
+            "vinsertf128 ymm13, ymm13, [r10 + 16*", $row, "], 1\n",
+            "vinsertf64x4 zmm", $r, ", zmm", $r, ", ymm13, 1\n"
+        )
+    };
+    (nexts) => {
+        "mov rax, [rdi + 352]
+         mov r8, [rdi + 360]
+         mov r9, [rdi + 368]
+         mov r10, [rdi + 376]
+         vxorpd xmm14, xmm14, xmm14
+         vxorpd xmm15, xmm15, xmm15\n"
+    };
+    (keep, $r:literal, $row:literal) => {
+        concat!(
+            "vmovupd [rax + 16*", $row, "], xmm", $r, "\n",
+            "vextractf128 [r8 + 16*", $row, "], ymm", $r, ", 1\n",
+            "vextractf64x2 [r9 + 16*", $row, "], zmm", $r, ", 2\n",
+            "vextractf64x2 [r10 + 16*", $row, "], zmm", $r, ", 3\n",
+            "vfmadd231pd zmm14, zmm15, zmm", $r, "\n"
+        )
+    };
     (enter) => {
         "mov [rdi + 88], rbx
          mov [rdi + 96], rbp
@@ -149,7 +204,9 @@ macro_rules! pairs_512 {
          .endr\n"
     };
     (leave) => { "mov rbx, [rdi + 88]\nmov rbp, [rdi + 96]\n" };
-    (watched $levels:tt) => { concat!(least_of!("zmm" $levels), "vmovupd [rdi + 192], zmm16\n") };
+    (watched $levels:tt) => {
+        concat!(least_of!("zmm" $levels), "vaddpd zmm16, zmm16, zmm14\nvmovupd [rdi + 192], zmm16\n")
+    };
     (row, $r:expr, $at:expr) => {
         concat!(
             "vmovupd xmm", $r, ", [rdi + ", $at, "]\n",
@@ -309,7 +366,7 @@ macro_rules! parts {
         {begin [] [$row:literal $($rows:literal)*] $($all:literal)+} $($parts:tt)*
     ) => {
         concat!(
-            $c!(row, $r, concat!("320 + 64*", $row)),
+            $c!(state, $r, $row),
             parts!(($c $($of)+) [$($list)+]; {begin [] [$($rows)*] $($all)+} $($parts)*)
         )
     };
@@ -393,7 +450,7 @@ macro_rules! parts {
     ($of:tt $list:tt; {end []}) => { "" };
     (($c:ident $($of:tt)+) [$r:literal $($list:literal)+]; {end [$row:literal $($rows:literal)*]}) => {
         concat!(
-            "vmovupd [rdi + 320 + 64*", $row, "], ", $c!(v), $r, "\n",
+            $c!(keep, $r, $row),
             parts!(($c $($of)+) [$($list)+]; {end [$($rows)*]})
         )
     };
@@ -417,10 +474,11 @@ macro_rules! allpass {
                 "mov rsi, [rdi]",
                 "mov r11, [rdi + 8]",
                 "mov rdx, [rdi + 16]",
-                $c!(enter),
+                $c!(states),
                 parts!(
                     ($c $way $size $lane) [$($list)+];
                     {begin $skips $rows $($list)+}
+                    {text $c!(enter)}
                     $({open $open})?
                     $({enter $e $entering})*
                     {text concat!(
@@ -437,6 +495,7 @@ macro_rules! allpass {
                         "add rsi, ", $size, "*", $period, "\nadd r11, 16*", $period, "\ndec rcx\njnz 4b\n5:\n"
                     )}
                     $({leave $j $leaving})*
+                    {text $c!(nexts)}
                     {end $rows}
                 ),
                 $c!(watched [$($number)+]),

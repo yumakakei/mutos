@@ -39,7 +39,7 @@ mod set;
 
 pub use bins::Bins;
 pub use cascade::Cascade;
-pub use paths::{Paths, Rows, halves};
+pub use paths::{Down, Paths, Rows, Up, halves};
 pub use set::Set;
 pub use signals::Signals;
 pub use stages::{Inputs, Stage, Stages};
@@ -75,6 +75,13 @@ impl Small {
         let high = self.threshold.max(least).to_bits().div_ceil(1 << 32);
         let negated = (1 << 32) - high;
         negated << 32 | negated
+    }
+
+    /// Whether what is gathered tells for certain that no state was small and that each was finite: neither half tells of
+    /// any. One that is not finite has a high half of at least 0x7FF00000, from which a threshold of at most 1, whose own
+    /// is at most 0x3FF00000, leaves 2³⁰ or more, so that bit 30 is set.
+    pub fn clears(self, gathered: u64) -> bool {
+        self.threshold <= 1.0 && gathered & (1 << 62 | 1 << 30) == 0
     }
 
     /// Whether the low half of what is gathered tells of a small state.

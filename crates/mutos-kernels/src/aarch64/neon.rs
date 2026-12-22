@@ -299,7 +299,8 @@ macro_rules! pair {
 /// and back, v16 up the coefficients, v22 the bias of [`super::super::Small`] and v23 what tells of small
 /// outputs.
 ///
-/// x0 the pairs, x1 the coefficients, x2 the states, x3 what tells of small outputs, x4 and x5 the steps.
+/// x0 the pairs, x1 the coefficients, x2 the states and x6 where those after the pairs go, x3 what tells of small
+/// outputs, x4 and x5 the steps.
 macro_rules! paths {
     ($name:ident, $load:literal, $one:expr, $round:expr, $store:literal) => {
         #[unsafe(naked)]
@@ -308,7 +309,8 @@ macro_rules! paths {
                 "ldr q22, [x0, #128]",
                 "movi v23.2d, #0",
                 "ldp x4, x5, [x0, #24]",
-                "add x2, x0, #320",
+                "ldr x2, [x0, #320]",
+                "ldr x6, [x0, #352]",
                 "add x3, x0, #192",
                 "ldp x0, x1, [x0, #8]",
                 $load,
@@ -340,7 +342,7 @@ macro_rules! paths_each {
             paths!(
                 $one,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #64]
+                 ldr q1, [x2, #16]
                  ldr q16, [x1, #0]",
                 concat!(
                     pair!($lone, "0" "1" "2"),
@@ -354,14 +356,14 @@ macro_rules! paths_each {
                     pair!($lone, "2" "0" "1"),
                     pair!($lone, "1" "2" "0")
                 ),
-                "str q0, [x2, #0]
-                 str q1, [x2, #64]"
+                "str q0, [x6, #0]
+                 str q1, [x6, #16]"
             );
             paths!(
                 $two,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #64]
-                 ldr q2, [x2, #128]
+                 ldr q1, [x2, #16]
+                 ldr q2, [x2, #32]
                  ldr q16, [x1, #0]
                  ldr q17, [x1, #64]",
                 concat!(
@@ -378,16 +380,16 @@ macro_rules! paths_each {
                     pair!($lone, "2" "3" "0" "1"),
                     pair!($lone, "1" "2" "3" "0")
                 ),
-                "str q0, [x2, #0]
-                 str q1, [x2, #64]
-                 str q2, [x2, #128]"
+                "str q0, [x6, #0]
+                 str q1, [x6, #16]
+                 str q2, [x6, #32]"
             );
             paths!(
                 $three,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #64]
-                 ldr q2, [x2, #128]
-                 ldr q3, [x2, #192]
+                 ldr q1, [x2, #16]
+                 ldr q2, [x2, #32]
+                 ldr q3, [x2, #48]
                  ldr q16, [x1, #0]
                  ldr q17, [x1, #64]
                  ldr q18, [x1, #128]",
@@ -407,18 +409,18 @@ macro_rules! paths_each {
                     pair!($lone, "2" "3" "4" "0" "1"),
                     pair!($lone, "1" "2" "3" "4" "0")
                 ),
-                "str q0, [x2, #0]
-                 str q1, [x2, #64]
-                 str q2, [x2, #128]
-                 str q3, [x2, #192]"
+                "str q0, [x6, #0]
+                 str q1, [x6, #16]
+                 str q2, [x6, #32]
+                 str q3, [x6, #48]"
             );
             paths!(
                 $four,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #64]
-                 ldr q2, [x2, #128]
-                 ldr q3, [x2, #192]
-                 ldr q4, [x2, #256]
+                 ldr q1, [x2, #16]
+                 ldr q2, [x2, #32]
+                 ldr q3, [x2, #48]
+                 ldr q4, [x2, #64]
                  ldr q16, [x1, #0]
                  ldr q17, [x1, #64]
                  ldr q18, [x1, #128]
@@ -441,20 +443,20 @@ macro_rules! paths_each {
                     pair!($lone, "2" "3" "4" "5" "0" "1"),
                     pair!($lone, "1" "2" "3" "4" "5" "0")
                 ),
-                "str q0, [x2, #0]
-                 str q1, [x2, #64]
-                 str q2, [x2, #128]
-                 str q3, [x2, #192]
-                 str q4, [x2, #256]"
+                "str q0, [x6, #0]
+                 str q1, [x6, #16]
+                 str q2, [x6, #32]
+                 str q3, [x6, #48]
+                 str q4, [x6, #64]"
             );
             paths!(
                 $five,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #64]
-                 ldr q2, [x2, #128]
-                 ldr q3, [x2, #192]
-                 ldr q4, [x2, #256]
-                 ldr q5, [x2, #320]
+                 ldr q1, [x2, #16]
+                 ldr q2, [x2, #32]
+                 ldr q3, [x2, #48]
+                 ldr q4, [x2, #64]
+                 ldr q5, [x2, #80]
                  ldr q16, [x1, #0]
                  ldr q17, [x1, #64]
                  ldr q18, [x1, #128]
@@ -480,22 +482,22 @@ macro_rules! paths_each {
                     pair!($lone, "2" "3" "4" "5" "6" "0" "1"),
                     pair!($lone, "1" "2" "3" "4" "5" "6" "0")
                 ),
-                "str q0, [x2, #0]
-                 str q1, [x2, #64]
-                 str q2, [x2, #128]
-                 str q3, [x2, #192]
-                 str q4, [x2, #256]
-                 str q5, [x2, #320]"
+                "str q0, [x6, #0]
+                 str q1, [x6, #16]
+                 str q2, [x6, #32]
+                 str q3, [x6, #48]
+                 str q4, [x6, #64]
+                 str q5, [x6, #80]"
             );
             paths!(
                 $six,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #64]
-                 ldr q2, [x2, #128]
-                 ldr q3, [x2, #192]
-                 ldr q4, [x2, #256]
-                 ldr q5, [x2, #320]
-                 ldr q6, [x2, #384]
+                 ldr q1, [x2, #16]
+                 ldr q2, [x2, #32]
+                 ldr q3, [x2, #48]
+                 ldr q4, [x2, #64]
+                 ldr q5, [x2, #80]
+                 ldr q6, [x2, #96]
                  ldr q16, [x1, #0]
                  ldr q17, [x1, #64]
                  ldr q18, [x1, #128]
@@ -524,13 +526,13 @@ macro_rules! paths_each {
                     pair!($lone, "2" "3" "4" "5" "6" "7" "0" "1"),
                     pair!($lone, "1" "2" "3" "4" "5" "6" "7" "0")
                 ),
-                "str q0, [x2, #0]
-                 str q1, [x2, #64]
-                 str q2, [x2, #128]
-                 str q3, [x2, #192]
-                 str q4, [x2, #256]
-                 str q5, [x2, #320]
-                 str q6, [x2, #384]"
+                "str q0, [x6, #0]
+                 str q1, [x6, #16]
+                 str q2, [x6, #32]
+                 str q3, [x6, #48]
+                 str q4, [x6, #64]
+                 str q5, [x6, #80]
+                 str q6, [x6, #96]"
             );
         )+
 

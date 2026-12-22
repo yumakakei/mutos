@@ -202,6 +202,8 @@ pub struct Plan {
     /// Each stage's coefficients laid out for the level's kernels.
     kernels: Vec<Laid>,
     level: Level,
+    /// The most signals that go through it side by side, as an elliptic stage has kernels for.
+    beside: usize,
 }
 
 /// What the kernels of a level go by for a stage.
@@ -252,6 +254,7 @@ impl Plan {
             stages,
             kernels: Vec::new(),
             level: Level::PORTABLE,
+            beside: 1,
         };
         plan.at(Level::best())
     }
@@ -272,18 +275,19 @@ impl Plan {
             self.kernels.push(laid.unwrap_or(Laid::Portable));
         }
         self.level = level;
+        let mut paths = self.kernels.iter().filter_map(Laid::elliptic);
+        self.beside = paths.next().map_or(1, arch::Paths::most);
         Ok(self)
     }
 
     /// How many of so many signals, at least one, go through the plan together: as many as an elliptic stage has kernels
     /// for side by side.
     fn side_by_side(&self, signals: usize) -> usize {
-        let mut each = self.kernels.iter().filter_map(Laid::elliptic);
-        let most = each.next().map_or(1, arch::Paths::most);
-        [4, 2]
-            .into_iter()
-            .find(|&width| width <= signals.min(most))
-            .unwrap_or(1)
+        match signals.min(self.beside) {
+            4.. => 4,
+            2.. => 2,
+            _ => 1,
+        }
     }
 
     /// The level of instruction set that the plan is for.

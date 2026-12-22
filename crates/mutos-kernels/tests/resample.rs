@@ -237,28 +237,35 @@ fn long_runs_lie_within_their_bounds() {
 fn the_rules_flush_the_recursive_states() {
     let flushed = |plan: &Plan| {
         let elliptic = matches!(plan.stages()[0], Stage::Elliptic(_));
-        let mut decimator = Decimator::new(plan).expect("a decimator");
-        let mut interpolator = Interpolator::new(plan).expect("an interpolator");
-        let mut out = [0.0; 4];
+        let mut out = [0.0; 4 * 64];
         // A tiny impulse fills every recursive state with numbers near the subnormal ones, which
-        // then decay; no state below 2⁻⁵⁰⁰ is kept past a sample, and all reach 0.
-        for n in 0..20_000 {
-            let x = if n == 0 { 2.0_f64.powi(-480) } else { 0.0 };
-            decimator.run(plan, &[x], &mut out, USUAL);
-            interpolator.run(plan, &[x], &mut out, USUAL);
-            for state in decimator.recursive_states().chain(interpolator.recursive_states()) {
-                assert!(
-                    state == 0.0 || state.abs() >= BELOW,
-                    "a state of {state:e} kept after sample {n}"
-                );
+        // then decay in silence; no state below 2⁻⁵⁰⁰ is kept past a sample, and all reach 0: sample by
+        // sample, and in blocks that kernels take, the impulse the last sample of the first one, which
+        // a decimator holds until the next.
+        for block in [1, 64] {
+            let mut decimator = Decimator::new(plan).expect("a decimator");
+            let mut interpolator = Interpolator::new(plan).expect("an interpolator");
+            for n in 0..20_000 / block {
+                let mut input = [0.0; 64];
+                if n == 0 {
+                    input[block - 1] = 2.0_f64.powi(-480);
+                }
+                decimator.run(plan, &input[..block], &mut out, USUAL);
+                interpolator.run(plan, &input[..block], &mut out, USUAL);
+                for state in decimator.recursive_states().chain(interpolator.recursive_states()) {
+                    assert!(
+                        state == 0.0 || state.abs() >= BELOW,
+                        "a state of {state:e} kept after block {n} of {block} samples"
+                    );
+                }
             }
+            assert!(
+                decimator
+                    .recursive_states()
+                    .chain(interpolator.recursive_states())
+                    .all(|s| s == 0.0)
+            );
         }
-        assert!(
-            decimator
-                .recursive_states()
-                .chain(interpolator.recursive_states())
-                .all(|s| s == 0.0)
-        );
         // With no threshold the states decay into the subnormal numbers.
         if elliptic {
             let mut decimator = Decimator::new(plan).expect("a decimator");

@@ -9,10 +9,12 @@
 //! The windowed halfband stages by the kernels.
 
 use std::collections::TryReserveError;
+use std::ptr;
 
 use super::set::{Kernel, STRIDE, run};
 use crate::aligned::Table;
 use crate::level::Level;
+use crate::scratch::Room;
 
 /// What a kernel goes by.
 #[repr(C)]
@@ -100,13 +102,13 @@ impl Windowed {
 
     /// The outputs of a decimating stage: `inputs` from the oldest input of the first of them and `middle` from
     /// its middle input, each [`Windowed::STRIDE`] numbers further on from one output to the next.
-    pub fn down(&self, inputs: &[f64], middle: &[f64], outputs: &mut [f64]) {
+    pub fn down(&self, inputs: &[f64], middle: &[f64], outputs: Room<'_>) {
         self.run(self.kernels.down, STRIDE, 1, inputs, middle, outputs);
     }
 
     /// The outputs of an interpolating stage, twice the taps' sums and the middle inputs in turn: `inputs` from the
     /// oldest input of the first sum and `middle` from its middle input, one further on for each.
-    pub fn up(&self, inputs: &[f64], middle: &[f64], outputs: &mut [f64]) {
+    pub fn up(&self, inputs: &[f64], middle: &[f64], outputs: Room<'_>) {
         self.run(self.kernels.up, 1, 2, inputs, middle, outputs);
     }
 
@@ -119,21 +121,22 @@ impl Windowed {
         made: usize,
         inputs: &[f64],
         middle: &[f64],
-        outputs: &mut [f64],
+        mut outputs: Room<'_>,
     ) {
         let lanes = self.kernels.lanes;
         let count = outputs.len() / made;
         let vectors = count.div_ceil(lanes);
         let taken = stride * lanes * vectors;
         assert!(
-            inputs.len() >= taken + stride * (self.taps - 1) && middle.len() >= taken,
-            "the inputs of whole vectors"
+            inputs.len() >= taken + stride * (self.taps - 1) && middle.len() >= taken && outputs.len() == made * count,
+            "the inputs of whole vectors, and room for whole outputs"
         );
+        let to = outputs.as_mut_ptr();
         let mut call = Call {
             rows: self.rows.numbers().as_ptr(),
-            inputs: std::ptr::null(),
-            middle: std::ptr::null(),
-            outputs: std::ptr::null_mut(),
+            inputs: ptr::null(),
+            middle: ptr::null(),
+            outputs: ptr::null_mut(),
             whole: self.taps + 1 - lanes,
             others: self.kernels.others.as_ptr(),
             center: self.center,
@@ -146,21 +149,20 @@ impl Windowed {
             let at = from * lanes;
             call.inputs = inputs[stride * at..].as_ptr();
             call.middle = middle[stride * at..].as_ptr();
-            let outputs = &mut outputs[made * at..];
-            call.outputs = if left == 0 {
-                part.as_mut_ptr()
-            } else {
-                outputs.as_mut_ptr()
-            };
+            let to = to.wrapping_add(made * at);
+            call.outputs = if left == 0 { part.as_mut_ptr() } else { to };
             // SAFETY: the level that the layout was made for is one that this processor has; the rows are in the
             // table; the inputs and the middle ones reach to the end of the vectors, by the assertion; and
-            // the outputs of the vectors but the last are within `outputs`, and those of one in part within
+            // there is room for the outputs of the vectors but the last, and for those of one in part in
             // `part`.
             unsafe { run(kernels[tile - 1], &raw const call) };
             if left == 0 {
-                outputs.copy_from_slice(&part[..outputs.len()]);
+                // SAFETY: there is room for the outputs that are left, fewer than `part` has.
+                unsafe { ptr::copy_nonoverlapping(part.as_ptr(), to, made * (count - at)) };
             }
             from += tile;
         }
+        // SAFETY: the vectors, whole ones and one in part, have every output.
+        unsafe { outputs.fill() };
     }
 }
