@@ -1300,11 +1300,11 @@ project.mutos/
 
 ### 11.4 The format of the timeline
 
-- Saving in the Standard MIDI File (SMF) as it is is not recommended:
-  - The times of SMF are integer ticks (a resolution per quarter note), which cannot represent rational times (§4).
-  - It cannot represent control lanes with value spaces (§3.1). Meta events could extend it, but other tools would not interpret them.
-- The timeline has a format of its own.
-  - Times are rational numbers, and the contents of events such as notes take the meaning of MIDI 2.0's UMP (Universal MIDI Packet) as it is. The expressiveness of MIDI 2.0, such as velocities of 16 bits and per-note controllers, is kept as it is. SMF and MIDI 2.0's clip files are supported in import and export.
+- The timeline has a format of its own. The Standard MIDI File (SMF) is not used for saving, as it cannot represent the following.
+  - Rational times (§4). The times of SMF are integer ticks, at a resolution per quarter note.
+  - Control lanes with value spaces (§3.1). Meta events could extend it, but other tools would not interpret them.
+- Times are rational numbers. The contents of events such as notes take the meaning of MIDI 2.0's UMP (Universal MIDI Packet) as it is, so that the expressiveness of MIDI 2.0, such as velocities of 16 bits and per-note controllers, is kept.
+- SMF and MIDI 2.0's clip files are supported in import and export.
 
 ### 11.5 Hashes and robustness
 

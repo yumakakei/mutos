@@ -91,6 +91,10 @@ bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 
 `ci/fuzz.sh` fuzzes each target of `fuzz/libfuzzer` with libFuzzer for the seconds given, on x86-64 Linux, and keeps the corpora that it grows and the inputs that fail in the folders given. `setup` installs, through rustup, the nightly Rust and the cargo-fuzz that it pins. `bash ci/python.sh` checks the scripts of `scripts/`, which derive constants and write the references of the tests with mpmath, with ruff. The workflow `measure.yml`, started by hand, times the shared parts of `mutos-kernels` at every level of instruction set on the processors of GitHub's runners, of x86-64 and of AArch64 (`ci/measure.sh`). Given loops in assembler, it times these on the x86-64 ones instead, by which the forms that a kernel could take are compared before one is written (`ci/loops.rs`).
 
+## Reporting a vulnerability
+
+Please report a fault that could be exploited in the way that [SECURITY.md](SECURITY.md) describes, not in a public issue.
+
 ## License
 
 MUTOS is free software under the GNU Affero General Public License, version 3 or any later version (`LICENSES/AGPL-3.0-or-later.txt`). Each file names its copyright holder and license in the form of the [REUSE](https://reuse.software/) specification.

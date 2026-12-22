@@ -91,6 +91,10 @@ bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 
 `ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．`bash ci/python.sh` は，mpmath で定数を導き，テストの参照を書く `scripts/` のスクリプトを，ruff で検査します．手動で起動するワークフロー `measure.yml` は，GitHub のランナーの x86-64 と AArch64 のプロセッサーの上で，`mutos-kernels` の共有の部品の時間を，命令セットのレベルごとに測ります（`ci/measure.sh`）．アセンブラーのループを渡すと，代わりにそれを x86-64 のプロセッサーの上で測ります．カーネルを書く前に，取りうる形を比べるために使います（`ci/loops.rs`）．
 
+## 脆弱性の報告
+
+悪用できるおそれのある不具合は，公開の Issue ではなく，[SECURITY.ja.md](SECURITY.ja.md) の方法で報告してください．
+
 ## ライセンス
 
 MUTOS は，GNU Affero General Public License バージョン 3 またはそれ以降のバージョン（`LICENSES/AGPL-3.0-or-later.txt`）のもとで配布する自由ソフトウェアです．各ファイルは，[REUSE](https://reuse.software/) 仕様の形式で著作権者とライセンスを示しています．
