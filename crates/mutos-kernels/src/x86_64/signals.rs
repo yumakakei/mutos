@@ -11,13 +11,15 @@
 //! from one to four such vectors, among which the sections lie in turn.
 //!
 //! What differs between the kinds of vectors is in a macro for each, [`halves_256`] to [`halves_512`], by a
-//! keyword: `v` the registers' name, `row` a vector's bytes, `row_of` those of the numbers of one section and
-//! `begun` those of all its rows in the call; `enter` and `leave` the registers of the signals' places; `load`
-//! and `zero` the inputs of the sections of the first vector, those of its first part from the signals or 0,
-//! and the others from the last vector's outputs; `first` and `second` the same for two steps at once, whose
-//! samples come together; the parts of a vector, whose outputs are the last section's, and `pair` those of
-//! two steps; `each_section` what [`begins`] and [`ends`] do in each part; `take` and `bring` a state into its
-//! part of a vector and back; and by [`told_256`] and [`least`] what tells of small states.
+//! keyword: `v` the registers' name, `row` a vector's bytes and `row_of` those of the numbers of one section;
+//! `enter`, `begun`, `ending` and `leave` the registers of the signals' places, as the kernel begins, once all
+//! sections have begun, before they end and in the end; `load` and `zero` the inputs of the sections of the
+//! first vector, those of its first part from the signals or 0, and the others from the last vector's outputs;
+//! `first` and `second` the same for two steps at once, whose samples come together; the parts of a vector,
+//! whose outputs are the last section's, and `pair` those of two steps; `each_section` what [`begins`] and
+//! [`ends`] do in each part; `begin` and `end` a section's states into its part of a vector and back
+//! ([`beside_states`]); `take` and `bring` a row of the call; and by [`told_256`] and [`least`] what tells of
+//! small states.
 //!
 //! The registers take turns in their roles. Each list of them is written so that after a step the register at
 //! its front goes to its end: [`around`] makes as many steps of a list as bring every register back, and
@@ -25,10 +27,11 @@
 //! have room ([`held`]): several processors read vectors less often in a cycle than they multiply them.
 //!
 //! rdi the call, rsi the first signal's inputs and r11 its outputs, rdx the coefficients, rcx the steps, and the
-//! others how far the samples of the other signals lie from the first's. Of the registers of vectors, each
-//! kernel names four spare ones: the first takes the inputs, the second what is of no more use at once, the
-//! third the inputs of the second of two steps, and the fourth the outputs of the first, where they have to be
-//! kept. ymm15 is the bias of [`super::super::Small`] for AVX2.
+//! others how far the samples of the other signals lie from the first's, and where the signals' states do
+//! ([`two_places`], [`four_places`]). Of the registers of vectors, each kernel names four spare ones: the first
+//! takes the inputs, the second what is of no more use at once, the third the inputs of the second of two
+//! steps, and the fourth the outputs of the first, where they have to be kept. ymm15 is the bias of
+//! [`super::super::Small`] for AVX2.
 
 /// The samples of two signals or of four, in vectors of 256 bits, with the instructions that put a half into a vector
 /// and take one out: AVX2's, or those that also know the registers beyond the sixteenth.
@@ -132,7 +135,8 @@ macro_rules! samples_256 {
     };
 }
 
-/// Where the samples of four signals lie: rbx and rbp are the caller's.
+/// Where the samples of four signals and their states lie: rbx and rbp are the caller's. The states take the registers of the
+/// outputs while the sections begin, and those of the inputs while they end.
 macro_rules! four_places {
     (enter) => {
         "mov [rdi + 88], rbx
@@ -140,31 +144,174 @@ macro_rules! four_places {
          mov r8, [rdi + 40]
          mov r9, [rdi + 48]
          mov r10, [rdi + 56]
+         mov r11, [rdi + 352]
+         mov rax, [rdi + 360]
+         mov rbx, [rdi + 368]
+         mov rbp, [rdi + 376]\n"
+    };
+    (begun) => {
+        "mov r11, [rdi + 8]
          mov rax, [rdi + 64]
          mov rbx, [rdi + 72]
          mov rbp, [rdi + 80]\n"
+    };
+    (ending) => {
+        "mov rsi, [rdi + 352]
+         mov r8, [rdi + 360]
+         mov r9, [rdi + 368]
+         mov r10, [rdi + 376]\n"
     };
     (leave) => {
         "mov rbx, [rdi + 88]\nmov rbp, [rdi + 96]\n"
     };
 }
 
+/// Where the samples of two signals and their states lie, which have registers of their own.
+macro_rules! two_places {
+    (enter) => {
+        "mov r8, [rdi + 40]
+         mov r9, [rdi + 64]
+         mov r10, [rdi + 352]
+         mov rax, [rdi + 360]\n"
+    };
+    (begun) => {
+        "mov r11, [rdi + 8]\n"
+    };
+}
+
+/// The states of two signals or of four between the places where they lie, a signal's two numbers side by side, and the
+/// registers, where the first numbers of all signals lie in `$a` and the second ones in `$b`: `begin` takes those that
+/// lie `$from` bytes from the first, the second ones first, as the first ones may go where they were read, and leaves
+/// them in two rows at `$to` too; and `end` brings the next ones back ([`next_states`]). The instructions that put
+/// a half into a vector and take one out are named as in [`samples_256`].
+#[rustfmt::skip] // An instruction a line.
+macro_rules! beside_states {
+    // Two signals, in the low half of a vector or by itself.
+    (two begin, $a:literal $b:literal, $from:expr, $to:expr, [$t:literal $($spare:literal)+]) => {
+        concat!(
+            "vmovupd xmm", $t, ", [r10 + ", $from, "]\n",
+            "vunpckhpd xmm", $b, ", xmm", $t, ", [rax + ", $from, "]\n",
+            "vunpcklpd xmm", $a, ", xmm", $t, ", [rax + ", $from, "]\n",
+            "vmovupd [", $to, "], xmm", $a, "\n",
+            "vmovupd [", $to, " + 16], xmm", $b, "\n"
+        )
+    };
+    (two end, $a:literal $b:literal, $to:tt, [$t:literal $($spare:literal)+]) => {
+        concat!(
+            "vunpcklpd xmm", $t, ", xmm", $a, ", xmm", $b, "\n",
+            next_states!("r10", $t, $to),
+            "vunpckhpd xmm", $t, ", xmm", $a, ", xmm", $b, "\n",
+            next_states!("rax", $t, $to),
+        )
+    };
+    // The same in another part `$part` of a vector `$v`.
+    (
+        two begin $insert:literal $v:literal $part:expr, $a:literal $b:literal, $from:expr, $to:expr,
+        [$t:literal $u:literal $($spare:literal)+]
+    ) => {
+        concat!(
+            beside_states!(two begin, $t $u, $from, $to, [$t $u]),
+            $insert, " ", $v, $a, ", ", $v, $a, ", xmm", $t, ", ", $part, "\n",
+            $insert, " ", $v, $b, ", ", $v, $b, ", xmm", $u, ", ", $part, "\n"
+        )
+    };
+    (
+        two end $extract:literal $v:literal $part:expr, $a:literal $b:literal, $to:tt, [$t:literal $($spare:literal)+]
+    ) => {
+        concat!(
+            "vunpcklpd ", $v, $t, ", ", $v, $a, ", ", $v, $b, "\n",
+            $extract, " xmm", $t, ", ", $v, $t, ", ", $part, "\n",
+            next_states!("r10", $t, $to),
+            "vunpckhpd ", $v, $t, ", ", $v, $a, ", ", $v, $b, "\n",
+            $extract, " xmm", $t, ", ", $v, $t, ", ", $part, "\n",
+            next_states!("rax", $t, $to),
+        )
+    };
+    // Four signals.
+    (
+        four begin $insert:literal, $a:literal $b:literal, $from:expr, $to:expr,
+        [$t:literal $u:literal $($spare:literal)+]
+    ) => {
+        concat!(
+            "vmovupd xmm", $t, ", [r11 + ", $from, "]\n",
+            "vmovupd xmm", $u, ", [rax + ", $from, "]\n",
+            $insert, " ymm", $t, ", ymm", $t, ", [rbx + ", $from, "], 1\n",
+            $insert, " ymm", $u, ", ymm", $u, ", [rbp + ", $from, "], 1\n",
+            "vunpckhpd ymm", $b, ", ymm", $t, ", ymm", $u, "\n",
+            "vunpcklpd ymm", $a, ", ymm", $t, ", ymm", $u, "\n",
+            "vmovupd [", $to, "], ymm", $a, "\n",
+            "vmovupd [", $to, " + 32], ymm", $b, "\n"
+        )
+    };
+    (
+        four end $extract:literal, $a:literal $b:literal, $to:tt, [$t:literal $u:literal $($spare:literal)+]
+    ) => {
+        concat!(
+            "vunpcklpd ymm", $t, ", ymm", $a, ", ymm", $b, "\n",
+            "vmovapd xmm", $u, ", xmm", $t, "\n",
+            next_states!("rsi", $u, $to),
+            $extract, " xmm", $u, ", ymm", $t, ", 1\n",
+            next_states!("r9", $u, $to),
+            "vunpckhpd ymm", $t, ", ymm", $a, ", ymm", $b, "\n",
+            "vmovapd xmm", $u, ", xmm", $t, "\n",
+            next_states!("r8", $u, $to),
+            $extract, " xmm", $u, ", ymm", $t, ", 1\n",
+            next_states!("r10", $u, $to),
+        )
+    };
+    // The same in the high half of a vector of 512 bits.
+    (four end high, $a:literal $b:literal, $to:tt, [$t:literal $u:literal $($spare:literal)+]) => {
+        concat!(
+            "vunpcklpd zmm", $t, ", zmm", $a, ", zmm", $b, "\n",
+            "vextractf64x2 xmm", $u, ", zmm", $t, ", 2\n",
+            next_states!("rsi", $u, $to),
+            "vextractf64x2 xmm", $u, ", zmm", $t, ", 3\n",
+            next_states!("r9", $u, $to),
+            "vunpckhpd zmm", $t, ", zmm", $a, ", zmm", $b, "\n",
+            "vextractf64x2 xmm", $u, ", zmm", $t, ", 2\n",
+            next_states!("r8", $u, $to),
+            "vextractf64x2 xmm", $u, ", zmm", $t, ", 3\n",
+            next_states!("r10", $u, $to),
+        )
+    };
+}
+
+/// A signal's two next states of section `$k` from `$r`, the rest of which is 0, to their place from `$places` on: in direct
+/// form I, whose states they are not all, its last outputs, which are also the last inputs of the section after it,
+/// if there is one; and in the other structures all that a section has, with zeros after them.
+#[rustfmt::skip] // An instruction a line.
+macro_rules! next_states {
+    ($places:literal, $r:literal, (outputs $k:expr; [])) => {
+        concat!("vmovupd [", $places, " + 32*(", $k, ") + 16], xmm", $r, "\n")
+    };
+    ($places:literal, $r:literal, (outputs $k:expr; [$($after:tt)+])) => {
+        concat!(
+            "vmovupd [", $places, " + 32*(", $k, ") + 16], xmm", $r, "\n",
+            "vmovupd [", $places, " + 32*(", $k, ") + 32], xmm", $r, "\n"
+        )
+    };
+    ($places:literal, $r:literal, (both $k:expr; $after:tt)) => {
+        concat!("vmovupd [", $places, " + 32*(", $k, ")], ymm", $r, "\n")
+    };
+}
+
 /// Two signals, and two sections of each, in a vector of 256 bits.
 macro_rules! halves_256 {
-    (each_section, $macro:ident $steps:expr; $vectors:tt; $($marks:tt)+) => {
-        $macro!(halves_256 $steps; $vectors low [high] $vectors "0"; $($marks)+)
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
+        $macro!(halves_256 $spare $steps; $vectors low [high] $vectors "0"; $($marks)+)
     };
-    (begun) => { "64" };
-    (enter) => { "mov r8, [rdi + 40]\nmov r9, [rdi + 64]\n" };
+    (enter) => { two_places!(enter) };
+    (begun) => { two_places!(begun) };
+    (ending) => { "" };
     (leave) => { "" };
+    (begin, low, $($rest:tt)+) => { beside_states!(two begin, $($rest)+) };
+    (begin, high, $($rest:tt)+) => { beside_states!(two begin "vinsertf128" "ymm" "1", $($rest)+) };
+    (end, low, $($rest:tt)+) => { beside_states!(two end, $($rest)+) };
+    (end, high, $($rest:tt)+) => { beside_states!(two end "vextractf128" "ymm" "1", $($rest)+) };
     (load, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" two load, $($rest)+) };
     (zero, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" two zero, $($rest)+) };
     (low, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" two low, $($rest)+) };
     (high, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" two high, $($rest)+) };
-    (take, low, $r:literal, $from:expr) => { concat!("vmovupd xmm", $r, ", [", $from, "]\n") };
-    (take, high, $r:literal, $from:expr) => {
-        concat!("vinsertf128 ymm", $r, ", ymm", $r, ", [", $from, "], 1\n")
-    };
     (bring, low, $r:literal, $to:expr) => { concat!("vmovupd [", $to, "], xmm", $r, "\n") };
     (bring, high, $r:literal, $to:expr) => { concat!("vextractf128 [", $to, "], ymm", $r, ", 1\n") };
     (row_of) => { "16" };
@@ -181,19 +328,21 @@ macro_rules! halves_256 {
 
 /// Four signals in a vector of 256 bits.
 macro_rules! whole_256 {
-    (each_section, $macro:ident $steps:expr; $vectors:tt; $($marks:tt)+) => {
-        $macro!(whole_256 $steps; $vectors all [] $vectors "0"; $($marks)+)
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
+        $macro!(whole_256 $spare $steps; $vectors all [] $vectors "0"; $($marks)+)
     };
-    (begun) => { "128" };
     (enter) => { four_places!(enter) };
+    (begun) => { four_places!(begun) };
+    (ending) => { four_places!(ending) };
     (leave) => { four_places!(leave) };
+    (begin, all, $($rest:tt)+) => { beside_states!(four begin "vinsertf128", $($rest)+) };
+    (end, all, $($rest:tt)+) => { beside_states!(four end "vextractf128", $($rest)+) };
     (load, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" four load, $($rest)+) };
     (zero, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" four zero, $($rest)+) };
     (first, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" four first, $($rest)+) };
     (second, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" four second, $($rest)+) };
     (all, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" four all, $($rest)+) };
     (pair, $($rest:tt)+) => { samples_256!("vinsertf128" "vextractf128" four pair, $($rest)+) };
-    (take, all, $r:literal, $from:expr) => { concat!("vmovupd ymm", $r, ", [", $from, "]\n") };
     (bring, all, $r:literal, $to:expr) => { concat!("vmovupd [", $to, "], ymm", $r, "\n") };
     (row_of) => { "32" };
     (from, all, both) => { "0xFF" };
@@ -279,22 +428,29 @@ macro_rules! told_256 {
             "vmovdqa [rdi + 192 + 32*", $t, "], ymm13\n"
         )
     };
-    ($c:ident tell, (r $t:literal), $part:ident, $of:ident, $to:expr) => { $c!(bring, $part, $t, $to) };
-    ($c:ident tell, (m $t:literal), $part:ident, $of:ident, $to:expr) => {
+    ($c:ident tell, (r $t:literal), $part:ident, $of:ident, $states:tt, $to:expr, $spare:tt) => {
+        $c!(bring, $part, $t, $to)
+    };
+    ($c:ident tell, (m $t:literal), $part:ident, $of:ident, $states:tt, $to:expr, $spare:tt) => {
         concat!("vmovdqa ymm13, [rdi + 192 + 32*", $t, "]\n", $c!(bring, $part, "13", $to))
     };
 }
 
 /// As [`halves_256`], with the 32 registers of AVX-512.
 macro_rules! halves_vl {
-    (each_section, $macro:ident $steps:expr; $vectors:tt; $($marks:tt)+) => {
-        $macro!(halves_vl $steps; $vectors low [high] $vectors "0"; $($marks)+)
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
+        $macro!(halves_vl $spare $steps; $vectors low [high] $vectors "0"; $($marks)+)
     };
     (v) => { "ymm" };
     (row) => { "32" };
-    (begun) => { "64" };
-    (enter) => { halves_256!(enter) };
+    (enter) => { two_places!(enter) };
+    (begun) => { two_places!(begun) };
+    (ending) => { "" };
     (leave) => { "" };
+    (begin, low, $($rest:tt)+) => { beside_states!(two begin, $($rest)+) };
+    (begin, high, $($rest:tt)+) => { beside_states!(two begin "vinsertf64x2" "ymm" "1", $($rest)+) };
+    (end, low, $($rest:tt)+) => { beside_states!(two end, $($rest)+) };
+    (end, high, $($rest:tt)+) => { beside_states!(two end "vextractf64x2" "ymm" "1", $($rest)+) };
     (load, $($rest:tt)+) => { samples_256!("vinsertf64x2" "vextractf64x2" two load, $($rest)+) };
     (zero, $($rest:tt)+) => { samples_256!("vinsertf64x2" "vextractf64x2" two zero, $($rest)+) };
     (low, $($rest:tt)+) => { samples_256!("vinsertf64x2" "vextractf64x2" two low, $($rest)+) };
@@ -311,14 +467,17 @@ macro_rules! halves_vl {
 
 /// As [`whole_256`], with the 32 registers of AVX-512.
 macro_rules! whole_vl {
-    (each_section, $macro:ident $steps:expr; $vectors:tt; $($marks:tt)+) => {
-        $macro!(whole_vl $steps; $vectors all [] $vectors "0"; $($marks)+)
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
+        $macro!(whole_vl $spare $steps; $vectors all [] $vectors "0"; $($marks)+)
     };
     (v) => { "ymm" };
     (row) => { "32" };
-    (begun) => { "128" };
     (enter) => { four_places!(enter) };
+    (begun) => { four_places!(begun) };
+    (ending) => { four_places!(ending) };
     (leave) => { four_places!(leave) };
+    (begin, all, $($rest:tt)+) => { beside_states!(four begin "vinsertf64x2", $($rest)+) };
+    (end, all, $($rest:tt)+) => { beside_states!(four end "vextractf64x2", $($rest)+) };
     (load, $($rest:tt)+) => { samples_256!("vinsertf64x2" "vextractf64x2" four load, $($rest)+) };
     (zero, $($rest:tt)+) => { samples_256!("vinsertf64x2" "vextractf64x2" four zero, $($rest)+) };
     (first, $($rest:tt)+) => { samples_256!("vinsertf64x2" "vextractf64x2" four first, $($rest)+) };
@@ -333,17 +492,26 @@ macro_rules! whole_vl {
 
 /// Two signals, and four sections of each, in a vector of 512 bits.
 macro_rules! quarters_512 {
-    (each_section, $macro:ident $steps:expr; $vectors:tt; $($marks:tt)+) => {
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
         $macro!(
-            quarters_512 $steps; $vectors first_quarter [second_quarter third_quarter fourth_quarter] $vectors "0";
+            quarters_512 $spare $steps; $vectors first_quarter [second_quarter third_quarter fourth_quarter] $vectors "0";
             $($marks)+
         )
     };
     (v) => { "zmm" };
     (row) => { "64" };
-    (begun) => { "64" };
-    (enter) => { "mov r8, [rdi + 40]\nmov r9, [rdi + 64]\nmov eax, 0xAA\nkmovb k2, eax\n" };
+    (enter) => { concat!("mov eax, 0xAA\nkmovb k2, eax\n", two_places!(enter)) };
+    (begun) => { two_places!(begun) };
+    (ending) => { "" };
     (leave) => { "" };
+    (begin, first_quarter, $($rest:tt)+) => { beside_states!(two begin, $($rest)+) };
+    (begin, $quarter:ident, $($rest:tt)+) => {
+        beside_states!(two begin "vinsertf64x2" "zmm" quarter!($quarter), $($rest)+)
+    };
+    (end, first_quarter, $($rest:tt)+) => { beside_states!(two end, $($rest)+) };
+    (end, $quarter:ident, $($rest:tt)+) => {
+        beside_states!(two end "vextractf64x2" "zmm" quarter!($quarter), $($rest)+)
+    };
     // The two inputs in every quarter, of which the last goes before the outputs' first three.
     (load, $x:expr, $y:expr, $at:expr, [$t:literal $u:literal $h:literal $p:literal]) => {
         concat!(
@@ -394,14 +562,25 @@ macro_rules! quarter {
 
 /// Four signals, and two sections of each, in a vector of 512 bits.
 macro_rules! halves_512 {
-    (each_section, $macro:ident $steps:expr; $vectors:tt; $($marks:tt)+) => {
-        $macro!(halves_512 $steps; $vectors low [high] $vectors "0"; $($marks)+)
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
+        $macro!(halves_512 $spare $steps; $vectors low [high] $vectors "0"; $($marks)+)
     };
     (v) => { "zmm" };
     (row) => { "64" };
-    (begun) => { "128" };
     (enter) => { four_places!(enter) };
+    (begun) => { four_places!(begun) };
+    (ending) => { four_places!(ending) };
     (leave) => { four_places!(leave) };
+    (begin, low, $($rest:tt)+) => { beside_states!(four begin "vinsertf64x2", $($rest)+) };
+    (begin, high, $a:literal $b:literal, $from:expr, $to:expr, [$t:literal $u:literal $h:literal $p:literal]) => {
+        concat!(
+            beside_states!(four begin "vinsertf64x2", $t $h, $from, $to, [$t $u $h $p]),
+            "vinsertf64x4 zmm", $a, ", zmm", $a, ", ymm", $t, ", 1\n",
+            "vinsertf64x4 zmm", $b, ", zmm", $b, ", ymm", $h, ", 1\n"
+        )
+    };
+    (end, low, $($rest:tt)+) => { beside_states!(four end "vextractf64x2", $($rest)+) };
+    (end, high, $($rest:tt)+) => { beside_states!(four end high, $($rest)+) };
     // The first half's inputs as those of a vector of 256 bits, and the last vector's outputs above them.
     (load, $x:expr, $y:expr, $at:expr, [$t:literal $u:literal $h:literal $p:literal]) => {
         concat!(
@@ -474,8 +653,28 @@ macro_rules! least {
     };
     (@ $c:ident forget ($t:literal $u:literal), $part:ident, first) => { $c!(take, $part, $t, "rdi + 128") };
     (@ $c:ident forget ($t:literal $u:literal), $part:ident, second) => { $c!(take, $part, $u, "rdi + 128") };
-    (@ $c:ident tell ($t:literal $u:literal), $part:ident, $of:ident, $to:expr) => {
-        concat!($c!(bring, $part, $t, $to), $c!(bring, $part, $u, concat!($to, " + ", $c!(row_of))))
+    // In the end 0 times the section's own states goes to them, which makes them no numbers where a state is not finite.
+    (
+        @ $c:ident tell ($t:literal $u:literal), $part:ident, $of:ident, ($a:literal $b:literal), $to:expr,
+        [$z:literal $($spare:literal)+]
+    ) => {
+        concat!(
+            "vxorpd xmm", $z, ", xmm", $z, ", xmm", $z, "\n",
+            least!(@ $c finite $of ($t $u) ($a $b) $z),
+            $c!(bring, $part, $t, $to), $c!(bring, $part, $u, concat!($to, " + ", $c!(row_of)))
+        )
+    };
+    (@ $c:ident finite both ($t:literal $u:literal) ($a:literal $b:literal) $z:literal) => {
+        concat!(least!(@ $c finite $t $a $z), least!(@ $c finite $u $b $z))
+    };
+    (@ $c:ident finite first ($t:literal $u:literal) ($a:literal $b:literal) $z:literal) => {
+        least!(@ $c finite $t $a $z)
+    };
+    (@ $c:ident finite second ($t:literal $u:literal) ($a:literal $b:literal) $z:literal) => {
+        least!(@ $c finite $u $a $z)
+    };
+    (@ $c:ident finite $t:literal $a:literal $z:literal) => {
+        concat!("vfmadd231pd ", $c!(v), $t, ", ", $c!(v), $a, ", ", $c!(v), $z, "\n")
     };
 }
 
@@ -886,45 +1085,79 @@ macro_rules! back {
     (@ $c:ident $u:literal $to:literal) => { concat!("vmovapd ", $c!(v), $to, ", ", $c!(v), $u, "\n") };
 }
 
-/// Each section in turn begins: the states of the vector where it lies into its part of the registers, between which
+/// Each section in turn begins: its states into its part of the registers of the vector where it lies, between which
 /// all vectors take as many steps as a section lags behind the one before it. The vectors are gone through once
 /// for each part, for as many sections as there are marks.
 macro_rules! begins {
-    ($c:ident $steps:expr; $all:tt $part:ident $parts:tt $vectors:tt $k:expr; ) => { "" };
-    ($c:ident $steps:expr; $all:tt $part:ident [$next:ident $($parts:ident)*] [] $k:expr; $($marks:tt)+) => {
-        begins!($c $steps; $all $next [$($parts)*] $all $k; $($marks)+)
+    ($c:ident $spare:tt $steps:expr; $all:tt $part:ident $parts:tt $vectors:tt $k:expr; ) => { "" };
+    ($c:ident $spare:tt $steps:expr; $all:tt $part:ident [$next:ident $($parts:ident)*] [] $k:expr; $($marks:tt)+) => {
+        begins!($c $spare $steps; $all $next [$($parts)*] $all $k; $($marks)+)
     };
     (
-        $c:ident $steps:expr; $all:tt $part:ident $parts:tt
-        [(($($r:literal $row:literal),+) ($($kept:literal)+) $told:tt $of:ident) $($vectors:tt)*] $k:expr;
+        $c:ident $spare:tt $steps:expr; $all:tt $part:ident $parts:tt
+        [($states:tt $told:tt $of:ident) $($vectors:tt)*] $k:expr;
         $mark:tt $($marks:tt)*
     ) => {
         concat!(
-            $($c!(take, $part, $r, concat!("rdi + 384 + ", $c!(begun), "*(", $k, ") + ", $c!(row_of), "*", $row)),)+
+            take_section!($c $part $k; $states $spare),
             $c!(forget, $told, $part, $of),
             between!($steps; $($marks)*),
-            begins!($c $steps; $all $part $parts [$($vectors)*] concat!($k, "+1"); $($marks)*),
+            begins!($c $spare $steps; $all $part $parts [$($vectors)*] concat!($k, "+1"); $($marks)*),
         )
     };
 }
 
-/// Each section in turn ends: its two states and what tells of it from its part of the registers to its place.
+/// The states of section `$k` into its part of their registers: the two that a section has, or four in direct form I.
+macro_rules! take_section {
+    ($c:ident $part:ident $k:expr; [($a:literal $b:literal)] $spare:tt) => {
+        $c!(
+            begin, $part, $a $b, concat!("32*(", $k, ")"),
+            concat!("rdi + 384 + 4*", $c!(row_of), "*(", $k, ")"), $spare
+        )
+    };
+    ($c:ident $part:ident $k:expr; [$inputs:tt ($a:literal $b:literal)] $spare:tt) => {
+        concat!(
+            take_section!($c $part $k; [$inputs] $spare),
+            $c!(
+                begin, $part, $a $b, concat!("32*(", $k, ") + 16"),
+                concat!("rdi + 384 + 4*", $c!(row_of), "*(", $k, ") + 2*", $c!(row_of)), $spare
+            ),
+        )
+    };
+}
+
+/// Each section in turn ends: its next states from its part of the registers to their place, and what tells of it.
 macro_rules! ends {
-    ($c:ident $steps:expr; $all:tt $part:ident $parts:tt $vectors:tt $k:expr; ) => { "" };
-    ($c:ident $steps:expr; $all:tt $part:ident [$next:ident $($parts:ident)*] [] $k:expr; $($marks:tt)+) => {
-        ends!($c $steps; $all $next [$($parts)*] $all $k; $($marks)+)
+    ($c:ident $spare:tt $steps:expr; $all:tt $part:ident $parts:tt $vectors:tt $k:expr; ) => { "" };
+    ($c:ident $spare:tt $steps:expr; $all:tt $part:ident [$next:ident $($parts:ident)*] [] $k:expr; $($marks:tt)+) => {
+        ends!($c $spare $steps; $all $next [$($parts)*] $all $k; $($marks)+)
     };
     (
-        $c:ident $steps:expr; $all:tt $part:ident $parts:tt
-        [(($($r:literal $row:literal),+) ($a:literal $b:literal) $told:tt $of:ident) $($vectors:tt)*] $k:expr;
+        $c:ident $spare:tt $steps:expr; $all:tt $part:ident $parts:tt
+        [($states:tt $told:tt $of:ident) $($vectors:tt)*] $k:expr;
         $mark:tt $($marks:tt)*
     ) => {
         concat!(
-            $c!(bring, $part, $a, concat!("rdi + 384 + ", $c!(begun), "*(", $k, ")")),
-            $c!(bring, $part, $b, concat!("rdi + 384 + ", $c!(begun), "*(", $k, ") + ", $c!(row_of))),
-            $c!(tell, $told, $part, $of, concat!("rdi + 384 + ", $c!(begun), "*(", $k, ") + 2*", $c!(row_of))),
+            leave_section!($c $part $told $of $k; $states $spare [$($marks)*]),
             between!($steps; $($marks)*),
-            ends!($c $steps; $all $part $parts [$($vectors)*] concat!($k, "+1"); $($marks)*),
+            ends!($c $spare $steps; $all $part $parts [$($vectors)*] concat!($k, "+1"); $($marks)*),
+        )
+    };
+}
+
+/// The next states of section `$k` to their place, before that of the section after it, if there is a mark for one, and
+/// what tells of them to its own.
+macro_rules! leave_section {
+    ($c:ident $part:ident $told:tt $of:ident $k:expr; [($a:literal $b:literal)] $spare:tt $after:tt) => {
+        leave_section!(@ $c $part $told $of $k; $a $b, (both $k; $after), $spare)
+    };
+    ($c:ident $part:ident $told:tt $of:ident $k:expr; [$inputs:tt ($a:literal $b:literal)] $spare:tt $after:tt) => {
+        leave_section!(@ $c $part $told $of $k; $a $b, (outputs $k; $after), $spare)
+    };
+    (@ $c:ident $part:ident $told:tt $of:ident $k:expr; $a:literal $b:literal, $to:tt, $spare:tt) => {
+        concat!(
+            $c!(end, $part, $a $b, $to, $spare),
+            $c!(tell, $told, $part, $of, ($a $b), concat!("rdi + 1408 + 2*", $c!(row_of), "*(", $k, ")"), $spare),
         )
     };
 }
@@ -943,9 +1176,9 @@ macro_rules! between {
 /// one before it, with as many marks, and in how many steps the registers go round, with how the samples of each
 /// come; the places that tell of small states where all sections run, with what is kept of them there, and where
 /// not all do; the spare registers, and for each vector those that hold coefficients; the registers that start at
-/// 0 and their lists; for each vector the registers that take a section's states as it begins, with the states'
-/// places, those of the two states that are kept as it ends, and what tells of it, of both its states or of the
-/// first or the second of two vectors; and a mark for each section.
+/// 0 and their lists; for each vector the registers that take a section's states as it begins and hold them as it
+/// ends, a pair, or in direct form I one of the last inputs and one of the last outputs, and what tells of it, of
+/// both its states or of the first or the second of two vectors; and a mark for each section.
 macro_rules! signals {
     (
         $name:ident: $c:ident $step:ident $out:ident $n:tt,
@@ -961,7 +1194,6 @@ macro_rules! signals {
         unsafe extern "sysv64" fn $name(call: *const super::several::Call) {
             naked_asm!(
                 "mov rsi, [rdi]",
-                "mov r11, [rdi + 8]",
                 "mov rdx, [rdi + 16]",
                 $c!(enter),
                 $c!(constants),
@@ -972,7 +1204,7 @@ macro_rules! signals {
                 $($c!(clear, $told),)+
                 $($c!(clear, $ramp),)+
                 $c!(
-                    each_section, begins concat!(
+                    each_section, begins [$t $u $h $p] concat!(
                         single!(
                             $c $step load $u (none $n [$t $u $h $p] [$($held)+] [$($ramp)+]) "0";
                             [$($list)+]; $($lags)+
@@ -981,6 +1213,7 @@ macro_rules! signals {
                     );
                     $vectors; $($section)+
                 ),
+                $c!(begun),
                 "mov rcx, [rdi + 24]",
                 "test rcx, rcx",
                 "jz 5f",
@@ -1005,8 +1238,9 @@ macro_rules! signals {
                 "jnz 6b",
                 "7:",
                 $merged,
+                $c!(ending),
                 $c!(
-                    each_section, ends concat!(
+                    each_section, ends [$t $u $h $p] concat!(
                         single!(
                             $c $step zero $u ($out $n [$t $u $h $p] [$($held)+] [$($ramp)+]) "0";
                             [$($list)+]; $($lags)+
@@ -1062,7 +1296,7 @@ macro_rules! direct_in_1 {
         zeros: "0, 1, 2, 3, 4, 5",
         lists: [("5" "4" "3" "2" "1" "0")],
         vectors: [
-            (("4" "0", "5" "1", "0" "2", "1" "3") ("0" "1") $p0 both)
+            ([("4" "5") ("0" "1")] $p0 both)
         ],
         sections: $section
     );)+ };
@@ -1109,8 +1343,8 @@ macro_rules! direct_in_2 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11",
         lists: [("11" "10" "9" "8" "7" "6" "5" "4" "3" "2" "1" "0")],
         vectors: [
-            (("10" "0", "11" "1", "0" "2", "1" "3") ("0" "1") $p0 first)
-            (("4" "0", "5" "1", "6" "2", "7" "3") ("6" "7") $p1 second)
+            ([("10" "11") ("0" "1")] $p0 first)
+            ([("4" "5") ("6" "7")] $p1 second)
         ],
         sections: $section
     );)+ };
@@ -1151,9 +1385,9 @@ macro_rules! direct_in_3 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11",
         lists: [("11" "10" "9" "8" "7" "6" "5" "4" "3" "2" "1" "0")],
         vectors: [
-            (("10" "0", "11" "1", "0" "2", "1" "3") ("0" "1") $p0 first)
-            (("2" "0", "3" "1", "4" "2", "5" "3") ("4" "5") $p1 second)
-            (("6" "0", "7" "1", "8" "2", "9" "3") ("8" "9") $p2 both)
+            ([("10" "11") ("0" "1")] $p0 first)
+            ([("2" "3") ("4" "5")] $p1 second)
+            ([("6" "7") ("8" "9")] $p2 both)
         ],
         sections: $section
     );)+ };
@@ -1194,10 +1428,10 @@ macro_rules! direct_in_4 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15",
         lists: [("15" "14" "13" "12" "11" "10" "9" "8" "7" "6" "5" "4" "3" "2" "1" "0")],
         vectors: [
-            (("14" "0", "15" "1", "0" "2", "1" "3") ("0" "1") $p0 first)
-            (("2" "0", "3" "1", "4" "2", "5" "3") ("4" "5") $p1 second)
-            (("6" "0", "7" "1", "8" "2", "9" "3") ("8" "9") $p2 first)
-            (("10" "0", "11" "1", "12" "2", "13" "3") ("12" "13") $p3 second)
+            ([("14" "15") ("0" "1")] $p0 first)
+            ([("2" "3") ("4" "5")] $p1 second)
+            ([("6" "7") ("8" "9")] $p2 first)
+            ([("10" "11") ("12" "13")] $p3 second)
         ],
         sections: $section
     );)+ };
@@ -1240,7 +1474,7 @@ macro_rules! transposed_in_1 {
         zeros: "0, 1, 2, 3",
         lists: [("0" "1" "2" "3")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
+            ([("0" "1")] $p0 both)
         ],
         sections: $section
     );)+ };
@@ -1282,8 +1516,8 @@ macro_rules! transposed_in_2 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7",
         lists: [("0" "1" "2" "3") ("4" "5" "6" "7")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
-            (("4" "0", "5" "1") ("4" "5") $p1 both)
+            ([("0" "1")] $p0 both)
+            ([("4" "5")] $p1 both)
         ],
         sections: $section
     );)+ };
@@ -1319,9 +1553,9 @@ macro_rules! transposed_in_3 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7, 8",
         lists: [("0" "1" "2") ("3" "4" "5") ("6" "7" "8")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
-            (("3" "0", "4" "1") ("3" "4") $p1 both)
-            (("6" "0", "7" "1") ("6" "7") $p2 both)
+            ([("0" "1")] $p0 both)
+            ([("3" "4")] $p1 both)
+            ([("6" "7")] $p2 both)
         ],
         sections: $section
     );)+ };
@@ -1357,10 +1591,10 @@ macro_rules! transposed_in_4 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11",
         lists: [("0" "1" "2") ("3" "4" "5") ("6" "7" "8") ("9" "10" "11")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
-            (("3" "0", "4" "1") ("3" "4") $p1 both)
-            (("6" "0", "7" "1") ("6" "7") $p2 both)
-            (("9" "0", "10" "1") ("9" "10") $p3 both)
+            ([("0" "1")] $p0 both)
+            ([("3" "4")] $p1 both)
+            ([("6" "7")] $p2 both)
+            ([("9" "10")] $p3 both)
         ],
         sections: $section
     );)+ };
@@ -1397,7 +1631,7 @@ macro_rules! variable_in_1 {
         zeros: "0, 1, 2, 3",
         lists: [("2" "3")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
+            ([("0" "1")] $p0 both)
         ],
         sections: $section
     );)+ };
@@ -1433,8 +1667,8 @@ macro_rules! variable_in_2 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7",
         lists: [("4" "5") ("6" "7")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
-            (("2" "0", "3" "1") ("2" "3") $p1 both)
+            ([("0" "1")] $p0 both)
+            ([("2" "3")] $p1 both)
         ],
         sections: $section
     );)+ };
@@ -1470,9 +1704,9 @@ macro_rules! variable_in_3 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7, 8",
         lists: [("6") ("7") ("8")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
-            (("2" "0", "3" "1") ("2" "3") $p1 both)
-            (("4" "0", "5" "1") ("4" "5") $p2 both)
+            ([("0" "1")] $p0 both)
+            ([("2" "3")] $p1 both)
+            ([("4" "5")] $p2 both)
         ],
         sections: $section
     );)+ };
@@ -1508,10 +1742,10 @@ macro_rules! variable_in_4 {
         zeros: "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11",
         lists: [("8") ("9") ("10") ("11")],
         vectors: [
-            (("0" "0", "1" "1") ("0" "1") $p0 both)
-            (("2" "0", "3" "1") ("2" "3") $p1 both)
-            (("4" "0", "5" "1") ("4" "5") $p2 both)
-            (("6" "0", "7" "1") ("6" "7") $p3 both)
+            ([("0" "1")] $p0 both)
+            ([("2" "3")] $p1 both)
+            ([("4" "5")] $p2 both)
+            ([("6" "7")] $p3 both)
         ],
         sections: $section
     );)+ };

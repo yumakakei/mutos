@@ -41,7 +41,7 @@ pub use bins::Bins;
 pub use cascade::Cascade;
 pub use paths::{Down, Paths, Rows, Up, halves};
 pub use set::Set;
-pub use signals::Signals;
+pub use signals::{Signal, Signals};
 pub use stages::{Inputs, Stage, Stages};
 pub use windowed::Windowed;
 
@@ -62,6 +62,9 @@ pub struct Small {
 }
 
 impl Small {
+    /// The bit of each half that tells.
+    pub const TOLD: u64 = 1 << 62 | 1 << 30;
+
     /// Of a rule's threshold; none where the kernels take none as great.
     pub fn of(threshold: f64) -> Option<Self> {
         // A threshold that is not above 0 makes no state small.
@@ -81,11 +84,21 @@ impl Small {
     /// any. One that is not finite has a high half of at least 0x7FF00000, from which a threshold of at most 1, whose own
     /// is at most 0x3FF00000, leaves 2³⁰ or more, so that bit 30 is set.
     pub fn clears(self, gathered: u64) -> bool {
-        self.threshold <= 1.0 && gathered & (1 << 62 | 1 << 30) == 0
+        self.threshold <= 1.0 && gathered & Self::TOLD == 0
     }
 
-    /// Whether the low half of what is gathered tells of a small state.
+    /// Whether either half of what is gathered tells of a small state.
     pub fn tells(self, gathered: u64) -> bool {
-        self.threshold > 0.0 && gathered >> 30 & 1 == 1
+        self.threshold > 0.0 && gathered & Self::TOLD != 0
+    }
+
+    /// Whether the least magnitude of a state over some samples tells of a small one, or is no number, which the kernels that
+    /// keep such magnitudes make of it where the state is not finite in the end.
+    #[expect(
+        clippy::neg_cmp_op_on_partial_ord,
+        reason = "what is no number is not above the threshold either"
+    )]
+    pub fn least_tells(self, least: f64) -> bool {
+        !(least >= self.threshold)
     }
 }

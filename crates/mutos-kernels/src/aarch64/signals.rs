@@ -14,8 +14,9 @@
 //! its front goes to its end: [`around`] makes as many steps of a list as bring every register back, and
 //! [`single`] one step, after which the registers move back.
 //!
-//! x0 the call, x1 and x9 the signals' inputs, x2 and x10 their outputs, x3 the coefficients and x8 the steps;
-//! v24, v25 and v20 to v23 what tells of small states, v26 the bias, and v27 to v31 of use within a step.
+//! x0 the call, x1 and x9 the signals' inputs, x2 and x10 their outputs, x4 and x5 their states, x3 the coefficients
+//! and x8 the steps; v24, v25 and v20 to v23 what tells of small states, v26 the bias, and v27 to v31 of use
+//! within a step.
 
 use core::arch::naked_asm;
 
@@ -312,12 +313,9 @@ macro_rules! back {
 /// steps as a section lags behind the one before it; for as many sections as there are marks.
 macro_rules! begins {
     ($steps:expr; [$($vectors:tt)*] $k:expr; ) => { "" };
-    ($steps:expr;
-        [(($($r:literal $row:literal),+) ($($kept:literal)+) $told:literal $of:ident) $($vectors:tt)*] $k:expr;
-        $mark:tt $($marks:tt)*
-    ) => {
+    ($steps:expr; [($states:tt $told:literal $of:ident) $($vectors:tt)*] $k:expr; $mark:tt $($marks:tt)*) => {
         concat!(
-            $("ldr q", $r, ", [x0, #(384 + 64*(", $k, ") + 16*", $row, ")]\n",)+
+            take_section!($k; $states),
             forget!($told, $of),
             between!($steps; $($marks)*),
             begins!($steps; [$($vectors)*] concat!($k, "+1"); $($marks)*),
@@ -325,19 +323,66 @@ macro_rules! begins {
     };
 }
 
-/// Each section in turn ends: its two states and what tells of it to its place.
+/// The states of section `$k`, two or in direct form I four, a signal's two numbers of each pair side by side, into
+/// registers, the first numbers of both signals into one and the second ones into the other; and into its rows
+/// in the call, where they stay.
+macro_rules! take_section {
+    ($k:expr; [$pair:tt]) => { take_section!(@ $k; $pair "0") };
+    ($k:expr; [$inputs:tt $outputs:tt]) => {
+        concat!(take_section!(@ $k; $inputs "0"), take_section!(@ $k; $outputs "16"))
+    };
+    (@ $k:expr; ($a:literal $b:literal) $from:literal) => {
+        concat!(
+            "ldr q", $a, ", [x4, #(32*(", $k, ") + ", $from, ")]\n",
+            "ldr q27, [x5, #(32*(", $k, ") + ", $from, ")]\n",
+            "zip2 v", $b, ".2d, v", $a, ".2d, v27.2d\n",
+            "zip1 v", $a, ".2d, v", $a, ".2d, v27.2d\n",
+            "stp q", $a, ", q", $b, ", [x0, #(384 + 64*(", $k, ") + 2*", $from, ")]\n",
+        )
+    };
+}
+
+/// Each section in turn ends: its next states to their place, before that of the section after it, if there is a mark for
+/// one, and what tells of them to its own.
 macro_rules! ends {
     ($steps:expr; [$($vectors:tt)*] $k:expr; ) => { "" };
-    ($steps:expr;
-        [(($($r:literal $row:literal),+) ($a:literal $b:literal) $told:literal $of:ident) $($vectors:tt)*] $k:expr;
-        $mark:tt $($marks:tt)*
-    ) => {
+    ($steps:expr; [($states:tt $told:literal $of:ident) $($vectors:tt)*] $k:expr; $mark:tt $($marks:tt)*) => {
         concat!(
-            "str q", $a, ", [x0, #(384 + 64*(", $k, "))]\n",
-            "str q", $b, ", [x0, #(400 + 64*(", $k, "))]\n",
-            "str q", $told, ", [x0, #(416 + 64*(", $k, "))]\n",
+            leave_section!($k; $states [$($marks)*]),
+            "str q", $told, ", [x0, #(1408 + 32*(", $k, "))]\n",
             between!($steps; $($marks)*),
             ends!($steps; [$($vectors)*] concat!($k, "+1"); $($marks)*),
+        )
+    };
+}
+
+/// The next states of section `$k` to their place: in direct form I its last outputs, which are also the last inputs of the
+/// section after it, if there is one; and in the other structures all that a section has, with zeros after them.
+macro_rules! leave_section {
+    ($k:expr; [($a:literal $b:literal)] $after:tt) => {
+        concat!(
+            leave_section!(@ $a $b),
+            "str q27, [x4, #(32*(", $k, "))]\nstp xzr, xzr, [x4, #(32*(", $k, ") + 16)]\n",
+            "str q28, [x5, #(32*(", $k, "))]\nstp xzr, xzr, [x5, #(32*(", $k, ") + 16)]\n",
+        )
+    };
+    ($k:expr; [$inputs:tt ($a:literal $b:literal)] []) => {
+        concat!(
+            leave_section!(@ $a $b),
+            "str q27, [x4, #(32*(", $k, ") + 16)]\nstr q28, [x5, #(32*(", $k, ") + 16)]\n",
+        )
+    };
+    ($k:expr; [$inputs:tt ($a:literal $b:literal)] [$($after:tt)+]) => {
+        concat!(
+            leave_section!(@ $a $b),
+            "stp q27, q27, [x4, #(32*(", $k, ") + 16)]\nstp q28, q28, [x5, #(32*(", $k, ") + 16)]\n",
+        )
+    };
+    // The two numbers of each signal side by side.
+    (@ $a:literal $b:literal) => {
+        concat!(
+            "zip1 v27.2d, v", $a, ".2d, v", $b, ".2d\n",
+            "zip2 v28.2d, v", $a, ".2d, v", $b, ".2d\n",
         )
     };
 }
@@ -364,9 +409,9 @@ macro_rules! forget {
 
 /// One kernel: its step; as many marks as a section lags behind the one before it, and as there are steps in which the
 /// registers go round; the registers that tell of small states, those that start at 0, and their lists; for
-/// each vector the registers that take its section's states as it begins, with the states' places, those of
-/// the two states that are kept as it ends, and what tells of it, of both its states or of the first or the
-/// second of two vectors; and a mark for each section.
+/// each vector the registers that take its section's states as it begins and hold them as it ends, a pair, or in
+/// direct form I one of the last inputs and one of the last outputs, and what tells of it, of both its states
+/// or of the first or the second of two vectors; and a mark for each section.
 macro_rules! signals {
     (
         $name:ident: $step:ident, lag: ($($lags:tt)+), period: ($($marks:tt)+), told: [$($told:literal)+],
@@ -382,6 +427,7 @@ macro_rules! signals {
                 "ldr x3, [x0, #16]",
                 "ldr x9, [x0, #40]",
                 "ldr x10, [x0, #64]",
+                "ldp x4, x5, [x0, #352]",
                 "add x9, x1, x9",
                 "add x10, x2, x10",
                 "ldr q26, [x0, #128]",
@@ -423,7 +469,7 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5",
     lists: [("5" "4" "3" "2" "1" "0")],
     vectors: [
-        (("4" "0", "5" "1", "0" "2", "1" "3") ("0" "1") "24" both)
+        ([("4" "5") ("0" "1")] "24" both)
     ],
     sections: (1)
 );
@@ -432,8 +478,8 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5, 6, 7",
     lists: [("7" "6" "5" "4" "3" "2" "1" "0")],
     vectors: [
-        (("6" "0", "7" "1", "0" "2", "1" "3") ("0" "1") "24" first)
-        (("2" "0", "3" "1", "4" "2", "5" "3") ("4" "5") "24" second)
+        ([("6" "7") ("0" "1")] "24" first)
+        ([("2" "3") ("4" "5")] "24" second)
     ],
     sections: (1 1)
 );
@@ -442,9 +488,9 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19",
     lists: [("19" "18" "17" "16" "7" "6" "5" "4" "3" "2" "1" "0")],
     vectors: [
-        (("18" "0", "19" "1", "0" "2", "1" "3") ("0" "1") "24" first)
-        (("2" "0", "3" "1", "4" "2", "5" "3") ("4" "5") "24" second)
-        (("6" "0", "7" "1", "16" "2", "17" "3") ("16" "17") "25" both)
+        ([("18" "19") ("0" "1")] "24" first)
+        ([("2" "3") ("4" "5")] "24" second)
+        ([("6" "7") ("16" "17")] "25" both)
     ],
     sections: (1 1 1)
 );
@@ -453,10 +499,10 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23",
     lists: [("23" "22" "21" "20" "19" "18" "17" "16" "7" "6" "5" "4" "3" "2" "1" "0")],
     vectors: [
-        (("22" "0", "23" "1", "0" "2", "1" "3") ("0" "1") "24" first)
-        (("2" "0", "3" "1", "4" "2", "5" "3") ("4" "5") "24" second)
-        (("6" "0", "7" "1", "16" "2", "17" "3") ("16" "17") "25" first)
-        (("18" "0", "19" "1", "20" "2", "21" "3") ("20" "21") "25" second)
+        ([("22" "23") ("0" "1")] "24" first)
+        ([("2" "3") ("4" "5")] "24" second)
+        ([("6" "7") ("16" "17")] "25" first)
+        ([("18" "19") ("20" "21")] "25" second)
     ],
     sections: (1 1 1 1)
 );
@@ -465,7 +511,7 @@ signals!(
     zeros: "0, 1, 2",
     lists: [("0" "1" "2")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
+        ([("0" "1")] "20" both)
     ],
     sections: (1)
 );
@@ -474,8 +520,8 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5",
     lists: [("0" "1" "2") ("3" "4" "5")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
-        (("3" "0", "4" "1") ("3" "4") "21" both)
+        ([("0" "1")] "20" both)
+        ([("3" "4")] "21" both)
     ],
     sections: (1 1)
 );
@@ -484,9 +530,9 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5, 6, 7, 16",
     lists: [("0" "1" "2") ("3" "4" "5") ("6" "7" "16")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
-        (("3" "0", "4" "1") ("3" "4") "21" both)
-        (("6" "0", "7" "1") ("6" "7") "22" both)
+        ([("0" "1")] "20" both)
+        ([("3" "4")] "21" both)
+        ([("6" "7")] "22" both)
     ],
     sections: (1 1 1)
 );
@@ -495,10 +541,10 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19",
     lists: [("0" "1" "2") ("3" "4" "5") ("6" "7" "16") ("17" "18" "19")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
-        (("3" "0", "4" "1") ("3" "4") "21" both)
-        (("6" "0", "7" "1") ("6" "7") "22" both)
-        (("17" "0", "18" "1") ("17" "18") "23" both)
+        ([("0" "1")] "20" both)
+        ([("3" "4")] "21" both)
+        ([("6" "7")] "22" both)
+        ([("17" "18")] "23" both)
     ],
     sections: (1 1 1 1)
 );
@@ -507,7 +553,7 @@ signals!(
     zeros: "0, 1, 16",
     lists: [("16")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
+        ([("0" "1")] "20" both)
     ],
     sections: (1)
 );
@@ -516,8 +562,8 @@ signals!(
     zeros: "0, 1, 2, 3, 16, 17",
     lists: [("16") ("17")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
-        (("2" "0", "3" "1") ("2" "3") "21" both)
+        ([("0" "1")] "20" both)
+        ([("2" "3")] "21" both)
     ],
     sections: (1 1)
 );
@@ -526,9 +572,9 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5, 16, 17, 18",
     lists: [("16") ("17") ("18")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
-        (("2" "0", "3" "1") ("2" "3") "21" both)
-        (("4" "0", "5" "1") ("4" "5") "22" both)
+        ([("0" "1")] "20" both)
+        ([("2" "3")] "21" both)
+        ([("4" "5")] "22" both)
     ],
     sections: (1 1 1)
 );
@@ -537,10 +583,10 @@ signals!(
     zeros: "0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19",
     lists: [("16") ("17") ("18") ("19")],
     vectors: [
-        (("0" "0", "1" "1") ("0" "1") "20" both)
-        (("2" "0", "3" "1") ("2" "3") "21" both)
-        (("4" "0", "5" "1") ("4" "5") "22" both)
-        (("6" "0", "7" "1") ("6" "7") "23" both)
+        ([("0" "1")] "20" both)
+        ([("2" "3")] "21" both)
+        ([("4" "5")] "22" both)
+        ([("6" "7")] "23" both)
     ],
     sections: (1 1 1 1)
 );

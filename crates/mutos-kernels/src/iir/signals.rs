@@ -11,14 +11,16 @@
 //! for the one before it, but no signal waits for another, so that a vector holds the same operation of all
 //! of them. What the signals are, the channels of any layout or sounds of their own, makes no difference.
 
+use std::collections::TryReserveError;
 use std::ops::Range;
 
-use super::run::{Filter, plain};
-use super::{MOST, Plan, SIDE_BY_SIDE};
-use crate::arch;
-use crate::cascade::{CHUNK, Rules};
+use super::run::{Filter, turn};
+use super::{COEFFICIENTS, Plan, SIDE_BY_SIDE, Structure};
+use crate::arch::{self, Signal};
+use crate::cascade::CHUNK;
 use crate::flush::Flush;
-use crate::scratch::Scratch;
+use crate::level::Level;
+use crate::scratch::{Kept, Room, Scratch};
 
 impl Filter {
     /// Takes as many signals as there are filters, each through its own by the same plan, and writes the outputs of
@@ -57,46 +59,69 @@ impl Filter {
         }
     }
 
-    /// Some sections over the samples in place, by the portable form with the rules.
-    fn again(&mut self, plan: &Plan, sections: &Range<usize>, samples: &mut [f64], flush: Flush) {
-        let rules = &mut Rules {
-            flush,
-            resets: &mut self.resets,
-        };
-        plain(
-            plan,
-            sections.clone(),
-            &mut self.states[sections.clone()],
-            samples,
-            rules,
-        );
+    /// [`Filter::plainly`] for one signal beside others that the kernels have taken: no part of the functions that call it, whose
+    /// usual way needs none of it.
+    #[inline(never)]
+    fn again(&mut self, plan: &Plan, sections: &Range<usize>, inputs: &[f64], outputs: Room<'_>, flush: Flush) {
+        self.plainly(plan, sections, inputs, outputs, flush);
+    }
+}
+
+/// The most sections that go side by side where the signals do: as many as there are kernels for, and fewer for the
+/// blocks that are too short for these.
+const MOST: [usize; 2] = [arch::Signals::SECTIONS, 4];
+
+/// A plan's kernels for one number of signals side by side.
+#[derive(Debug)]
+pub(super) struct Several {
+    /// With as many sections as [`MOST`] has, where that makes a difference.
+    layouts: [Option<arch::Signals>; MOST.len()],
+    /// The fewest samples that one of them serves.
+    fewest: usize,
+}
+
+impl Several {
+    pub(super) const NONE: Self = Self {
+        layouts: [const { None }; MOST.len()],
+        fewest: usize::MAX,
+    };
+
+    /// For sections of these coefficients in `structure` at `level`.
+    pub(super) fn new(
+        level: Level,
+        structure: Structure,
+        signals: usize,
+        coefficients: &[[f64; COEFFICIENTS]],
+    ) -> Result<Self, TryReserveError> {
+        let mut several = Self::NONE;
+        for (index, (layout, most)) in several.layouts.iter_mut().zip(MOST).enumerate() {
+            if index == 0 || coefficients.len() > most {
+                *layout = arch::Signals::new(level, structure, signals, most, coefficients)?;
+                let fewest = layout.as_ref().map_or(usize::MAX, arch::Signals::fewest);
+                several.fewest = several.fewest.min(fewest);
+            }
+        }
+        Ok(several)
+    }
+
+    /// The first that serves blocks of so many samples.
+    fn serving(&self, samples: usize) -> Option<&arch::Signals> {
+        self.layouts
+            .iter()
+            .flatten()
+            .find(|kernels| samples >= kernels.fewest())
     }
 }
 
 impl Plan {
-    /// The kernels for the next signals of this length where so many are left, and how many these take: the fewest
-    /// that take them all, or else the most, but none of which half the lanes or more would hold no signal; none
-    /// where one signal at a time takes less time.
-    fn side_by_side(&self, left: usize, length: usize) -> Option<(usize, &Layouts)> {
-        let mut taken: Option<(usize, &Layouts)> = None;
-        for (width, layouts) in SIDE_BY_SIDE.into_iter().zip(&self.several) {
-            if width < 2 * left
-                && taken.is_none_or(|(width, _)| width < left)
-                && serving(layouts, length.min(CHUNK)).is_some()
-            {
-                taken = Some((width, layouts));
-            }
-        }
-        taken
+    /// The kernels for the next signals of this length where so many are left, and how many these take: the most that
+    /// serve them, but none of which half the lanes or more would hold no signal; none where one signal at a time
+    /// takes less time.
+    fn side_by_side(&self, left: usize, length: usize) -> Option<(usize, &Several)> {
+        let samples = length.min(CHUNK);
+        let mut each = SIDE_BY_SIDE.into_iter().zip(&self.several).rev();
+        each.find(|&(width, several)| width < 2 * left && samples >= several.fewest)
     }
-}
-
-/// The kernels for one number of signals, with as many sections side by side as [`MOST`] has.
-type Layouts = [Option<arch::Signals>; MOST.len()];
-
-/// The first of these that serves blocks of so many samples.
-fn serving(layouts: &Layouts, samples: usize) -> Option<&arch::Signals> {
-    layouts.iter().flatten().find(|kernels| kernels.serves(samples))
 }
 
 /// At most W signals through the plan's sections by the kernels for W, some of which serve the first [`CHUNK`] samples,
@@ -104,7 +129,7 @@ fn serving(layouts: &Layouts, samples: usize) -> Option<&arch::Signals> {
 fn beside<const W: usize>(
     filters: &mut [Filter],
     plan: &Plan,
-    layouts: &Layouts,
+    kernels: &Several,
     inputs: &[&[f64]],
     outputs: &mut [&mut [f64]],
     flush: Flush,
@@ -113,30 +138,69 @@ fn beside<const W: usize>(
         filter.begin(plan);
     }
     let length = inputs[0].len();
-    for from in (0..length).step_by(CHUNK) {
+    let mut from = 0;
+    while from < length {
         let chunk = from..length.min(from + CHUNK);
-        let Some(kernels) = serving(layouts, chunk.len()) else {
-            // The last samples, too few for the kernels to take less time.
-            for ((filter, input), output) in filters.iter_mut().zip(inputs).zip(&mut *outputs) {
-                filter.run(plan, &input[chunk.clone()], &mut output[chunk.clone()], flush);
+        from = chunk.end;
+        match kernels.serving(chunk.len()) {
+            Some(kernels) if filters.len() == W && kernels.groups() == 1 => {
+                one_group::<W>(filters, plan, kernels, inputs, outputs, &chunk, flush);
             }
-            continue;
-        };
-        if filters.len() == W && kernels.groups() == 1 {
-            let inputs: [&[f64]; W] = core::array::from_fn(|w| &inputs[w][chunk.clone()]);
-            let mut given = outputs.iter_mut().map(|output| &mut output[chunk.clone()]);
-            let mut outputs: [&mut [f64]; W] = core::array::from_fn(|_| given.next().unwrap_or_default());
-            sections_of(filters, plan, kernels, 0, &inputs, &mut outputs, flush);
-        } else {
-            in_groups::<W>(filters, plan, kernels, inputs, outputs, &chunk, flush);
+            Some(kernels) => in_groups::<W>(filters, plan, kernels, inputs, outputs, &chunk, flush),
+            None => {
+                // The last samples, too few for the kernels to take less time.
+                for ((filter, input), output) in filters.iter_mut().zip(inputs).zip(&mut *outputs) {
+                    filter.run(plan, &input[chunk.clone()], &mut output[chunk.clone()], flush);
+                }
+            }
         }
     }
 }
 
-/// These samples of at most W signals through one group of the plan's sections after another. Where there are fewer
-/// signals, zeros go beside them, and their outputs nowhere.
+/// These samples of W signals through all of the plan's sections at once.
+fn one_group<const W: usize>(
+    filters: &mut [Filter],
+    plan: &Plan,
+    kernels: &arch::Signals,
+    inputs: &[&[f64]],
+    outputs: &mut [&mut [f64]],
+    chunk: &Range<usize>,
+    flush: Flush,
+) {
+    let (from, samples) = (chunk.start, chunk.len());
+    let mut each = filters.iter_mut().zip(inputs).zip(&mut *outputs);
+    let stands = kernels.run::<W>(0, samples, flush, || {
+        let ((filter, input), output) = each.next().expect("as many signals as go side by side");
+        Signal {
+            states: &mut filter.states,
+            inputs: &input[from..][..samples],
+            outputs: Room::over(&mut output[from..][..samples]),
+        }
+    });
+    let stands = stands.unwrap_or([false; W]);
+    if stands == [true; W] {
+        return;
+    }
+    // The signals of which the rules had work to do go through the sections again, by themselves.
+    let each = filters.iter_mut().zip(inputs).zip(outputs).zip(stands);
+    for (((filter, input), output), _) in each.filter(|(_, stands)| !stands) {
+        let to = Room::over(&mut output[chunk.clone()]);
+        filter.again(plan, &kernels.sections(0), &input[chunk.clone()], to, flush);
+    }
+}
+
+/// A signal on its way through the groups of the plan's sections over a chunk.
+struct Through<'a, 'b> {
+    filter: &'a mut Filter,
+    input: &'a [f64],
+    output: &'a mut [f64],
+    held: &'a mut Kept<'b>,
+}
+
+/// These samples of at most W signals through one group of the plan's sections after another. Where there is a signal fewer,
+/// zeros go beside the others, and their outputs nowhere.
 ///
-/// It holds up to 32 KB on the stack, of which every page is touched as it begins, so that it stays apart from
+/// It holds up to 20 KB on the stack, of which every page is touched as it begins, so that it stays apart from
 /// [`beside`], which often needs none of it.
 #[inline(never)]
 fn in_groups<const W: usize>(
@@ -148,45 +212,51 @@ fn in_groups<const W: usize>(
     chunk: &Range<usize>,
     flush: Flush,
 ) {
+    let (from, samples, groups) = (chunk.start, chunk.len(), kernels.groups());
     let mut held = [const { Scratch::<CHUNK>::new() }; W];
-    let mut unused = [const { Scratch::<CHUNK>::new() }; W];
-    let given = outputs.iter_mut().map(|output| &mut output[chunk.clone()]);
-    let mut given = given.chain(unused.iter_mut().map(|unused| unused.zeros(chunk.len())));
-    let mut outputs: [&mut [f64]; W] = core::array::from_fn(|_| given.next().unwrap_or_default());
-    for group in 0..kernels.groups() {
-        // The first group takes the inputs themselves, and each after it a copy of the last one's outputs.
-        let mut held = held.iter_mut();
-        let inputs: [&[f64]; W] = core::array::from_fn(|w| match (held.next(), inputs.get(w)) {
-            (_, Some(input)) if group == 0 => &input[chunk.clone()],
-            (Some(held), Some(_)) => &*held.copy_of(outputs[w]),
-            _ => Scratch::<CHUNK>::none(chunk.len()),
-        });
-        sections_of(filters, plan, kernels, group, &inputs, &mut outputs, flush);
-    }
-}
-
-/// One group of the plan's sections over W signals, of which the first have filters.
-fn sections_of<const W: usize>(
-    filters: &mut [Filter],
-    plan: &Plan,
-    kernels: &arch::Signals,
-    group: usize,
-    inputs: &[&[f64]; W],
-    outputs: &mut [&mut [f64]; W],
-    flush: Flush,
-) {
-    let sections = kernels.sections(group);
-    let taken = filters.len();
-    let mut held = filters.iter_mut();
-    let mut states: [&mut [[f64; 4]]; W] = core::array::from_fn(|_| {
-        let filter = held.next();
-        filter.map_or_else(Default::default, |filter| &mut filter.states[sections.clone()])
+    let mut held = held.each_mut().map(Kept::new);
+    let mut unused = Scratch::<CHUNK>::new();
+    let mut unused = (Kept::new(&mut unused), [[0.0; 4]; arch::Signals::SECTIONS]);
+    let mut each = filters.iter_mut().zip(inputs).zip(outputs).zip(&mut held);
+    let mut signals: [Option<Through<'_, '_>>; W] = core::array::from_fn(|_| {
+        let (((filter, input), output), held) = each.next()?;
+        Some(Through {
+            filter,
+            input: &input[from..][..samples],
+            output: &mut output[from..][..samples],
+            held,
+        })
     });
-    let stands = kernels.run(group, &mut states[..taken], inputs, outputs, flush);
-    let stands = stands.unwrap_or([false; W]);
-    // The signals of which the rules had work to do go through the sections again, by themselves.
-    for (w, filter) in filters.iter_mut().enumerate().filter(|&(w, _)| !stands[w]) {
-        outputs[w].copy_from_slice(inputs[w]);
-        filter.again(plan, &sections, outputs[w], flush);
+    for group in 0..groups {
+        let sections = kernels.sections(group);
+        let mut each = signals.iter_mut();
+        let mut unused = Some(&mut unused);
+        let stands = kernels.run::<W>(group, samples, flush, || {
+            if let Some(Some(signal)) = each.next() {
+                let (inputs, outputs) = turn(group, groups, signal.input, signal.output, signal.held);
+                Signal {
+                    states: &mut signal.filter.states[sections.clone()],
+                    inputs,
+                    outputs,
+                }
+            } else {
+                // From states of 0 on, which stay so.
+                let (outputs, states) = unused.take().expect("a signal fewer at most");
+                Signal {
+                    states: &mut states[..sections.len()],
+                    inputs: Scratch::<CHUNK>::none(samples),
+                    outputs: outputs.room(samples),
+                }
+            }
+        });
+        let stands = stands.unwrap_or([false; W]);
+        if stands == [true; W] {
+            continue;
+        }
+        // The signals of which the rules had work to do go through the sections again, by themselves.
+        for (signal, _) in signals.iter_mut().flatten().zip(stands).filter(|(_, stands)| !stands) {
+            let (inputs, outputs) = turn(group, groups, signal.input, signal.output, signal.held);
+            signal.filter.again(plan, &sections, inputs, outputs, flush);
+        }
     }
 }

@@ -20,9 +20,10 @@ use std::collections::TryReserveError;
 use std::ops::Range;
 
 use super::{Plan, Structure};
+use crate::arch::Cascade;
 use crate::cascade::{CHUNK, Rules, Step, cascade};
 use crate::flush::Flush;
-use crate::scratch::Scratch;
+use crate::scratch::{Kept, Room, Scratch};
 
 /// The states of one channel of a plan of sections: four a section, as its structure takes them, with
 /// the coefficients that [`Structure::coefficients`] gives.
@@ -71,42 +72,63 @@ impl Filter {
     pub fn run(&mut self, plan: &Plan, input: &[f64], output: &mut [f64], flush: Flush) {
         assert!(output.len() >= input.len(), "room for the outputs");
         self.begin(plan);
+        let mut from = 0;
+        while from < input.len() {
+            let samples = CHUNK.min(input.len() - from);
+            let (input, output) = (&input[from..][..samples], &mut output[from..][..samples]);
+            from += samples;
+            match &plan.kernels {
+                Some(kernels) if kernels.groups() > 1 => self.in_groups(plan, kernels, input, output, flush),
+                Some(kernels) if kernels.run(0, &mut self.states, input, Room::over(output), flush) => {}
+                _ => self.plainly(plan, &(0..plan.sections.len()), input, Room::over(output), flush),
+            }
+        }
+    }
+
+    /// A chunk through one group of the plan's sections after another.
+    #[inline(never)]
+    fn in_groups(&mut self, plan: &Plan, kernels: &Cascade, input: &[f64], output: &mut [f64], flush: Flush) {
+        let mut held = Scratch::<CHUNK>::new();
+        let mut held = Kept::new(&mut held);
+        let groups = kernels.groups();
+        for group in 0..groups {
+            let sections = kernels.sections(group);
+            let (from, to) = turn(group, groups, input, output, &mut held);
+            if !kernels.run(group, &mut self.states[sections.clone()], from, to, flush) {
+                let (from, to) = turn(group, groups, input, output, &mut held);
+                self.plainly(plan, &sections, from, to, flush);
+            }
+        }
+    }
+
+    /// Some sections over the inputs by the portable form with the rules, to as many outputs.
+    #[inline]
+    pub(super) fn plainly(
+        &mut self,
+        plan: &Plan,
+        sections: &Range<usize>,
+        inputs: &[f64],
+        outputs: Room<'_>,
+        flush: Flush,
+    ) {
         let rules = &mut Rules {
             flush,
             resets: &mut self.resets,
         };
-        let mut held = Scratch::<CHUNK>::new();
-        for (input, output) in input.chunks(CHUNK).zip(output.chunks_mut(CHUNK)) {
-            let samples = &mut output[..input.len()];
-            let Some(kernels) = plan.kernels.as_ref().filter(|kernels| kernels.groups() > 0) else {
-                samples.copy_from_slice(input);
-                plain(plan, 0..plan.sections.len(), &mut self.states, samples, rules);
-                continue;
-            };
-            for group in 0..kernels.groups() {
-                let sections = kernels.sections(group);
-                let states = &mut self.states[sections.clone()];
-                // The first group takes the input itself, and each after it a copy of the last one's output.
-                let from = if group == 0 { input } else { held.copy_of(samples) };
-                if !kernels.run(group, states, from, samples, flush) {
-                    samples.copy_from_slice(from);
-                    plain(plan, sections, states, samples, rules);
-                }
-            }
-        }
+        let states = &mut self.states[sections.clone()];
+        plain(plan, sections, states, outputs.copy_of(inputs), rules);
     }
 
     /// The states made ready for a run with this plan, which is to be of the filter's shape.
     pub(super) fn begin(&mut self, plan: &Plan) {
         assert_eq!(self.states.len(), plan.sections.len(), "a filter run with its own plan");
-        if plan.structure == Structure::StateVariable {
-            // A first-order section leaves its second state as it is, which another plan may have moved. One that is
-            // not finite stays, as a run that was not divided here would keep it: 0 times an input that is not
-            // finite makes one of the section's own.
-            for (state, section) in self.states.iter_mut().zip(&plan.sections) {
-                if section.is_first_order() && state[1].is_finite() {
-                    state[1] = 0.0;
-                }
+        // A first-order section leaves its second state as it is, which another plan may have moved. One that is not
+        // finite stays, as a run that was not divided here would keep it: 0 times an input that is not finite
+        // makes one of the section's own.
+        for &section in &plan.leaving {
+            let second = &mut self.states[section][1];
+            if second.is_finite() {
+                *second = 0.0;
             }
         }
     }
@@ -232,15 +254,29 @@ impl Step<7> for Variable {
     }
 }
 
+/// The inputs of a group of the plan's sections and the place of its outputs, where the groups run one after another over a
+/// chunk: what one gives to the next lies in two places in turn, so that the last one's outputs are those of the whole.
+#[inline(always)]
+pub(super) fn turn<'a>(
+    group: usize,
+    groups: usize,
+    input: &'a [f64],
+    output: &'a mut [f64],
+    held: &'a mut Kept<'_>,
+) -> (&'a [f64], Room<'a>) {
+    let count = input.len();
+    if (groups - group) % 2 == 1 {
+        let from = if group == 0 { input } else { held.numbers() };
+        (from, Room::over(output))
+    } else {
+        let from = if group == 0 { input } else { output };
+        (from, held.room(count))
+    }
+}
+
 /// These sections of a plan by the portable form, in place.
-pub(super) fn plain(
-    plan: &Plan,
-    sections: Range<usize>,
-    states: &mut [[f64; 4]],
-    samples: &mut [f64],
-    rules: &mut Rules<'_>,
-) {
-    let taken = &plan.coefficients[sections];
+fn plain(plan: &Plan, sections: &Range<usize>, states: &mut [[f64; 4]], samples: &mut [f64], rules: &mut Rules<'_>) {
+    let taken = &plan.coefficients[sections.clone()];
     let five = |l: usize| {
         let [c0, c1, c2, c3, c4, ..] = taken[l];
         [c0, c1, c2, c3, c4]

@@ -115,6 +115,15 @@ impl<'a> Room<'a> {
         }
     }
 
+    /// A copy of as many numbers there.
+    pub fn copy_of(self, numbers: &[f64]) -> &'a mut [f64] {
+        let copy = self.numbers.write_copy_of_slice(numbers);
+        if let Some(written) = self.written {
+            *written = copy.len();
+        }
+        copy
+    }
+
     /// The numbers themselves, of whatever values, 0 where there were none, for the portable forms, which write them all.
     pub fn numbers(self) -> &'a mut [f64] {
         if let Some(written) = self.written {

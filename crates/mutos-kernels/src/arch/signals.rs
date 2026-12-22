@@ -13,16 +13,18 @@
 use std::collections::TryReserveError;
 use std::mem::{MaybeUninit, offset_of};
 use std::ops::Range;
+use std::{ptr, slice};
 
 use super::Small;
-use super::cascade::{Rows, numbers, rests};
-use super::paths::beside;
+use super::cascade::{Reach, Rows, numbers, rests};
+use super::paths::{beside, divided};
 use super::set::{Kernel as Function, run};
 use crate::aligned::Table;
 use crate::cascade::silent;
 use crate::flush::Flush;
 use crate::iir::{COEFFICIENTS, Structure};
 use crate::level::Level;
+use crate::scratch::Room;
 
 /// What a kernel goes by, where it also keeps what it has no register for.
 #[repr(C, align(64))]
@@ -41,15 +43,20 @@ pub struct Call {
     inputs_beside: [isize; 3],
     outputs_beside: [isize; 3],
     /// The registers of its caller that a kernel takes.
-    saved: [u64; 5],
+    saved: [MaybeUninit<u64>; 5],
     /// [`Small::bias`], in every half, or +∞ for the kernels that take least magnitudes.
     bias: [u64; 8],
     /// What tells of small states, where a kernel has no register for it, and of all sections at once.
-    told: [[u64; 8]; 2],
-    all: [u64; 8],
-    /// Four rows for each section, of a number a signal: its states before the samples, and after them the two that
-    /// a kernel keeps, with what tells of them behind them.
-    states: [MaybeUninit<f64>; Signals::SECTIONS * 4 * Signals::SIGNALS],
+    told: [[MaybeUninit<u64>; 8]; 2],
+    all: [MaybeUninit<u64>; 4],
+    /// Each signal's states, which a kernel takes as a section begins and in the place of which it writes the next ones as the
+    /// section ends, but for the first one's last inputs in direct form I.
+    states: [*mut [f64; 4]; Signals::SIGNALS],
+    /// Four rows for each section, of a number a signal, in which a kernel leaves the states as it has taken them: all four
+    /// of direct form I, and the first two of the other structures.
+    before: [MaybeUninit<f64>; Signals::SECTIONS * 4 * Signals::SIGNALS],
+    /// Two rows for each section of what tells of its states.
+    tells: [MaybeUninit<f64>; Signals::SECTIONS * 2 * Signals::SIGNALS],
 }
 
 const _: () = assert!(
@@ -59,7 +66,9 @@ const _: () = assert!(
         && offset_of!(Call, bias) == 128
         && offset_of!(Call, told) == 192
         && offset_of!(Call, all) == 320
-        && offset_of!(Call, states) == 384,
+        && offset_of!(Call, states) == 352
+        && offset_of!(Call, before) == 384
+        && offset_of!(Call, tells) == 1408,
     "the places that the kernels know"
 );
 
@@ -75,7 +84,8 @@ pub struct Kernel {
     /// Whether it tells of small states by their least magnitudes, a row for each of a section's two, and not as
     /// [`Small`] does, in halves of the numbers of one row.
     pub least: bool,
-    /// Whether it tells of all sections in one place, for each signal, in the steps in which they all run.
+    /// Whether it tells of all sections in one place, for each signal, in the steps in which they all run: one vector of 256
+    /// bits.
     pub merged: bool,
     /// The fewest samples of which it takes less time than one signal after another, by the measurements of
     /// `mutos-tools bench`.
@@ -91,11 +101,13 @@ struct Group {
     sections: Range<usize>,
     /// The kernel, none where the portable form serves the group.
     kernel: Option<Kernel>,
+    reach: Reach,
     /// Where its rows of coefficients begin in the table.
     rows: usize,
-    /// For each section in turn, which of the two numbers that tell of small states are its own, the first and the
-    /// second: all bits of a mask, or none.
-    own: [[u64; 2]; Signals::SECTIONS],
+    /// For each section in turn, the bits that tell of its own states in the numbers of a row in turn, by which those of even
+    /// place tell of the first and the others of the second; or, where a row each tells of these, 1 for
+    /// such numbers; and 0 where they tell of no state of its own.
+    own: [[u64; Signals::SIGNALS]; Signals::SECTIONS],
 }
 
 /// A cascade's coefficients, laid out for the kernels of one level for a number of signals.
@@ -106,6 +118,16 @@ pub struct Signals {
     width: usize,
     table: Table,
     groups: Vec<Group>,
+    /// The fewest samples for which every group has a kernel.
+    fewest: usize,
+}
+
+/// A signal on its way through a group of sections.
+pub struct Signal<'a> {
+    /// Its states of the sections.
+    pub states: &'a mut [[f64; 4]],
+    pub inputs: &'a [f64],
+    pub outputs: Room<'a>,
 }
 
 impl Signals {
@@ -150,7 +172,12 @@ impl Signals {
             let sections = coefficients.len() * group / count..coefficients.len() * (group + 1) / count;
             let kernel = kernels[sections.len() - 1];
             let vectors = kernel.map_or(1, |kernel| kernel.rows.vectors);
-            let mut own = [[0; 2]; Self::SECTIONS];
+            let mut own = [[0; Self::SIGNALS]; Self::SECTIONS];
+            let bits = if kernel.is_some_and(|kernel| kernel.least) {
+                1
+            } else {
+                Small::TOLD
+            };
             for (section, (own, coefficients)) in own.iter_mut().zip(&coefficients[sections.clone()]).enumerate() {
                 // Direct form I has one state a section, of which two vectors' are told of together.
                 let second = if structure == Structure::DirectI {
@@ -159,9 +186,12 @@ impl Signals {
                     !rests(structure, coefficients)
                 };
                 let first = structure != Structure::DirectI || !second;
-                *own = [first, second].map(|own| if own { u64::MAX } else { 0 });
+                *own = [first, second, first, second].map(|own| if own { bits } else { 0 });
             }
             groups.push(Group {
+                reach: kernel.map_or(Reach::NONE, |kernel| {
+                    Reach::new(kernel.from, kernel.lag, sections.len())
+                }),
                 sections,
                 kernel,
                 rows,
@@ -177,6 +207,11 @@ impl Signals {
             structure,
             width,
             table,
+            fewest: groups
+                .iter()
+                .map(|group| group.reach.samples)
+                .max()
+                .unwrap_or(usize::MAX),
             groups,
         }))
     }
@@ -191,195 +226,218 @@ impl Signals {
         self.groups[group].sections.clone()
     }
 
-    /// A group's kernel, where it has one and there are samples enough for it.
-    pub fn kernel(&self, group: usize, samples: usize) -> Option<&Kernel> {
-        let Group { sections, kernel, .. } = &self.groups[group];
-        let enough = |kernel: &&Kernel| samples >= kernel.from.max(2) && samples > kernel.lag * (sections.len() - 1);
-        kernel.as_ref().filter(enough)
+    /// The fewest samples for which every group has a kernel.
+    pub fn fewest(&self) -> usize {
+        self.fewest
     }
 
-    /// Whether every group has a kernel for so many samples.
-    pub fn serves(&self, samples: usize) -> bool {
-        (0..self.groups.len()).all(|group| self.kernel(group, samples).is_some())
-    }
-
-    /// A group's sections over the inputs of W signals, which stay as they are, from the states of each: of W signals,
-    /// or of the first of them, beside which the others run from states of 0.
+    /// A group's sections over so many samples of W signals, which `signal` gives in turn, each from its states, to as many
+    /// outputs.
     ///
-    /// They run without the rules. The result tells of each signal whether its outputs and its new states stand;
-    /// where the rules had work to do on a signal's states on the way, or have it at the beginning, its
-    /// states are left as they were, and its outputs are not to be used. It is `None`, and no output is
-    /// written, where the group has no kernel for so few samples.
-    pub fn run<const W: usize>(
+    /// They run without the rules, which apply after each sample, so that nothing goes by the states that they begin with.
+    /// The result tells of each signal whether its outputs and its next states stand; where the rules had work to
+    /// do on them on the way, its states are as they were, and its outputs are not to be used. It is `None`,
+    /// before any signal is taken, where the group has no kernel for so few samples.
+    #[inline]
+    pub fn run<'a, const W: usize>(
         &self,
         group: usize,
-        states: &mut [&mut [[f64; 4]]],
-        inputs: &[&[f64]; W],
-        outputs: &mut [&mut [f64]; W],
+        samples: usize,
         flush: Flush,
+        mut signal: impl FnMut() -> Signal<'a>,
     ) -> Option<[bool; W]> {
-        let steps = inputs[0].len();
-        let kernel = self.kernel(group, steps)?;
-        let small = Small::of(flush.below)?;
         let Group {
-            sections, rows, own, ..
-        } = &self.groups[group];
+            sections,
+            kernel: Some(kernel),
+            reach,
+            rows,
+            own,
+        } = &self.groups[group]
+        else {
+            return None;
+        };
+        if samples < reach.samples {
+            return None;
+        }
+        let small = Small::of(flush.below)?;
+        assert_eq!(self.width, W, "as many signals as the kernels are for");
         let count = sections.len();
-        assert!(
-            self.width == W && states.len() <= W && states.iter().all(|states| states.len() == count),
-            "the states of a group's sections for each signal"
-        );
-        assert!(
-            inputs.iter().all(|input| input.len() == steps) && outputs.iter().all(|output| output.len() == steps),
-            "signals of one length"
-        );
-        let both = steps - kernel.lag * (count - 1);
+        let (ones, periods) = divided(samples - reach.fewer, kernel.period);
         let bias = if kernel.least {
             f64::INFINITY.to_bits()
         } else {
             small.bias()
         };
+        let mut call = Call {
+            inputs: ptr::null(),
+            outputs: ptr::null_mut(),
+            coefficients: self.table.numbers().as_ptr().wrapping_add(*rows),
+            ones,
+            periods,
+            inputs_beside: [0; 3],
+            outputs_beside: [0; 3],
+            saved: [MaybeUninit::uninit(); 5],
+            bias: [bias; 8],
+            told: [[MaybeUninit::uninit(); 8]; 2],
+            all: [MaybeUninit::uninit(); 4],
+            states: [ptr::null_mut(); Self::SIGNALS],
+            before: [MaybeUninit::uninit(); Self::SECTIONS * 4 * Self::SIGNALS],
+            tells: [MaybeUninit::uninit(); Self::SECTIONS * 2 * Self::SIGNALS],
+        };
+        let (mut inputs, mut outputs) = ([&[][..]; W], [const { None }; W]);
+        let (mut from, mut to) = ([ptr::null(); W], [ptr::null_mut(); W]);
+        for w in 0..W {
+            let mut signal = signal();
+            assert!(
+                signal.states.len() == count && signal.inputs.len() == samples && signal.outputs.len() == samples,
+                "a signal's states of the group's sections, an input for each sample and room for an output"
+            );
+            call.states[w] = signal.states.as_mut_ptr();
+            (from[w], to[w]) = (signal.inputs.as_ptr(), signal.outputs.as_mut_ptr());
+            (inputs[w], outputs[w]) = (signal.inputs, Some(signal.outputs));
+        }
         // Every signal's place is exposed, as the kernel makes those after the first from the first one's and their
         // distances, of which the compiler could not tell otherwise that it reads and writes there.
-        let from = inputs.each_ref().map(|input| input.as_ptr());
-        let to = outputs.each_mut().map(|output| output.as_mut_ptr());
-        let mut call = Call {
-            inputs: from[0],
-            outputs: to[0],
-            coefficients: self.table.numbers()[*rows..].as_ptr(),
-            ones: both % kernel.period,
-            periods: both / kernel.period,
-            inputs_beside: beside(from.map(<*const f64>::expose_provenance)),
-            outputs_beside: beside(to.map(<*mut f64>::expose_provenance)),
-            saved: [0; 5],
-            bias: [bias; 8],
-            told: [[0; 8]; 2],
-            all: [0; 8],
-            states: [const { MaybeUninit::uninit() }; Self::SECTIONS * 4 * Self::SIGNALS],
-        };
-        // The states that the rules concern, among a section's four.
-        let direct = self.structure == Structure::DirectI;
-        let ruled = if direct { 2..3 } else { 0..2 };
-        let mut stands: [bool; W] = core::array::from_fn(|w| w < states.len());
-        let taken = call.states.as_chunks_mut::<W>().0.as_chunks_mut::<4>().0;
-        for (section, taken) in taken[..count].iter_mut().enumerate() {
-            let held: [[f64; 4]; W] =
-                core::array::from_fn(|w| states.get(w).map_or([0.0; 4], |states| states[section]));
-            for (k, row) in taken.iter_mut().enumerate() {
-                *row = held.map(|held| MaybeUninit::new(held[k]));
-            }
-            for (stands, held) in stands.iter_mut().zip(held) {
-                *stands &= !held[ruled.clone()].iter().any(|&state| flush.takes(state));
-            }
-        }
-        if !stands.contains(&true) {
-            return Some(stands);
-        }
+        (call.inputs, call.outputs) = (from[0], to[0]);
+        call.inputs_beside = beside(from.map(<*const f64>::expose_provenance));
+        call.outputs_beside = beside(to.map(<*mut f64>::expose_provenance));
         // SAFETY: the kernel is one of a level that this processor has, as the layout was made for one. It
-        // reads as many inputs, and writes as many outputs, of each signal as there are steps, those of the
-        // others as far from the first's as the call says; the rows of its coefficients are in the table; the
-        // call holds rows of states for each section; and the kernel writes to it through a pointer that may.
+        // reads as many inputs, and writes as many outputs, of each signal as there are samples, those of the
+        // others as far from the first's as the call says; the rows of its coefficients are in the table; of each
+        // signal's states there are those of every section, which are borrowed for as long as the signal is; the
+        // call holds rows for each section; and the kernel writes to it through a pointer that may.
         unsafe { run(kernel.run, (&raw mut call).cast_const()) };
+        for outputs in &mut outputs {
+            if let Some(outputs) = outputs.take() {
+                // SAFETY: the kernel has written every output.
+                unsafe { outputs.fill() };
+            }
+        }
+        if self.structure == Structure::DirectI {
+            for (states, inputs) in call.states.iter().zip(inputs) {
+                let (first, last) = (states.cast::<[f64; 2]>(), [inputs[samples - 1], inputs[samples - 2]]);
+                // SAFETY: the last inputs are the first two of the first section's states.
+                unsafe { first.write(last) };
+            }
+        }
         let kept = Kept::<W> {
             call: &call,
             kernel,
             own: &own[..count],
-            ruled: ruled.len(),
+            direct: self.structure == Structure::DirectI,
             small,
-            flush,
         };
-        let quiet = kept.is_quiet();
-        for (w, (stands, states)) in stands.iter_mut().zip(states).enumerate() {
-            if !*stands {
-                continue;
-            }
-            if !quiet && kept.is_concerned(w) && !silent(states, inputs[w]) {
-                *stands = false;
-                continue;
-            }
-            // A section's last inputs are the last outputs of the one before it, and the first one's those of all.
-            let mut last = [inputs[w][steps - 1], inputs[w][steps - 2]];
-            for (section, state) in states.iter_mut().enumerate() {
-                let now = [0, 1].map(|row| kept.row(section, row)[w]);
-                *state = if direct {
-                    [last[0], last[1], now[0], now[1]]
-                } else {
-                    [now[0], now[1], 0.0, 0.0]
-                };
-                last = now;
+        let mut stands = [true; W];
+        if !kept.is_clear() {
+            for w in 0..W {
+                // SAFETY: the signal's states of every section, borrowed for as long as the signal is.
+                let states = unsafe { slice::from_raw_parts_mut(call.states[w], count) };
+                stands[w] = kept.stands(w, states, inputs[w], flush);
             }
         }
         Some(stands)
     }
 }
 
-/// What a kernel has kept of the sections of a group: for each, two rows of states, a number a signal, and what tells
-/// of small ones behind them.
+/// What a kernel has kept of the sections of a group.
 struct Kept<'a, const W: usize> {
     call: &'a Call,
     kernel: &'a Kernel,
-    own: &'a [[u64; 2]],
-    /// How many states of a section the rules concern.
-    ruled: usize,
+    own: &'a [[u64; Signals::SIGNALS]],
+    /// Whether the sections are of direct form I.
+    direct: bool,
     small: Small,
-    flush: Flush,
 }
 
 impl<const W: usize> Kept<'_, W> {
-    fn row(&self, section: usize, row: usize) -> [f64; W] {
-        let rows = self.call.states.as_chunks::<W>().0.as_chunks::<4>().0;
-        rows[section][row].map(|number| {
-            // SAFETY: the rows of a group's sections were written before its kernel ran, and hold numbers after
-            // it too.
-            unsafe { number.assume_init() }
+    /// The states of a section for each signal, a row for each of the four, before the samples.
+    fn before(&self, section: usize) -> [[f64; W]; 4] {
+        let rows = &self.call.before.as_chunks::<W>().0.as_chunks::<4>().0[section];
+        core::array::from_fn(|row| {
+            if row > 1 && !self.direct {
+                return [0.0; W];
+            }
+            // SAFETY: the kernel has written those of every section, all of direct form I and the first two of the others.
+            rows[row].map(|number| unsafe { number.assume_init() })
         })
     }
 
-    /// Whether the rules have nothing to do on the states of any signal, by one look at what tells of all of them.
-    fn is_quiet(&self) -> bool {
-        let (mut told, mut finite, mut small) = (0, true, false);
-        for (section, own) in self.own.iter().enumerate() {
-            for row in 0..self.ruled {
-                finite &= self.row(section, row).iter().all(|state| state.is_finite());
-            }
-            if self.kernel.least {
-                for (which, &own) in own.iter().enumerate() {
-                    let least = self.row(section, 2 + which);
-                    small |= own != 0 && least.iter().any(|&least| least < self.flush.below);
-                }
-            } else {
-                for pair in self.row(section, 2).as_chunks::<2>().0 {
-                    told |= pair[0].to_bits() & own[0] | pair[1].to_bits() & own[1];
-                }
+    /// Whether what tells of all signals together says for certain that the rules had no work to do on any.
+    #[expect(
+        clippy::inline_always,
+        reason = "most calls end with it, and a call of its own takes as long as it"
+    )]
+    #[inline(always)]
+    fn is_clear(&self) -> bool {
+        let Kernel { least, merged, .. } = *self.kernel;
+        let tells = self.call.tells.as_chunks::<W>().0.as_chunks::<2>().0;
+        let mut told = [0; W];
+        for (own, [first, second]) in self.own.iter().zip(tells) {
+            for w in 0..W {
+                // SAFETY: the kernel has written a row for each section.
+                let one = unsafe { first[w].assume_init() };
+                told[w] |= if least {
+                    // SAFETY: and a second one where it takes least magnitudes.
+                    let other = unsafe { second[w].assume_init() };
+                    own[0] & u64::from(self.small.least_tells(one)) | own[1] & u64::from(self.small.least_tells(other))
+                } else {
+                    own[w] & one.to_bits()
+                };
             }
         }
-        if self.kernel.merged {
-            told |= self.call.all.iter().fold(0, |all, told| all | told);
+        let mut all = told.iter().fold(0, |all, told| all | told);
+        if merged {
+            for told in &self.call.all {
+                // SAFETY: the kernel has written a vector of what tells of all sections at once.
+                all |= unsafe { told.assume_init() };
+            }
         }
-        finite && !small && !self.small.tells(told) && !self.small.tells(told >> 32)
+        if least { all == 0 } else { self.small.clears(all) }
     }
 
-    /// Whether the rules may have had work to do on a signal's states on the way, or have it now.
-    fn is_concerned(&self, w: usize) -> bool {
-        // Of each two numbers the first tells of the first state of two signals, a half each, and the second of
-        // the second.
-        let half = |number: u64| self.small.tells(number >> (w % 2 * 32));
-        let small = |(section, own): (usize, &[u64; 2])| {
-            (0..2).any(|which| {
-                own[which] != 0
-                    && if self.kernel.least {
-                        self.row(section, 2 + which)[w] < self.flush.below
-                    } else {
-                        half(self.row(section, 2)[w / 2 * 2 + which].to_bits())
-                    }
+    /// Whether the rules had no work to do on a signal's states, which are now `states`, or whether the signal is silent,
+    /// whose states stay 0, which the rules leave as they are. Else its states are made those before again.
+    #[inline(never)]
+    fn stands(&self, w: usize, states: &mut [[f64; 4]], inputs: &[f64], flush: Flush) -> bool {
+        let tells = self.call.tells.as_chunks::<W>().0.as_chunks::<2>().0;
+        // Of each two numbers the first tells of the first state of two signals, a half each, and the second of the second.
+        let (pair, half) = (w / 2 * 2, 1 << (30 + w % 2 * 32));
+        let told = |(own, [first, second]): (&[u64; Signals::SIGNALS], &[[MaybeUninit<f64>; W]; 2])| {
+            (0..2).any(|state| {
+                if self.kernel.least {
+                    // SAFETY: the kernel has written a row for each of a section's two states.
+                    let least = unsafe { [first, second][state][w].assume_init() };
+                    own[state] != 0 && self.small.least_tells(least)
+                } else {
+                    // SAFETY: the kernel has written a row for each section.
+                    let told = unsafe { first[pair + state].assume_init() };
+                    self.small.tells(told.to_bits() & own[state] & half)
+                }
             })
         };
         // Of all sections at once, in each part of the vector where some lie.
         let parts = if self.kernel.merged { self.kernel.rows.lanes } else { 0 };
-        let mut all = (0..parts).flat_map(|part| [0, 1].map(|which| part * W + w / 2 * 2 + which));
-        let now = |section: usize| [0, 1].map(|row| self.row(section, row)[w]);
-        self.own.iter().enumerate().any(small)
-            || all.any(|number| half(self.call.all[number]))
-            || (0..self.own.len()).any(|section| self.flush.takes_any(now(section).into_iter().take(self.ruled)))
+        let mut all = (0..parts).flat_map(|part| [0, 1].map(|state| part * W + pair + state));
+        let merged = |place: usize| {
+            // SAFETY: the kernel has written a vector of what tells of all sections at once.
+            let told = unsafe { self.call.all[place].assume_init() };
+            self.small.tells(told & half)
+        };
+        // Of direct form I the rules concern the last output alone.
+        let ruled = if self.direct { 2..3 } else { 0..2 };
+        let now = states.iter().flat_map(|state| state[ruled.clone()].iter().copied());
+        if !flush.takes_any(now) && !self.own.iter().zip(tells).any(told) && !all.any(merged) {
+            return true;
+        }
+        let mut before = [[0.0; 4]; Signals::SECTIONS];
+        let before = &mut before[..states.len()];
+        for (section, state) in before.iter_mut().enumerate() {
+            *state = self.before(section).map(|row| row[w]);
+        }
+        if silent(before, inputs) {
+            return true;
+        }
+        states.copy_from_slice(before);
+        false
     }
 }

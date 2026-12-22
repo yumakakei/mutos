@@ -447,6 +447,43 @@ fn a_first_order_section_keeps_no_other_plan_s_state() {
 }
 
 #[test]
+fn filters_hold_the_same_at_every_level() {
+    // Plans of every structure in turn over the same filters, as where another one is chosen: a section has four states in
+    // direct form I and two in the others, which leave 0 in the place of the rest. The filters are the same as by
+    // the portable form after each, one signal by itself and several side by side.
+    const LENGTH: usize = 100;
+    let mut random = Random::new(97);
+    let signals: Vec<Vec<f64>> = (0..4).map(|_| (0..LENGTH).map(|_| random.signed()).collect()).collect();
+    let run = |sections: &[Section], level: Level, taken: usize| {
+        let of = |structure| Plan::new(sections, structure).expect("a plan").at(level);
+        let plans = STRUCTURES.map(|structure| of(structure).expect("its memory"));
+        let mut filters: Vec<Filter> = (0..taken).map(|_| Filter::new(&plans[0]).expect("a filter")).collect();
+        let inputs: Vec<&[f64]> = signals[..taken].iter().map(Vec::as_slice).collect();
+        let mut held = Vec::new();
+        for plan in plans.iter().chain(&plans) {
+            let mut outputs = vec![[0.0; LENGTH]; taken];
+            let mut places: Vec<&mut [f64]> = outputs.iter_mut().map(<[f64; LENGTH]>::as_mut_slice).collect();
+            Filter::run_all(&mut filters, plan, &inputs, &mut places, USUAL);
+            held.extend(filters.iter().map(|filter| filter.try_clone().expect("its memory")));
+        }
+        held
+    };
+    let sections = sections().repeat(2);
+    for count in [1, 2, 5, 9] {
+        for taken in 1..=signals.len() {
+            let portable = run(&sections[..count], Level::PORTABLE, taken);
+            for level in Level::available() {
+                assert!(
+                    run(&sections[..count], level, taken) == portable,
+                    "{taken} filters of {count} sections at {}",
+                    level.name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn non_finite_states_are_reset_or_kept() {
     let mut input = vec![0.5; 3000];
     input[10] = f64::NAN;

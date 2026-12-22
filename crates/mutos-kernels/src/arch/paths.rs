@@ -413,7 +413,7 @@ impl Paths {
             unsafe { run(pass.kernel, (&raw mut call).cast_const()) };
             for (all, told) in told.iter_mut().zip(call.told) {
                 // SAFETY: the kernel has written what it tells of each signal.
-                *all |= kernels.tell(flush, unsafe { told.assume_init() });
+                *all |= kernels.tell(small, unsafe { told.assume_init() });
             }
             if levels.end < last.end {
                 (call.inputs, call.inputs_beside) = (call.outputs.cast_const(), call.outputs_beside);
@@ -456,11 +456,10 @@ impl Paths {
 impl Kernels {
     /// What a kernel tells of a signal's outputs, a number for each path, as bits that go together by OR: those of [`Small`];
     /// or 1 where the least magnitude is below the threshold, or no number, which says nothing of the magnitudes before.
-    fn tell(&self, flush: Flush, told: [u64; 2]) -> u64 {
+    fn tell(&self, small: Small, told: [u64; 2]) -> u64 {
         told.iter().fold(0, |all, &told| {
             all | if self.least {
-                let size = f64::from_bits(told);
-                u64::from(size < flush.below) | u64::from(size.is_nan())
+                u64::from(small.least_tells(f64::from_bits(told)))
             } else {
                 told
             }
@@ -478,11 +477,7 @@ impl Kernels {
         first: [f64; 2],
         inputs: &[f64],
     ) -> bool {
-        let small = if self.least {
-            told != 0
-        } else {
-            small.tells(told) || small.tells(told >> 32)
-        };
+        let small = if self.least { told != 0 } else { small.tells(told) };
         !small && !flush.takes_some(next[1..].as_flattened())
             || zeros(now.as_flattened()) && zeros(&first) && zeros(inputs)
     }

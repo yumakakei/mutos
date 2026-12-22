@@ -49,7 +49,7 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
     };
     Some(match (structure, signals) {
         (Structure::DirectI, 2) => [
-            kernel(direct_1_of_2, 1, [4, 6, 24]),
+            kernel(direct_1_of_2, 1, [4, 6, 1]),
             kernel(direct_2_of_2, 1, [4, 6, 1]),
             kernel(direct_3_of_2, 2, [4, 12, 1]),
             kernel(direct_4_of_2, 2, [4, 12, 1]),
@@ -89,7 +89,7 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
             None,
         ],
         (Structure::StateVariable, 2) => [
-            kernel(variable_1_of_2, 1, [2, 2, 12]),
+            kernel(variable_1_of_2, 1, [2, 2, 1]),
             kernel(variable_2_of_2, 1, [2, 2, 1]),
             kernel(variable_3_of_2, 2, [2, 2, 1]),
             kernel(variable_4_of_2, 2, [2, 2, 1]),

@@ -304,7 +304,8 @@ variable_in_3!(halves_512 r32 pairs: variable_5_of_4 high 1 (1 1 1 1 1), variabl
 variable_in_4!(halves_512 r32 pairs: variable_7_of_4 high 2 (1 1 1 1 1 1 1), variable_8_of_4 high 3 (1 1 1 1 1 1 1 1));
 
 // The parts of the kernels of sections side by side, all in one vector, which take the registers by their numbers,
-// as AVX2's do. zmm6 and zmm7 hold the least magnitudes of the states, zmm8 the inputs, zmm9 what is of no
+// as AVX2's do. zmm6 and zmm7 hold the least magnitudes of the states, to which a section's end adds these 0
+// times, so that they are no numbers where the states are not finite; zmm8 the inputs, zmm9 what is of no
 // more use at once, zmm10 zeros, zmm11 the permutation that brings the last section's lane to the front,
 // zmm16 up the coefficients, and k1 the lane of the section that begins.
 
@@ -452,7 +453,8 @@ side_by_side!(
         vbroadcastsd zmm6{{k1}}, [rdi + 80]
         add r8, 32
         add r10d, r10d",
-    end: "vmovupd [r9], zmm0
+    end: "vfmadd231pd zmm6, zmm0, zmm10
+        vmovupd [r9], zmm0
         vmovupd [r9 + 64], zmm1
         vmovupd [r9 + 128], zmm6
         add r9, 192"
@@ -542,7 +544,9 @@ side_by_side!(
         vbroadcastsd zmm7{{k1}}, [rdi + 80]
         add r8, 32
         add r10d, r10d",
-    end: "vmovupd [r9], zmm0
+    end: "vfmadd231pd zmm6, zmm0, zmm10
+        vfmadd231pd zmm7, zmm1, zmm10
+        vmovupd [r9], zmm0
         vmovupd [r9 + 64], zmm1
         vmovupd [r9 + 128], zmm6
         vmovupd [r9 + 192], zmm7
@@ -617,7 +621,9 @@ side_by_side!(
         vbroadcastsd zmm7{{k1}}, [rdi + 80]
         add r8, 32
         add r10d, r10d",
-    end: "vmovupd [r9], zmm0
+    end: "vfmadd231pd zmm6, zmm0, zmm10
+        vfmadd231pd zmm7, zmm1, zmm10
+        vmovupd [r9], zmm0
         vmovupd [r9 + 64], zmm1
         vmovupd [r9 + 128], zmm6
         vmovupd [r9 + 192], zmm7

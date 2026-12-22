@@ -155,7 +155,7 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
     };
     Some(match (structure, signals) {
         (Structure::DirectI, 2) => [
-            kernel(direct_1_of_2, 1, [4, 6, 24]),
+            kernel(direct_1_of_2, 1, [4, 6, 1]),
             kernel(direct_2_of_2, 1, [4, 6, 1]),
             kernel(direct_3_of_2, 2, [4, 12, 1]),
             kernel(direct_4_of_2, 2, [4, 12, 1]),
@@ -195,7 +195,7 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
             None,
         ],
         (Structure::StateVariable, 2) => [
-            kernel(variable_1_of_2, 1, [2, 2, 12]),
+            kernel(variable_1_of_2, 1, [2, 2, 1]),
             kernel(variable_2_of_2, 1, [2, 2, 1]),
             kernel(variable_3_of_2, 2, [2, 2, 1]),
             kernel(variable_4_of_2, 2, [2, 2, 1]),
@@ -298,14 +298,14 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
         Structure::DirectI => (
             None,
             [
-                kernel(direct_two, TWO, [4, 6, 6, 40], alone),
-                kernel(direct, FOUR, [5, 7, 12, 24], alone),
+                kernel(direct_two, TWO, [4, 6, 6, 1], alone),
+                kernel(direct, FOUR, [5, 7, 12, 1], alone),
                 kernel(direct_odd, PAIRS, [4, 12, 20, 1], cascade::vectors),
                 kernel(direct_even, PAIRS, [4, 12, 20, 1], cascade::vectors),
             ],
         ),
         Structure::TransposedII => (
-            Some(kernel(transposed_one, TWO, [2, 4, 6, 64], cascade::states)),
+            Some(kernel(transposed_one, TWO, [2, 4, 6, 1], cascade::states)),
             [
                 kernel(transposed_two, TWO, [2, 4, 6, 1], cascade::states),
                 kernel(transposed, FOUR, [2, 4, 12, 1], cascade::states),
@@ -316,7 +316,7 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
         Structure::StateVariable => (
             None,
             [
-                kernel(variable_two, TWO, [2, 2, 6, 24], cascade::states),
+                kernel(variable_two, TWO, [2, 2, 6, 1], cascade::states),
                 kernel(variable, FOUR, [2, 2, 12, 1], cascade::states),
                 kernel(variable_odd, PAIRS, [2, 2, 24, 1], cascade::states),
                 kernel(variable_even, PAIRS, [2, 2, 24, 1], cascade::states),

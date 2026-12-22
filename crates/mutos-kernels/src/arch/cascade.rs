@@ -23,6 +23,7 @@ use crate::cascade::silent;
 use crate::flush::Flush;
 use crate::iir::{COEFFICIENTS, Structure};
 use crate::level::Level;
+use crate::scratch::Room;
 
 /// The most sections that a kernel runs side by side.
 const WIDEST: usize = 8;
@@ -136,11 +137,11 @@ pub struct Kernel {
 pub type Kernels = [Option<Kernel>; WIDEST];
 
 /// Where a kernel tells of a state, the first or the second that the rules concern, of which the rows have the
-/// number at a place, behind the two rows of states that it keeps: the place among the numbers, and by how
-/// many bits to shift it.
+/// number at a place, behind the two rows of states that it keeps: the place among the numbers, and how many
+/// bits the half that tells lies above the lowest.
 pub type Told = fn(rows: Rows, place: usize, state: usize) -> (usize, u32);
 
-/// The place of a half of a number: which number, and by how many bits to shift it.
+/// The place of a half of a number: which number, and how many bits the half lies above its lowest.
 pub fn half(half: usize) -> (usize, u32) {
     (half / 2, if half % 2 == 1 { 32 } else { 0 })
 }
@@ -165,16 +166,22 @@ pub fn states(rows: Rows, place: usize, state: usize) -> (usize, u32) {
     half(vector * (2 * rows.length()) + packed(state, number))
 }
 
-/// Where a kernel keeps what it does of one section, among the numbers that it keeps as that section ends.
+/// Where a kernel keeps what it does of one section, among all the numbers that it keeps.
 #[derive(Clone, Copy, Debug, Default)]
 struct Place {
     /// The section's two states.
-    states: [usize; 2],
-    /// What tells whether each state was small, and by how many bits to shift it.
-    told: [(usize, u32); 2],
-    /// Whether the rules concern the state and the section does not keep it at 0: all bits of a mask, or none.
+    states: [u8; 2],
+    /// What tells whether each state was small, twice of the first where the rules do not concern the second one, or where the
+    /// section keeps it at 0.
+    told: [u8; 2],
+    /// The bits of these that do, where the kernel tells as [`Small`] does.
     own: [u64; 2],
 }
+
+const _: () = assert!(
+    KEPT * WIDEST <= 1 << u8::BITS,
+    "every number that a kernel keeps has a place"
+);
 
 /// Whether a section keeps its second state at 0, as one of the first order does.
 pub fn rests(structure: Structure, &[_, _, c2, _, c4, c5, _]: &[f64; COEFFICIENTS]) -> bool {
@@ -188,18 +195,16 @@ pub fn rests(structure: Structure, &[_, _, c2, _, c4, c5, _]: &[f64; COEFFICIENT
 impl Place {
     /// The place of what a kernel keeps of a section of these coefficients.
     fn new(structure: Structure, kernel: &Kernel, section: usize, coefficients: &[f64; COEFFICIENTS]) -> Self {
-        // Of direct form I's two outputs, the one before was the last one a sample ago.
+        // The rules concern the first state of every section. Of direct form I's two outputs, the one before was the last
+        // one a sample ago.
         let second = structure != Structure::DirectI && !rests(structure, coefficients);
         let (width, at) = (kernel.rows.width(), kernel.rows.place(section, 0));
-        let told = |state: usize| {
-            let (place, shift) = (kernel.told)(kernel.rows, at, state);
-            (2 * width + place, shift)
-        };
+        let place = |number: usize| u8::try_from(section * kernel.kept + number).expect("a place of a number kept");
+        let told = [0, usize::from(second)].map(|state| (kernel.told)(kernel.rows, at, state));
         Self {
-            states: [at, width + at],
-            // The rules concern the first state of every section.
-            told: [told(0), if second { told(1) } else { told(0) }],
-            own: [u64::MAX, if second { u64::MAX } else { 0 }],
+            states: [at, width + at].map(place),
+            told: told.map(|(number, _)| place(2 * width + number)),
+            own: told.map(|(_, shift)| 1 << (30 + shift)),
         }
     }
 }
@@ -217,12 +222,39 @@ pub fn numbers<'a>(groups: impl Iterator<Item = (Rows, &'a [[f64; COEFFICIENTS]]
     })
 }
 
+/// How a kernel serves a group of so many sections, each `lag` samples behind the one before it, where it takes less time
+/// than others only from `from` samples on: found once, as each block would wait for it.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach {
+    /// The fewest samples that it takes: two at least for each section, and one for all of them together.
+    pub samples: usize,
+    /// By how many the steps in which all sections run are fewer than the samples.
+    pub fewer: usize,
+}
+
+impl Reach {
+    /// What serves no samples.
+    pub const NONE: Self = Self {
+        samples: usize::MAX,
+        fewer: 0,
+    };
+
+    pub fn new(from: usize, lag: usize, sections: usize) -> Self {
+        let fewer = lag * (sections - 1);
+        Self {
+            samples: from.max(2).max(fewer + 1),
+            fewer,
+        }
+    }
+}
+
 /// Some sections of a cascade that run side by side.
 #[derive(Debug)]
 struct Group {
     sections: Range<usize>,
     /// The kernel, none where the portable form serves the group.
     kernel: Option<Kernel>,
+    reach: Reach,
     /// Where its rows of coefficients begin in the table.
     rows: usize,
     /// For each section in turn, found once: it takes divisions, which each block would wait for.
@@ -266,6 +298,7 @@ impl Cascade {
             }
             groups.push(Group {
                 sections: from..from + taken.len(),
+                reach: kernel.map_or(Reach::NONE, |kernel| Reach::new(kernel.from, kernel.lag, taken.len())),
                 kernel,
                 rows,
                 places,
@@ -297,57 +330,59 @@ impl Cascade {
     }
 
     /// A group's kernel, where it has one and there are samples enough for it.
+    #[cfg(test)]
     pub fn kernel(&self, group: usize, samples: usize) -> Option<&Kernel> {
-        let Group { sections, kernel, .. } = &self.groups[group];
-        let enough = |kernel: &&Kernel| samples >= kernel.from.max(2) && samples > kernel.lag * (sections.len() - 1);
-        kernel.as_ref().filter(enough)
+        let Group { kernel, reach, .. } = &self.groups[group];
+        kernel.as_ref().filter(|_| samples >= reach.samples)
     }
 
-    /// A group's sections over the inputs, which stay as they are, from their states.
+    /// A group's sections over the inputs, from their states, to as many outputs.
     ///
-    /// They run without the rules, and where these had work to do on the way or have it at the beginning,
-    /// or where the group has no kernel for so few samples, the states are left as they were, the outputs
-    /// are not to be used, and the result is `false`.
+    /// They run without the rules, which apply after each sample, so that nothing goes by the states that they begin with.
+    /// Where the rules had work to do on the way, or where the group has no kernel for so few samples, the
+    /// states are left as they were, the outputs are not to be used, and the result is `false`.
     pub fn run(
         &self,
         group: usize,
         states: &mut [[f64; 4]],
         inputs: &[f64],
-        outputs: &mut [f64],
+        mut outputs: Room<'_>,
         flush: Flush,
     ) -> bool {
-        let Some(kernel) = self.kernel(group, inputs.len()) else {
+        let samples = inputs.len();
+        let Group {
+            sections,
+            kernel: Some(kernel),
+            reach,
+            rows,
+            places,
+        } = &self.groups[group]
+        else {
             return false;
         };
-        let Group {
-            sections, rows, places, ..
-        } = &self.groups[group];
-        assert!(
-            states.len() == sections.len() && outputs.len() == inputs.len(),
-            "a group's states, and an output for each input"
-        );
-        let count = sections.len();
-        let ramp = kernel.lag * (count - 1);
-        let direct = self.structure == Structure::DirectI;
+        if samples < reach.samples {
+            return false;
+        }
         let Some(small) = Small::of(flush.below) else {
             return false;
         };
-        // Of direct form I the rules concern the last output, and of the others all of a section's numbers, of which those that
-        // are no states are 0.
-        let taken = if direct {
-            states.iter().any(|state| flush.takes(state[2]))
+        let count = states.len();
+        assert!(
+            count == sections.len() && outputs.len() == samples,
+            "a group's states, and room for an output for each input"
+        );
+        let places = &places[..count];
+        let (ones, periods) = divided(samples - reach.fewer, kernel.period);
+        let bias = if kernel.least {
+            f64::INFINITY.to_bits()
         } else {
-            flush.takes_some(states.as_flattened())
+            small.bias()
         };
-        if taken {
-            return false;
-        }
-        let (ones, periods) = divided(inputs.len() - ramp, kernel.period);
         let mut kept = [const { MaybeUninit::<f64>::uninit() }; KEPT * WIDEST];
         let call = Call {
             inputs: inputs.as_ptr(),
             outputs: outputs.as_mut_ptr(),
-            coefficients: self.table.numbers()[*rows..].as_ptr(),
+            coefficients: self.table.numbers().as_ptr().wrapping_add(*rows),
             states: states.as_ptr(),
             kept: kept.as_mut_ptr().cast(),
             masks: kernel.masks.as_ptr(),
@@ -355,50 +390,55 @@ impl Cascade {
             ones,
             periods,
             last: kernel.last,
-            bias: [if kernel.least {
-                f64::INFINITY.to_bits()
-            } else {
-                small.bias()
-            }; 4],
+            bias: [bias; 4],
         };
         // SAFETY: the kernel is one of a level that this processor has, as the layout was made for one. It
-        // reads as many inputs, and writes as many outputs, as there are, `both` and `ramp` of them; the
-        // rows of its coefficients are in the table; there is a state and a mask for each section; and it
-        // keeps at most KEPT numbers for each of at most WIDEST sections.
+        // reads as many inputs, and writes as many outputs, as there are, in the steps that `ones` and `periods` count
+        // and in the others, in which not all sections run; the rows of its coefficients are in the table; there is
+        // a state and a mask for each section; and it keeps at most KEPT numbers for each of at most WIDEST
+        // sections.
         unsafe { run(kernel.run, &raw const call) };
-        // SAFETY: the kernel has written every number that it keeps of every section.
-        let kept = unsafe { kept[..count * kernel.kept].assume_init_ref() };
-        let mut now = [[0.0; 4]; WIDEST];
+        // SAFETY: the kernel has written every output.
+        unsafe { outputs.fill() };
+        let number = |place: u8| {
+            // SAFETY: the kernel has written every number that it keeps of every section, one of which lies at each place.
+            unsafe { kept[usize::from(place)].assume_init() }
+        };
+        // The rules had no work to do where nothing tells of a state that was small or is not finite, by one look at all of it.
         let (mut told, mut least) = (0, false);
-        // A section's last inputs are the last outputs of the one before it, and the first one's those of all.
-        let mut before = [inputs[inputs.len() - 1], inputs[inputs.len() - 2]];
-        for ((kept, place), now) in kept.chunks_exact(kernel.kept).zip(places).zip(&mut now) {
-            let [first, second] = place.states.map(|place| kept[place]);
-            *now = if direct {
-                [before[0], before[1], first, second]
+        for Place { told: at, own, .. } in places {
+            let of = at.map(number);
+            if kernel.least {
+                least |= small.least_tells(of[0]) || small.least_tells(of[1]);
             } else {
-                [first, second, 0.0, 0.0]
-            };
-            before = [first, second];
-            for ((at, shift), own) in place.told.into_iter().zip(place.own) {
-                if kernel.least {
-                    least |= own != 0 && kept[at] < flush.below;
-                } else {
-                    told |= kept[at].to_bits() >> shift & own;
-                }
+                told |= of[0].to_bits() & own[0] | of[1].to_bits() & own[1];
             }
         }
-        let now = &now[..count];
-        let large = if direct {
-            flush.takes_any(now.iter().map(|state| state[2]))
-        } else {
-            flush.takes_any(now.as_flattened().iter().copied())
-        };
-        let concerned = least || large || small.tells(told);
-        if concerned && !silent(states, inputs) {
-            return false;
+        let direct = self.structure == Structure::DirectI;
+        let clear = if kernel.least { !least } else { small.clears(told) };
+        if !clear {
+            // Of direct form I the rules concern the last output alone.
+            let ruled = |place: &Place| [0, usize::from(!direct)].map(|state| number(place.states[state]));
+            let large = flush.takes_any(places.iter().flat_map(ruled));
+            let small = least || small.tells(told);
+            if (small || large) && !silent(states, inputs) {
+                return false;
+            }
         }
-        states.copy_from_slice(now);
+        if direct {
+            // A section's last inputs are the last outputs of the one before it, and the first one's those of all.
+            let mut before = [inputs[samples - 1], inputs[samples - 2]];
+            for (state, place) in states.iter_mut().zip(places) {
+                let now = place.states.map(number);
+                *state = [before[0], before[1], now[0], now[1]];
+                before = now;
+            }
+        } else {
+            for (state, place) in states.iter_mut().zip(places) {
+                let [first, second] = place.states.map(number);
+                *state = [first, second, 0.0, 0.0];
+            }
+        }
         true
     }
 }

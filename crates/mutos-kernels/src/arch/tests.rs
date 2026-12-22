@@ -14,10 +14,10 @@
 //!
 //! Every kernel that runs here has to give its caller's registers back (`set::run`).
 
-use super::{Cascade, Down, Paths, Rows, Signals, Small, Up, Windowed};
+use super::{Cascade, Down, Paths, Rows, Signal, Signals, Small, Up, Windowed};
 use crate::fft::{ComplexFft, RealFft};
 use crate::flush::{Flush, Nonfinite};
-use crate::iir::{Section, Structure};
+use crate::iir::{COEFFICIENTS, Section, Structure};
 use crate::level::Level;
 use crate::scratch::{Room, Scratch};
 
@@ -83,16 +83,103 @@ fn section(index: usize) -> Section {
     }
 }
 
-/// The outputs of a cascade's groups one after another, and how many of them the kernels took.
-fn cascade(kernels: &Cascade, states: &mut [[f64; 4]], inputs: &[f64], flush: Flush) -> (Vec<f64>, usize) {
-    let (mut signal, mut taken) = (inputs.to_vec(), 0);
-    for group in 0..kernels.groups() {
+/// The coefficients of `count` sections, of the second order alone or some of the first, and what scales the inputs, by which
+/// the states of section `index` alone are small, where they begin at 0 and those of all others at 1: those of the
+/// state-variable structure take what comes to a section as it is, and those of the others what its numerator makes
+/// of it.
+fn small_in_one(structure: Structure, count: usize, some: bool, index: usize) -> (Vec<[f64; COEFFICIENTS]>, f64) {
+    const TINY: f64 = 1e-200;
+    let tiny = if structure == Structure::StateVariable {
+        index.checked_sub(1)
+    } else {
+        Some(index)
+    };
+    let coefficients = (0..count).map(|place| {
+        let section = section(if some { place } else { 3 * place });
+        let scale = if tiny == Some(place) { TINY } else { 1.0 };
+        structure.coefficients(&Section {
+            b0: scale * section.b0,
+            b1: scale * section.b1,
+            b2: scale * section.b2,
+            ..section
+        })
+    });
+    (coefficients.collect(), if tiny.is_none() { TINY } else { 1.0 })
+}
+
+/// A section's states of 1, of which direct form I has four and the other structures two, with zeros after them; but the
+/// first of those that the rules concern is `first`.
+fn ones(structure: Structure, first: f64) -> [f64; 4] {
+    if structure == Structure::DirectI {
+        [1.0, 1.0, first, 1.0]
+    } else {
+        [first, 1.0, 0.0, 0.0]
+    }
+}
+
+/// Whether two sections' states are the same bits.
+fn same_states(one: &[[f64; 4]], other: &[[f64; 4]]) -> bool {
+    let bits = |states: &[[f64; 4]]| states.as_flattened().iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    bits(one) == bits(other)
+}
+
+/// The outputs of a cascade's groups one after another, and which of them the kernels took.
+fn cascade(kernels: &Cascade, states: &mut [[f64; 4]], inputs: &[f64], flush: Flush) -> (Vec<f64>, Vec<bool>) {
+    let mut signal = inputs.to_vec();
+    let run = |group: usize| {
         let mut out = vec![0.0; signal.len()];
         let states = &mut states[kernels.sections(group)];
-        taken += usize::from(kernels.run(group, states, &signal, &mut out, flush));
+        let taken = kernels.run(group, states, &signal, Room::over(&mut out), flush);
         signal = out;
-    }
+        taken
+    };
+    let taken = (0..kernels.groups()).map(run).collect();
     (signal, taken)
+}
+
+/// Checks that the kernels for one signal leave the group of the one section whose states the rules concern as it was, and
+/// take the others.
+fn leave_one(level: Level, structure: Structure, count: usize, some: bool, index: usize) {
+    let what = format!("{structure:?} of {count} sections at {}, section {index}", level.name());
+    let (small, scale) = small_in_one(structure, count, some, index);
+    let usual: Vec<_> = (0..count)
+        .map(|place| structure.coefficients(&section(if some { place } else { 3 * place })))
+        .collect();
+    let inputs = noise(64);
+    let scaled: Vec<f64> = inputs.iter().map(|x| scale * x).collect();
+    let keep = Flush {
+        nonfinite: Nonfinite::Keep,
+        ..USUAL
+    };
+    // Small states, also before one that is no number and is kept, and states that are not finite.
+    let mut late = scaled.clone();
+    late[60] = f64::NAN;
+    for (coefficients, inputs, state, flush, others) in [
+        (&small, &scaled, [0.0; 4], USUAL, true),
+        (&small, &late, [0.0; 4], keep, false),
+        (&usual, &inputs, ones(structure, f64::NAN), USUAL, true),
+        (&usual, &inputs, ones(structure, f64::NEG_INFINITY), USUAL, true),
+    ] {
+        let kernels = Cascade::new(level, structure, coefficients)
+            .expect("a layout")
+            .expect("kernels");
+        let mut states = vec![ones(structure, 1.0); count];
+        states[index] = state;
+        let before = states.clone();
+        let (_, taken) = cascade(&kernels, &mut states, inputs, flush);
+        for (group, taken) in taken.into_iter().enumerate() {
+            let sections = kernels.sections(group);
+            if sections.contains(&index) {
+                assert!(!taken, "{what} from {state:?} under {flush:?}");
+                assert!(
+                    same_states(&states[sections.clone()], &before[sections]),
+                    "{what}: states left as they were"
+                );
+            } else if others && sections.end <= index {
+                assert_eq!(taken, kernels.kernel(group, 64).is_some(), "{what}: group {group}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -107,7 +194,7 @@ fn the_kernels_of_the_cascades_take_noise_and_silence() {
                     assert!(level == Level::PORTABLE || count == 1, "{what}: no kernels");
                     continue;
                 };
-                // Only a section alone may have none, or one for more samples than these.
+                // Only a section alone may have none.
                 let mut groups = 0..kernels.groups();
                 assert!(
                     groups.all(|group| kernels.kernel(group, 64).is_some() || kernels.sections(group).len() == 1),
@@ -115,8 +202,8 @@ fn the_kernels_of_the_cascades_take_noise_and_silence() {
                 );
                 let wanted = |samples| {
                     (0..kernels.groups())
-                        .filter(|&group| kernels.kernel(group, samples).is_some())
-                        .count()
+                        .map(|group| kernels.kernel(group, samples).is_some())
+                        .collect::<Vec<bool>>()
                 };
                 let mut states = vec![[0.0; 4]; count];
                 // From rest, on, and into silence, whose first samples find states that are not small.
@@ -132,24 +219,14 @@ fn the_kernels_of_the_cascades_take_noise_and_silence() {
                     out.iter().chain(rest.iter().flatten()).all(|&x| x == 0.0),
                     "{what} on silence"
                 );
-                // A state that the rules concern: the kernels leave the samples and the states.
-                for (index, value) in [(count / 2, f64::NAN), (count - 1, 1e-200)] {
-                    let mut states = vec![[1.0; 4]; count];
-                    // The one of direct form I's states that the rules concern is the last output.
-                    states[index][if structure == Structure::DirectI { 2 } else { 0 }] = value;
-                    let before = states.clone();
+                for index in 0..count {
+                    // A small state that gives none: the rules look at those after each sample.
+                    let mut states = vec![ones(structure, 1.0); count];
+                    states[index] = ones(structure, 1e-200);
                     let (_, taken) = cascade(&kernels, &mut states, &noise(64), USUAL);
-                    let group = (0..kernels.groups()).find(|&group| kernels.sections(group).contains(&index));
-                    let group = group.expect("its group");
-                    let others = wanted(64) - usize::from(kernels.kernel(group, 64).is_some());
-                    assert_eq!(taken, others, "{what} from a state of {value:e}");
-                    for section in kernels.sections(group) {
-                        let same = |a: &[f64; 4], b: &[f64; 4]| a.map(f64::to_bits) == b.map(f64::to_bits);
-                        assert!(
-                            same(&states[section], &before[section]),
-                            "{what}: states left as they were"
-                        );
-                    }
+                    assert_eq!(taken, wanted(64), "{what} from a small state of section {index}");
+                    leave_one(level, structure, count, false, index);
+                    leave_one(level, structure, count, true, index);
                 }
             }
         }
@@ -158,18 +235,28 @@ fn the_kernels_of_the_cascades_take_noise_and_silence() {
 
 /// The groups of a cascade for W signals one after another, over their samples, and for each group which signals
 /// stand.
-fn several<const W: usize>(kernels: &Signals, states: &mut [Vec<[f64; 4]>], inputs: &[Vec<f64>]) -> Vec<[bool; W]> {
+fn several<const W: usize>(
+    kernels: &Signals,
+    states: &mut [Vec<[f64; 4]>],
+    inputs: &[Vec<f64>],
+    flush: Flush,
+) -> Vec<[bool; W]> {
     let steps = inputs[0].len();
     let mut samples = inputs.to_vec();
     let mut stands = Vec::new();
     for group in 0..kernels.groups() {
         let mut out = vec![vec![0.0; steps]; W];
         let sections = kernels.sections(group);
-        let mut states: Vec<&mut [[f64; 4]]> = states.iter_mut().map(|states| &mut states[sections.clone()]).collect();
-        let from: [&[f64]; W] = core::array::from_fn(|w| samples[w].as_slice());
-        let mut out_of = out.iter_mut();
-        let mut to: [&mut [f64]; W] = core::array::from_fn(|_| out_of.next().expect("an output").as_mut_slice());
-        let taken = kernels.run(group, &mut states, &from, &mut to, USUAL);
+        let mut states = states.iter_mut();
+        let mut each = samples.iter().zip(&mut out);
+        let taken = kernels.run::<W>(group, steps, flush, || {
+            let (inputs, outputs) = each.next().expect("no more signals than there are");
+            Signal {
+                states: &mut states.next().expect("no more signals than there are")[sections.clone()],
+                inputs,
+                outputs: Room::over(outputs),
+            }
+        });
         stands.push(taken.expect("a kernel for so many samples"));
         samples = out;
     }
@@ -195,11 +282,7 @@ fn take_several<const W: usize>(level: Level, structure: Structure, most: usize)
             (0..kernels.groups()).all(|group| kernels.sections(group).len() <= most),
             "{what}"
         );
-        // One section of two signals takes less time one after another in blocks of so few samples.
-        assert!(
-            most > 4 || count == 1 || kernels.serves(16),
-            "{what}: blocks of 16 samples"
-        );
+        assert!(most > 4 || kernels.fewest() <= 16, "{what}: blocks of 16 samples");
         let all = vec![[true; W]; kernels.groups()];
         let noise: Vec<Vec<f64>> = (0..W).map(|w| noise(600)[w..].to_vec()).collect();
         let first = |length: usize| noise.iter().map(|noise| noise[..length].to_vec()).collect::<Vec<_>>();
@@ -208,43 +291,95 @@ fn take_several<const W: usize>(level: Level, structure: Structure, most: usize)
         let rest = vec![vec![[0.0; 4]; count]; W];
         let mut states = rest.clone();
         for inputs in [&first(64), &first(511), &silence] {
-            let taken = several::<W>(&kernels, &mut states, inputs);
+            let taken = several::<W>(&kernels, &mut states, inputs, USUAL);
             assert_eq!(taken, all, "{what} on {} samples", inputs[0].len());
         }
         // Silence from rest, of all signals and of one beside others.
         let mut states = rest.clone();
-        assert_eq!(several::<W>(&kernels, &mut states, &silence), all, "{what} on silence");
+        assert_eq!(
+            several::<W>(&kernels, &mut states, &silence, USUAL),
+            all,
+            "{what} on silence"
+        );
         assert_eq!(states, rest, "{what} at rest");
         let mut beside = first(64);
         beside[1].fill(0.0);
         assert_eq!(
-            several::<W>(&kernels, &mut states, &beside),
+            several::<W>(&kernels, &mut states, &beside, USUAL),
             all,
             "{what} beside silence"
         );
-        // Fewer signals than run side by side.
-        let mut alone = rest[..1].to_vec();
-        let taken = several::<W>(&kernels, &mut alone, &first(64));
-        assert!(
-            taken.iter().all(|taken| *taken == core::array::from_fn(|w| w == 0)),
-            "{what}, of one alone"
-        );
-        // A state of one signal that the rules concern: its states stay, and the others go on.
-        for (index, value) in [(count / 2, f64::NAN), (count - 1, 1e-200)] {
-            let mut states = vec![vec![[1.0; 4]; count]; W];
-            states[W - 1][index][if structure == Structure::DirectI { 2 } else { 0 }] = value;
-            let before = states[W - 1].clone();
-            let taken = several::<W>(&kernels, &mut states, &first(64));
-            let group = (0..kernels.groups()).find(|&group| kernels.sections(group).contains(&index));
-            let group = group.expect("its group");
-            let others = core::array::from_fn(|w| w != W - 1);
-            assert_eq!(taken[group], others, "{what} from a state of {value:e}");
-            for section in kernels.sections(group) {
-                let same = |a: &[f64; 4], b: &[f64; 4]| a.map(f64::to_bits) == b.map(f64::to_bits);
+        for index in 0..count {
+            // A small state that gives none: the rules look at those after each sample.
+            let mut states = vec![vec![ones(structure, 1.0); count]; W];
+            states[W - 1][index] = ones(structure, 1e-200);
+            let taken = several::<W>(&kernels, &mut states, &first(64), USUAL);
+            assert_eq!(taken, all, "{what} from a small state of section {index}");
+            for w in 0..W {
+                leave_one_of::<W>((level, structure, most), count, some, (w, index));
+            }
+        }
+    }
+}
+
+/// Checks that the kernels for W signals leave the states that a group has of the one signal of which the rules concern
+/// those of a section, and take the other signals.
+fn leave_one_of<const W: usize>(
+    (level, structure, most): (Level, Structure, usize),
+    count: usize,
+    some: bool,
+    (signal, index): (usize, usize),
+) {
+    let what = format!(
+        "{structure:?} of {count} sections, at most {most} side by side, for {W} signals at {}, section {index} of \
+         signal {signal}",
+        level.name()
+    );
+    let (small, scale) = small_in_one(structure, count, some, index);
+    let usual: Vec<_> = (0..count)
+        .map(|place| structure.coefficients(&section(if some { place } else { 3 * place })))
+        .collect();
+    let noise = noise(64 + W);
+    let inputs = |scale: f64| {
+        (0..W)
+            .map(|w| {
+                let scale = if w == signal { scale } else { 1.0 };
+                noise[w..][..64].iter().map(|x| scale * x).collect()
+            })
+            .collect::<Vec<Vec<f64>>>()
+    };
+    let mut late = inputs(scale);
+    late[signal][60] = f64::NAN;
+    let keep = Flush {
+        nonfinite: Nonfinite::Keep,
+        ..USUAL
+    };
+    for (coefficients, inputs, state, flush) in [
+        (&small, &inputs(scale), [0.0; 4], USUAL),
+        (&small, &late, [0.0; 4], keep),
+        (&usual, &inputs(1.0), ones(structure, f64::NAN), USUAL),
+        (&usual, &inputs(1.0), ones(structure, f64::INFINITY), USUAL),
+    ] {
+        let kernels = Signals::new(level, structure, W, most, coefficients)
+            .expect("a layout")
+            .expect("kernels");
+        let mut states = vec![vec![ones(structure, 1.0); count]; W];
+        states[signal][index] = state;
+        let before = states[signal].clone();
+        let taken = several::<W>(&kernels, &mut states, inputs, flush);
+        for (group, taken) in taken.into_iter().enumerate() {
+            let sections = kernels.sections(group);
+            for (w, taken) in taken.into_iter().enumerate().filter(|&(w, _)| w != signal) {
+                assert!(taken, "{what} from {state:?} under {flush:?}: signal {w}");
+            }
+            if sections.contains(&index) {
+                assert!(!taken[signal], "{what} from {state:?} under {flush:?}");
                 assert!(
-                    same(&states[W - 1][section], &before[section]),
+                    same_states(&states[signal][sections.clone()], &before[sections]),
                     "{what}: states left as they were"
                 );
+            } else if sections.end <= index && flush == USUAL {
+                assert!(taken[signal], "{what} from {state:?} under {flush:?}: group {group}");
             }
         }
     }
