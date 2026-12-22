@@ -22,7 +22,20 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the shared computational parts, is under way. Four parts are in `mutos-kernels`: the sum by a binary tree of fixed shape that every mixer takes; the discrete Fourier transform of any length, complex and real; resampling by powers of 2 through cascades of halfband stages, Kaiser-windowed and elliptic, designed in double-double; and IIR filters, as cascades of sections run in direct form I, transposed direct form II or as state variable filters, designed by RBJ's Cookbook, by Vicanek's matched forms, or from Butterworth's, Chebyshev's, elliptic, Bessel's and Linkwitz and Riley's prototypes of any order. Each has a bound of its error that its tests hold it to, and all are fuzzed with libFuzzer on every push and once a day. The halfband stages and the IIR filters run kernels in assembly for AVX2, AVX-512 and NEON, chosen at run time; `mutos-tools bench` times the parts in the dist profile at each level of instruction set that the processor has, which decides on such forms. The other seventeen crates are still empty; around them are the project's lints, the toolchain's files, and the CI on Windows and Ubuntu (x86-64 and AArch64) and on macOS. Nothing plays yet.
+Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the computational parts that nodes share, is under way. MUTOS makes no sound yet.
+
+`mutos-kernels` has four parts so far:
+
+- **Summation:** over a tree of a fixed shape, which every mixer uses.
+- **Fourier transform:** the discrete transform of any length, of complex and of real numbers.
+- **Resampling:** by powers of two, through stages of Kaiser-windowed and elliptic halfbands, designed in double-double.
+- **IIR filters:** cascades of sections, run in the direct form I, the transposed direct form II or the state variable form. They can be designed by RBJ's cookbook, by Vicanek's matched designs, or from prototypes of any order after Butterworth, Chebyshev, elliptic, Bessel and Linkwitz–Riley.
+
+Each has a bound on its error, is tested to stay within it, and is fuzzed with libFuzzer at every push and once a day.
+
+Kernels in assembly are chosen at run time to suit the processor. The stages of halfbands and the IIR filters have them for AVX2, AVX-512 and NEON, and the Fourier transform for AVX2 and AVX-512. Which forms are added is decided by `mutos-tools bench`, which times the parts at each level of instruction set.
+
+The other 17 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |

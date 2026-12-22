@@ -396,18 +396,122 @@ Verification is divided into two layers.
 
 ### 7.3 Baseline instruction sets
 
-- **x86-64:** the builds are for **x86-64-v3** (AVX2, FMA, BMI1, BMI2, F16C, LZCNT and MOVBE), as in Keptone and ADLplug-Next. With FMA in hardware, `f64::mul_add` is one instruction in the portable forms, which makes them fast. Every x86-64 machine that runs a DAW in 2026 has it.
-  - A build for x86-64-v4 (AVX-512, using the whole 512 bits) is made as well. The build for x86-64-v3 also uses the forms for AVX-512, chosen at run time, where the processor has AVX-512.
-  - **Vectors of 512 bits are used:** LLVM prefers vectors of 256 bits by default for x86-64-v4 and for Intel's processors, even where AVX-512 is enabled (its `prefer-256-bit` tuning). Every build for x86-64 **sets** `-C target-feature=-prefer-256-bit`, which turns that tuning off and lets vectors of 512 bits be used (`.cargo/config.toml`). Code for which AVX-512 is not enabled is unaffected. rustc warns that it does not know the feature, which is expected (rust-lang/rust#162235).
-  - **The portable forms take no gathers and scatters:** where AVX-512 is enabled, LLVM makes gathers and scatters of loops over numbers that do not lie side by side. How fast these are differs greatly from one processor to the next, and on some, such as Intel's Ice Lake with the microcode against Gather Data Sampling, they are slower than single loads and stores. Every build for x86-64 therefore sets `+prefer-no-gather` and `+prefer-no-scatter` as well, the tunings of LLVM that Clang's `-mno-gather` and `-mno-scatter` set. A form that takes them is written in assembly, for the processors that a measurement shows to gain by them, and chosen at run time (§7.1). `ci/targets.sh` checks that in the build for x86-64-v4 the portable forms take vectors of 512 bits and neither gathers nor scatters.
-- **AArch64:** the baseline is NEON (with FMA). Features above it (dotprod, i8mm, SME and so on) are chosen at run time (§7.1).
-- **Levels:** a plan is made for one level of instruction set, `portable`, `neon`, `avx2`, `avx2-zen3` or, for AVX-512, one of `avx512`, `avx512-intel`, `avx512-halves` and `avx512vl`, the most preferred that the processor has unless told otherwise, and holds its coefficients laid out for the kernels of that level. What lays them out and calls the kernels is the same for every architecture (`mutos-kernels/src/arch/`), and the files of each hold the naked functions. `mutos-tools bench --level all` times the levels beside one another in one run, and a workflow started by hand (`.github/workflows/measure.yml`) does so on the processors of GitHub's runners. The same workflow times loops in assembler given to it (`ci/loops.rs`), so that the instructions and the forms that a kernel could take are compared on these processors before one is written.
-  - **How AVX-512 serves depends on the kind of processor.** It was measured on five, all in servers: Ice Lake, Emerald Rapids, Granite Rapids, Zen 4 and Zen 5; the others go with the one that is nearest to them by its units. Where a processor has units enough of 512 bits, as AMD's Zen 5 has in desktops, in servers and in Strix Halo, and Intel's processors from Sapphire Rapids on, vectors of 512 bits serve wherever the data fill one (`avx512`): the windowed halfbands take about 0.6 of the time that they take with AVX2. Intel's among them take shuffles of 512 bits at one port alone, where Zen 5 has two units for them, and additions at the same two ports as products, where AMD's have units of their own for additions. The first stage of the Fourier transform, half of whose instructions are shuffles, there takes the pairs of a real transform's input apart by masked reads that begin a number on rather than by shuffles, its sums by additions alone, as fused steps with a factor of 1 gain nothing there, and the last exchange of its outputs by writing the halves of its vectors apart, the upper ones by `vextractf64x4`, which takes the units for stores alone there (`avx512-intel`): a loop of it takes from 0.98 to 1.02 cycles a number on Emerald Rapids and Granite Rapids, where shuffles took from 1.31 to 1.39, and real transforms of 256 to 1000 numbers take from 0.89 to 0.96 of the time that they take at `avx512`; on Zen 5 the loop takes 0.85 cycles, against 0.61 by shuffles. Of two arrays, a loop that writes the halves apart took from 0.73 to 0.78 cycles, where that of `avx512` takes from 0.84 to 0.87, but made complex transforms of 64 and 1024 numbers take from 1.02 to 1.07 times as long, where the next stage reads back blocks soon after they are written, which a read of 512 bits cannot take from two writes of 256 bits on their way to the cache; `avx512-intel` takes the stage of `avx512` there. Where a processor runs such a vector in two halves, as Zen 4 does, and Zen 5 in Strix Point and the like, the recursive filters take vectors of 256 bits as far as the registers go, and the windowed halfbands and the later stages of the Fourier transform, which do little but multiply and add, still those of 512, with half as many instructions (`avx512-halves`). The first stage of the Fourier transform takes them too from 2048 numbers on, where its inputs and outputs no longer fit in the first cache together: on Zen 4, complex transforms of 4096 to 65536 numbers then took 0.95 to 0.98 of the time, while shorter ones took up to 1.10 times as long. So do the real transform's steps around the complex one, though they exchange numbers across whole vectors: the inverse of 1024 real numbers took 0.71 of the time that it took with the last of them in the portable form. Intel's processors before Sapphire Rapids take vectors of 256 bits alone, with the 32 registers that AVX-512 has for these as well (`avx512vl`). In servers, their clock falls while they work on 512 bits, by a fifth on Ice Lake, and all that runs beside falls with it: a resampler of two stages, of which the longer one took vectors of 512 bits and three quarters of its time with AVX2, took as long as with AVX2 in all. In clients, they have one unit for 512 bits, where there are two for 256. The clock comes back only some time after the last vector of 512 bits, about 2 ms on Intel's processors for servers ([Gottschlag and Bellosa 2019](https://arxiv.org/abs/1901.04982)), so that `mutos-tools bench` runs the parts of each level together, after scalar work for longer than that (10 ms by default): on Ice Lake, the real transforms of 44100 numbers, forward and inverse, whose code is the same at `avx2` and at `avx512vl`, took 1.08 and 1.07 times as long at the latter, which ran right after the same transforms at `avx512`, while the complex transform of 44100 numbers, which takes no vectors of 512 bits at any level, took as long at both. One of its parts runs a filter, an oversampling and a convolution in turn at each level, as one thread of a graph of nodes runs them, so that what one part gains by vectors of 512 bits and what the others lose by the clock show together. On Ice Lake, in blocks of 512 samples, the chain took 1.06 times as long at `avx512` as at `avx2`, and 0.98 at `avx512vl`, though the windowed halfbands by themselves took 0.79 at `avx512` and two signals through eight sections 0.82: vectors of 512 bits pay there only for work that fills most of a thread's time. The stages of the Fourier transform in 32 registers take from 0.95 to 0.97 of the time that those of AVX2 take on Ice Lake, timed so.
-  - Most processors read no more vectors in a cycle than they multiply, so that a kernel that reads a number for each multiplication, and others besides, waits for its reading. AVX-512 has 32 registers, whatever the length of the vectors, in which most of the coefficients of several signals side by side stay; and the windowed halfbands read each input once for two vectors (ALGORITHMS §2.1).
-  - **Zen 3 takes AVX2 its own way.** The first stage of the Fourier transform makes a part of its sums fused steps with a factor of 1, which move them from the units of additions, where the shuffles across the halves of a vector go on Intel's processors and on Zen 4, to those of products: a loop of the stage takes from 1.02 to 1.15 cycles a number on Zen 4 and on Intel's processors for servers, where it took from 1.16 to 1.25 with additions. On AMD's Zen 3 those shuffles take the units of products themselves, and the fused steps made the loop take 1.23 cycles, where additions take 1.12, so that Zen 3 takes its sums by additions (`avx2-zen3`).
-  - AMD's processors tell the width of their units by CPUID (leaf 0x8000001A, the bits FP256 and FP512), and Intel's before Sapphire Rapids are told by their models, a list that will not grow, as Zen 3 is by its family and models: what a processor can do tells them less well, as virtual machines hide some of it. The choice goes by the kind of the processor and never by timing it, and since the kernels of a part take the same operations in the same order at all levels of AVX2 and AVX-512, it changes no result.
-- Rust does not contract floating-point operations (into FMAs) by itself. FMAs in Rust code come from explicit `mul_add` and from the kernels in assembly.
-- At each level of the baseline instruction sets, the kernels are checked against their references. Levels that no runner has (AVX-512 and so on) are tested under Intel SDE (as Keptone's `ci/emulated.sh` does).
+Two things are kept apart here: the instruction set that the builds assume (the **baseline**), and the set of kernels that is chosen at run time to suit the processor (the **level**).
+
+#### The baseline of the builds
+
+| Architecture | Baseline | Features above it |
+| --- | --- | --- |
+| x86-64 | **x86-64-v3** (AVX2, FMA, BMI1, BMI2, F16C, LZCNT and MOVBE) | AVX-512, chosen at run time |
+| AArch64 | **NEON** (with FMA) | dotprod, i8mm, SME and so on, chosen at run time (§7.1) |
+
+- x86-64-v3 is the baseline of Keptone and ADLplug-Next as well. Every x86-64 machine that runs a DAW in 2026 has it.
+- With FMA in hardware, `f64::mul_add` is one instruction in the portable forms, which makes them fast. Rust does not contract floating-point operations (into FMAs) by itself, so FMAs come from explicit `mul_add` and from the kernels in assembly.
+- A build for x86-64-v4, which assumes AVX-512, is made as well.
+- The kernels of each level are checked against their references. Levels that no runner has (AVX-512 and so on) are tested under Intel SDE (as Keptone's `ci/emulated.sh` does).
+
+Every build for x86-64 changes two tunings of LLVM (`.cargo/config.toml`). Neither affects code for which AVX-512 is not enabled.
+
+| Setting | Purpose | Reason |
+| --- | --- | --- |
+| `-prefer-256-bit` | Vectors of 512 bits are used | LLVM prefers vectors of 256 bits by default for x86-64-v4 and for Intel's processors, even where AVX-512 is enabled |
+| `+prefer-no-gather`, `+prefer-no-scatter` | The portable forms take no gathers and scatters | How fast these are differs greatly from one processor to the next. On some, such as Intel's Ice Lake with the microcode against Gather Data Sampling, they are slower than single loads and stores |
+
+- rustc warns that it does not know these features. The warnings are expected (rust-lang/rust#162235).
+- A kernel that takes gathers is written in assembly, for the processors that a measurement shows to gain by them, and chosen at run time (§7.1).
+- `ci/targets.sh` checks that in the build for x86-64-v4 the portable forms take vectors of 512 bits and neither gathers nor scatters.
+
+#### The levels
+
+A plan is made for one level, and holds its coefficients laid out for the kernels of that level. Unless told otherwise, it takes the level that goes with the kind of the processor:
+
+| Level | Processors | How it takes vectors |
+| --- | --- | --- |
+| `portable` | Only where it is asked for | The reference. Making vectors is left to the compiler |
+| `neon` | AArch64 | 128 bits |
+| `avx2` | x86-64 without AVX-512, except Zen 3 | 256 bits |
+| `avx2-zen3` | AMD's Zen 3 | As `avx2`, but for the first stage of the Fourier transform |
+| `avx512` | AMD's Zen 5 in desktops, in servers and in Strix Halo | 512 bits wherever the data fill a vector |
+| `avx512-intel` | Intel's from Sapphire Rapids on | As `avx512`, but for the first stage of the real Fourier transform |
+| `avx512-halves` | AMD's Zen 4, and Zen 5 in Strix Point and the like | 256 bits for the recursive filters, 512 for the halfbands and the Fourier transform |
+| `avx512vl` | Intel's before Sapphire Rapids | 256 bits alone, with the 32 registers that AVX-512 adds |
+
+- **The level does not change the results.** At every level of AVX2 and AVX-512, the kernels of a part take the same operations in the same order.
+- **Levels are never chosen by timing them.** The kind of the processor alone decides. AMD's processors tell the width of their units by CPUID (leaf 0x8000001A, the bits FP256 and FP512). Zen 3, and Intel's processors before Sapphire Rapids, are told by lists of their families and models, neither of which will grow. What instructions a processor has does not decide, as virtual machines hide some of them.
+- What lays out the coefficients and calls the kernels is the same for every architecture (`mutos-kernels/src/arch/`). The files of each architecture hold the naked functions.
+
+#### How the processors differ
+
+There are several levels because the same instructions are held up in different places on different processors. Six kinds, all in servers, were measured (Zen 3, Zen 4, Zen 5, Ice Lake, Emerald Rapids and Granite Rapids). The others go with the one that is nearest to them by its units.
+
+| Processors | How they compute vectors of 512 bits | What it means for the kernels |
+| --- | --- | --- |
+| Zen 5 in desktops, in servers and in Strix Halo | They have units of 512 bits, two of them for shuffles, and those for additions apart from those for products | 512 bits are the fastest |
+| Intel's from Sapphire Rapids on | They have units of 512 bits, but one port alone takes shuffles, and additions go to the same two ports as products | Stages with many shuffles are held up |
+| Zen 4, and Zen 5 in Strix Point and the like | In two halves of 256 bits | The arithmetic is no faster. The gain is only that there are half as many instructions |
+| Intel's before Sapphire Rapids, in servers | Their clock falls meanwhile (by a fifth on Ice Lake) | All that runs beside slows down too |
+| Intel's before Sapphire Rapids, in clients | They have only one unit for 512 bits, where there are two for 256 | No gain |
+
+What they have in common is the limit on reading. Most processors read no more vectors in a cycle than they multiply, so a kernel that reads a number for each multiplication waits for its reading. With AVX-512, most of the coefficients of several signals side by side therefore stay in the 32 registers. The windowed halfbands read each input once, and use it for two vectors (ALGORITHMS §2.1).
+
+#### What was measured
+
+The time at the level that each processor takes, where that at `avx2` is 1 (less is faster; blocks of 512 samples; medians on GitHub's runners):
+
+| Work | Zen 5 | Granite Rapids | Emerald Rapids | Zen 4 | Ice Lake | Zen 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Level | `avx512` | `avx512-intel` | `avx512-intel` | `avx512-halves` | `avx512vl` | `avx2-zen3` |
+| Windowed halfband, decimating by 2 | 0.54 | 0.56 | 0.52 | 0.96 | 1.02 | 1.00 |
+| IIR filter, 8 sections, 2 signals | 0.64 | 0.68 | 0.71 | 0.93 | 1.04 | 1.00 |
+| Complex Fourier transform, 1024 numbers | 0.70 | 0.78 | 0.76 | 0.94 | 0.96 | 0.99 |
+| Real Fourier transform, 1024 numbers | 0.62 | 0.74 | 0.72 | 0.91 | 0.97 | 0.99 |
+| In a chain | 0.76 | 0.98 | 0.95 | 0.94 | 0.98 | 0.99 |
+
+"In a chain" is a filter, an oversampling and a convolution that run in turn, as one thread of a graph of nodes runs them.
+
+**Intel's from Sapphire Rapids on (`avx512-intel`).** Half of the instructions of the Fourier transform's first stage are shuffles, which hold it up on Intel's processors, as only one port takes them. For real transforms, the first stage therefore takes this form:
+
+- It takes the pairs of a real part and an imaginary one apart not by shuffles, but by masked reads that begin one number on.
+- It takes its sums by additions alone. Additions go to the same ports as products, so fused steps with a factor of 1 gain nothing.
+- In the last exchange of its outputs, it writes the halves of the vectors apart. `vextractf64x4`, which writes the upper ones, takes the units for stores alone there.
+
+| A loop of the first stage from pairs, in cycles a number | Emerald Rapids, Granite Rapids | Zen 5 |
+| --- | --- | --- |
+| Taken apart by shuffles (`avx512`) | 1.31 to 1.39 | 0.61 |
+| Taken apart by masked reads (`avx512-intel`) | 0.98 to 1.02 | 0.85 |
+
+Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the time that they take at `avx512`. Complex transforms do not take this form. A loop of the stage alone went from 0.84 to 0.87 cycles down to 0.73 to 0.78, but transforms of 64 and 1024 numbers took from 1.02 to 1.07 times as long. The probable cause is that the next stage reads back, 512 bits at a time, blocks that were just written: such a read cannot take its value from two writes of 256 bits that are still on their way to the cache.
+
+**Zen 4 and others that compute in halves (`avx512-halves`).** Vectors of 512 bits pay only for work that does little but multiply and add: the windowed halfbands, and the Fourier transform from its second stage on. The other parts of the Fourier transform were decided by measurement.
+
+| Part moved to 512 bits (Zen 4) | Time ratio | Decision |
+| --- | --- | --- |
+| The first stage, complex transforms of 4096 to 65536 numbers | 0.95 to 0.98 | Taken from 2048 numbers on, where the inputs and the outputs no longer fit in the first cache together |
+| The first stage, shorter complex transforms | Up to 1.10 | Not taken |
+| The last step of the inverse real transform, 1024 numbers | 0.71 | Taken |
+
+**Intel's before Sapphire Rapids (`avx512vl`).** Some parts are faster with 512 bits when they run by themselves. In a chain, however, the other parts lose more by the lower clock. 512 bits pay only for work that fills most of a thread's time.
+
+| Time on Ice Lake (`avx2` is 1) | 512 bits (`avx512`) | 256 bits (`avx512vl`) |
+| --- | --- | --- |
+| Windowed halfband, decimating by 2 | 0.80 | 1.02 |
+| IIR filter, 8 sections, 2 signals | 0.83 | 1.04 |
+| In a chain | 1.08 | 0.98 |
+
+**Zen 3 (`avx2-zen3`).** The first stage of the Fourier transform makes a part of its sums fused steps with a factor of 1, which moves them from the units for additions to those for products. On most processors, the shuffles across the halves of a vector go to the units for additions, so this is a gain. On Zen 3 they go to the units for products, so it is a loss.
+
+| A loop of the first stage of 256 bits, in cycles a number | Zen 3 | Zen 4 | Zen 5 | Ice Lake | Emerald Rapids | Granite Rapids |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sums by additions alone (`avx2-zen3`) | 1.12 | 1.24 | 0.92 | 1.13 | 1.24 | 1.25 |
+| A part of them by fused steps (`avx2`) | 1.23 | 1.05 | 0.91 | 1.13 | 1.07 | 1.02 |
+
+Over whole transforms the difference is small. On average over 12 lengths, complex ones take 0.99 of the time, and real ones 1.00.
+
+#### How it is measured
+
+- `mutos-tools bench --level all` times the levels beside one another in one run. A workflow started by hand (`.github/workflows/measure.yml`) does so on the processors of GitHub's runners. It can also time loops in assembler given to it (`ci/loops.rs`), so that the instructions and the forms that a kernel could take are compared on these processors before one is written.
+- **The clock is given time to come back.** It does so only some time after the last vector of 512 bits, about 2 ms on Intel's processors for servers ([Gottschlag and Bellosa 2019](https://arxiv.org/abs/1901.04982)). `mutos-tools bench` therefore runs the parts of one level together, after 10 ms of scalar work by default. On Ice Lake, `avx512vl` timed right after `avx512` seemed to take 1.07 to 1.08 times as long for a transform whose code is that of `avx2` (44100 real numbers).
+- **Parts are timed in a chain too.** What one part gains by vectors of 512 bits, and what the others lose by the lower clock, does not show in the times of single parts. Each level has an item that runs a filter, an oversampling and a convolution in turn.
 
 ## 8. Operating systems
 
