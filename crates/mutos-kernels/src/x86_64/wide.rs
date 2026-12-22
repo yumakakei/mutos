@@ -15,8 +15,11 @@ use std::sync::LazyLock;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wide {
     /// In units enough that are as wide, at a clock that hardly falls for them: most of AMD's Zen 5, in desktops, in
-    /// servers and in Strix Halo, and Intel's processors from Sapphire Rapids on.
+    /// servers and in Strix Halo.
     Whole,
+    /// The same, but that one port alone takes shuffles of 512 bits, and additions go to the same two as products: Intel's
+    /// processors from Sapphire Rapids on.
+    FewShuffles,
     /// In two halves, one after the other, so that they do no more arithmetic in a cycle than vectors of 256 bits: AMD's
     /// Zen 4, and Zen 5 in Strix Point, Krackan Point and Gorgon Point.
     Halves,
@@ -65,7 +68,7 @@ impl Wide {
         } else if family == 6 && BEFORE.contains(&model) {
             Self::Dear
         } else {
-            Self::Whole
+            Self::FewShuffles
         }
     }
 }
@@ -107,9 +110,9 @@ mod tests {
             ("Ice Lake in a server", 0, 0x0006_06A6, Wide::Dear),
             ("Tiger Lake", 0, 0x0008_06C1, Wide::Dear),
             ("Rocket Lake", 0, 0x000A_0671, Wide::Dear),
-            ("Sapphire Rapids", 0, 0x0008_06F8, Wide::Whole),
-            ("Emerald Rapids", 0, 0x000C_06F2, Wide::Whole),
-            ("Granite Rapids", 0, 0x000A_06D1, Wide::Whole),
+            ("Sapphire Rapids", 0, 0x0008_06F8, Wide::FewShuffles),
+            ("Emerald Rapids", 0, 0x000C_06F2, Wide::FewShuffles),
+            ("Granite Rapids", 0, 0x000A_06D1, Wide::FewShuffles),
         ] {
             assert_eq!(Wide::of(identifiers, signature), wide, "{processor}");
         }

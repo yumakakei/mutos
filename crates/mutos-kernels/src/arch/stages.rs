@@ -63,6 +63,9 @@ pub struct Call {
     unused: [MaybeUninit<f64>; 2],
     /// 1, for the sums that are fused steps.
     ones: [f64; 4],
+    /// The places of two vectors that the first stage brings together where it writes the halves of its outputs apart: in
+    /// each half, the first two numbers of the half of each vector, and the second two.
+    exchanges: [[u64; 8]; 2],
 }
 
 const _: () = assert!(
@@ -79,7 +82,8 @@ const _: () = assert!(
         && offset_of!(Call, kept) == 128
         && offset_of!(Call, half) == 384
         && offset_of!(Call, roots) == 392
-        && offset_of!(Call, ones) == 416,
+        && offset_of!(Call, ones) == 416
+        && offset_of!(Call, exchanges) == 448,
     "the places that the kernels know"
 );
 
@@ -103,6 +107,7 @@ impl Call {
             roots: ptr::null(),
             unused: [MaybeUninit::uninit(); 2],
             ones: [1.0; 4],
+            exchanges: [[0, 1, 8, 9, 4, 5, 12, 13], [2, 3, 10, 11, 6, 7, 14, 15]],
         }
     }
 }
@@ -113,8 +118,10 @@ pub struct First {
     /// Of real parts and imaginary ones in arrays of their own, and of pairs of the two.
     pub apart: Kernel<Call>,
     pub pairs: Kernel<Call>,
-    /// How many butterflies run side by side, a power of 2.
+    /// How many butterflies run side by side, a power of 2, and the fewest that the kernels are taken for, no fewer: more
+    /// where a kernel later in the list takes less time on fewer.
     pub together: usize,
+    pub least: usize,
 }
 
 /// The kernels of the later stages, by their radix.
@@ -184,7 +191,12 @@ impl Stages {
             long_enough && blocks.len() == BLOCK * count,
             "eight inputs and a block of outputs for each butterfly"
         );
-        let Some(first) = self.0.firsts.iter().find(|first| count >= first.together) else {
+        let Some(first) = self
+            .0
+            .firsts
+            .iter()
+            .find(|first| count >= first.together.max(first.least))
+        else {
             return false;
         };
         let (kernel, size) = match inputs {

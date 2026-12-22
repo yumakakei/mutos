@@ -240,7 +240,7 @@ fn the_kernels_of_several_signals_take_noise_and_silence() {
 /// The most signals that this level's kernels run side by side.
 fn widest(level: Level) -> usize {
     match level.name() {
-        "avx512" | "avx512-halves" | "avx512vl" | "avx2" => 4,
+        "avx512" | "avx512-intel" | "avx512-halves" | "avx512vl" | "avx2" => 4,
         _ => 2,
     }
 }
@@ -391,7 +391,7 @@ fn the_kernels_of_the_paths_take_noise_and_silence() {
         let wanted = match level.name() {
             "portable" => [false; 3],
             "avx2" | "avx512vl" | "avx512-halves" => [true, true, false],
-            "avx512" => [true; 3],
+            "avx512" | "avx512-intel" => [true; 3],
             _ => [true, false, false],
         };
         assert_eq!(there, wanted, "one signal, two and four at {}", level.name());
@@ -483,9 +483,10 @@ fn the_kernels_of_the_windowed_stages_give_the_plain_sums() {
 
 #[test]
 fn the_kernels_of_the_transforms_give_the_portable_bits() {
-    // Through every radix that a kernel is for, and few enough butterflies that some run twice.
+    // Through every radix that a kernel is for, and few enough butterflies that some run twice, also where a first stage is
+    // taken only for 256 butterflies or more.
     for n in [
-        16, 24, 32, 40, 48, 64, 72, 88, 96, 120, 128, 160, 240, 256, 480, 512, 1024, 1920,
+        16, 24, 32, 40, 48, 64, 72, 88, 96, 120, 128, 160, 240, 256, 480, 512, 1024, 1920, 2048, 2160,
     ] {
         let (mut complex, mut real) = (
             ComplexFft::new(n).expect("a plan"),

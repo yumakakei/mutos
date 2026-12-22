@@ -24,10 +24,27 @@ pub static STAGES: stages::Kernels = stages::Kernels {
     later: whole_blocks::LATER,
 };
 
-/// Those for processors that run vectors of 512 bits in halves, and gain nothing by them in the first stage, half of whose
-/// instructions are shuffles.
+butterflies!(one_shuffle: zmm for one shuffle);
+
+/// Those for Intel's processors from Sapphire Rapids on, which take shuffles of 512 bits at one port alone: the first stage
+/// takes the pairs of a real transform apart by blends, its sums by additions alone, and the last exchange of its outputs by
+/// writing the halves of its vectors apart.
+pub static STAGES_INTEL: stages::Kernels = stages::Kernels {
+    firsts: &[one_shuffle::FIRST, avx512vl::FIRST],
+    later: whole_blocks::LATER,
+};
+
+/// Those for processors that run vectors of 512 bits in halves, which take the first stage, half of whose instructions are
+/// shuffles, on vectors of 256 bits for transforms of fewer than 2048 numbers, 256 butterflies: on Zen 4 it takes up to 0.9 of
+/// the time on these, and from 2048 on, where two arrays of them no longer fit in its first cache, up to 1.05 times as long.
 pub static STAGES_IN_HALVES: stages::Kernels = stages::Kernels {
-    firsts: &[avx512vl::FIRST],
+    firsts: &[
+        stages::First {
+            least: 256,
+            ..whole_blocks::FIRST
+        },
+        avx512vl::FIRST,
+    ],
     later: whole_blocks::LATER,
 };
 
@@ -69,14 +86,6 @@ pub static BINS: bins::Kernels = bins::Kernels {
     separate,
     join,
     pairs: Some(pairs),
-};
-
-/// Those for processors that run vectors of 512 bits in halves, to which the exchange of whole ones costs more than two of
-/// 256 bits.
-pub static BINS_IN_HALVES: bins::Kernels = bins::Kernels {
-    separate,
-    join,
-    pairs: None,
 };
 
 halfbands!(one_group: halfband_8 1);

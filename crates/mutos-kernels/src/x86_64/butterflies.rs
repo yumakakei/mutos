@@ -98,6 +98,7 @@ macro_rules! at {
     (kept $k:literal) => { concat!("rdi + 128 + 32*", $k) };
     (half) => { "rdi + 384" };
     (one) => { "rdi + 416" };
+    (exchanges) => { "rdi + 448" };
 }
 
 /// An input as it is, into two registers: `block`, `$h` bytes on in its block; of the first stage, `apart` from an array of
@@ -115,6 +116,14 @@ macro_rules! taken {
             "vmovupd zmm", $re, ", [", at!($side $k), "]\n",
             "vunpckhpd zmm", $im, ", zmm", $re, ", [", at!($side $k), " + 64]\n",
             "vunpcklpd zmm", $re, ", zmm", $re, ", [", at!($side $k), " + 64]\n"
+        )
+    };
+    (blends "zmm", $side:tt $k:tt: $re:tt $im:tt) => {
+        concat!(
+            "vmovupd zmm", $re, ", [", at!($side $k), "]\n",
+            "vmovddup zmm", $re, " {{k5}}, [", at!($side $k), " + 64]\n",
+            "vmovupd zmm", $im, ", [", at!($side $k), " + 64]\n",
+            "vmovupd zmm", $im, " {{k6}}, [", at!($side $k), " + 8]\n"
         )
     };
     (blends "ymm", $side:tt $k:tt: $re:tt $im:tt) => {
@@ -369,6 +378,36 @@ macro_rules! turned_8 {
     };
 }
 
+/// The same by a shuffle less for each register, for processors that take shuffles of 512 bits at one port alone: the second
+/// exchange brings four numbers of one lane together in each half of a vector, by vpermt2pd with the places in zmm28 and zmm29,
+/// and the halves go to their blocks apart, the upper ones by vextractf64x4, which takes the units for stores alone there. The
+/// two halves of a cache line are written one after the other.
+#[rustfmt::skip] // A step a line.
+macro_rules! turned_8h {
+    ($at:literal, ($o:literal $p:literal $q:literal $r:literal $s:literal $t:literal $u:literal $w:literal):
+        $a:tt $b:tt $c:tt $d:tt $e:tt $f:tt $g:tt $h:tt) => {
+        concat!(
+            "vunpcklpd zmm20, zmm", $a, ", zmm", $b, "\nvunpckhpd zmm21, zmm", $a, ", zmm", $b, "\n",
+            "vunpcklpd zmm22, zmm", $c, ", zmm", $d, "\nvunpckhpd zmm23, zmm", $c, ", zmm", $d, "\n",
+            "vunpcklpd zmm24, zmm", $e, ", zmm", $f, "\nvunpckhpd zmm25, zmm", $e, ", zmm", $f, "\n",
+            "vunpcklpd zmm26, zmm", $g, ", zmm", $h, "\nvunpckhpd zmm27, zmm", $g, ", zmm", $h, "\n",
+            // Lanes 0 and 4, and 2 and 6, of the first four outputs and of the last four; then lanes 1 and 5, and 3 and 7.
+            "vmovapd zmm", $a, ", zmm20\nvpermt2pd zmm", $a, ", zmm28, zmm22\nvpermt2pd zmm20, zmm29, zmm22\n",
+            "vmovapd zmm", $b, ", zmm24\nvpermt2pd zmm", $b, ", zmm28, zmm26\nvpermt2pd zmm24, zmm29, zmm26\n",
+            "vmovapd zmm", $c, ", zmm21\nvpermt2pd zmm", $c, ", zmm28, zmm23\nvpermt2pd zmm21, zmm29, zmm23\n",
+            "vmovapd zmm", $d, ", zmm25\nvpermt2pd zmm", $d, ", zmm28, zmm27\nvpermt2pd zmm25, zmm29, zmm27\n",
+            "vmovupd [rdx + 128*", $o, " + ", $at, "], ymm", $a, "\nvmovupd [rdx + 128*", $o, " + ", $at, " + 32], ymm", $b, "\n",
+            "vextractf64x4 [rdx + 128*", $s, " + ", $at, "], zmm", $a, ", 1\nvextractf64x4 [rdx + 128*", $s, " + ", $at, " + 32], zmm", $b, ", 1\n",
+            "vmovupd [rdx + 128*", $q, " + ", $at, "], ymm20\nvmovupd [rdx + 128*", $q, " + ", $at, " + 32], ymm24\n",
+            "vextractf64x4 [rdx + 128*", $u, " + ", $at, "], zmm20, 1\nvextractf64x4 [rdx + 128*", $u, " + ", $at, " + 32], zmm24, 1\n",
+            "vmovupd [rdx + 128*", $p, " + ", $at, "], ymm", $c, "\nvmovupd [rdx + 128*", $p, " + ", $at, " + 32], ymm", $d, "\n",
+            "vextractf64x4 [rdx + 128*", $t, " + ", $at, "], zmm", $c, ", 1\nvextractf64x4 [rdx + 128*", $t, " + ", $at, " + 32], zmm", $d, ", 1\n",
+            "vmovupd [rdx + 128*", $r, " + ", $at, "], ymm21\nvmovupd [rdx + 128*", $r, " + ", $at, " + 32], ymm25\n",
+            "vextractf64x4 [rdx + 128*", $w, " + ", $at, "], zmm21, 1\nvextractf64x4 [rdx + 128*", $w, " + ", $at, " + 32], zmm25, 1\n"
+        )
+    };
+}
+
 /// The same of four butterflies in vectors of 4, for half of the outputs of each part, by two registers more: `$insert` puts
 /// two low halves side by side, and `$high` by `$both` two high ones.
 #[rustfmt::skip] // A step a line.
@@ -395,23 +434,30 @@ macro_rules! turned_4 {
 /// these take a part of the sums, and the shuffles find room in the others.
 #[rustfmt::skip] // A step a line.
 macro_rules! first_butterflies {
-    (zmm $inputs:ident $to:tt) => {
+    (zmm $inputs:ident $to:tt $one:tt) => {
         concat!(
-            first_butterflies!(held "zmm" $inputs),
+            first_butterflies!(held "zmm" $inputs $one),
             turned_8!(0, $to: 6 2 14 4 12 8 16 0),
             turned_8!(64, $to: 7 3 15 5 13 9 17 1)
         )
     };
+    (zmm halves $inputs:ident $to:tt $one:tt) => {
+        concat!(
+            first_butterflies!(held "zmm" $inputs $one),
+            turned_8h!(0, $to: 6 2 14 4 12 8 16 0),
+            turned_8h!(64, $to: 7 3 15 5 13 9 17 1)
+        )
+    };
     (ymm of 32, $inputs:ident $to:tt) => {
         concat!(
-            first_butterflies!(held "ymm" $inputs),
+            first_butterflies!(held "ymm" $inputs 19),
             turned_4!("vinsertf32x4" "vshuff64x2" 3 0, $to: 6 2 14 4 by 20 21),
             turned_4!("vinsertf32x4" "vshuff64x2" 3 32, $to: 12 8 16 0 by 20 21),
             turned_4!("vinsertf32x4" "vshuff64x2" 3 64, $to: 7 3 15 5 by 20 21),
             turned_4!("vinsertf32x4" "vshuff64x2" 3 96, $to: 13 9 17 1 by 20 21)
         )
     };
-    (held $v:tt $inputs:ident) => {
+    (held $v:tt $inputs:ident $one:tt) => {
         concat!(
             taken!($inputs $v, near 0: 0 1),
             taken!($inputs $v, near 1: 2 3),
@@ -421,9 +467,9 @@ macro_rules! first_butterflies {
             taken!($inputs $v, far 1: 10 11),
             taken!($inputs $v, far 2: 12 13),
             taken!($inputs $v, far 3: 14 15),
-            four!($v 0 1, 4 5, 8 9, 12 13 by 16 17 19),
-            four!($v 2 3, 6 7, 10 11, 14 15 by 4 5 19),
-            eighths!($v 19)
+            four!($v 0 1, 4 5, 8 9, 12 13 by 16 17 $one),
+            four!($v 2 3, 6 7, 10 11, 14 15 by 4 5 $one),
+            eighths!($v $one)
         )
     };
     // Of the numbers of a butterfly, eight stay in the call for a while.
@@ -465,13 +511,14 @@ macro_rules! first_butterflies {
     };
 }
 
-/// The kernel of the first stage: `$enter` before its turns, each of as many butterflies as the vectors have lanes, whose
-/// numbers of each input take so many bytes.
+/// The kernel of the first stage: `$enter` before all else, as it may take any register that the turns are to take, and
+/// the turns, each of as many butterflies as the vectors have lanes, whose numbers of each input take so many bytes.
 macro_rules! first_stage {
     ($name:ident: $enter:expr, $lanes:literal $bytes:literal, $body:expr) => {
         #[unsafe(naked)]
         unsafe extern "sysv64" fn $name(call: *const stages::Call) {
             naked_asm!(
+                $enter,
                 "mov rsi, [rdi]",
                 "mov r8, [rdi + 8]",
                 "mov rdx, [rdi + 16]",
@@ -480,7 +527,6 @@ macro_rules! first_stage {
                 "lea r10, [rax + 2*rax]",
                 "lea r11, [rsi + 4*rax]",
                 "lea r9, [r8 + 4*rax]",
-                $enter,
                 ".p2align 5",
                 "2:",
                 $body,
@@ -557,12 +603,21 @@ macro_rules! later_stage {
     };
 }
 
-/// Constants, each into all lanes of a register: √½ and 1 for the first stage; and those of an odd radix, the cosines of its
+/// Constants, each into all lanes of a register: √½ and 1 for the first stage, or the masks that its blends take; and those
+/// of an odd radix, the cosines of its
 /// fractions of a turn and then their sines, from where the call says, for radix 5 in 16 registers into the call.
 #[rustfmt::skip] // A constant a line.
 macro_rules! constants {
     ($v:tt first) => {
         concat!("vbroadcastsd ", $v, "18, [", at!(half), "]\nvbroadcastsd ", $v, "19, [", at!(one), "]\n")
+    };
+    // √½, and the places that the second exchange of the outputs takes where their halves are written apart.
+    ("zmm" halves) => {
+        concat!("vbroadcastsd zmm18, [", at!(half), "]\nvmovdqu64 zmm28, [", at!(exchanges), "]\nvmovdqu64 zmm29, [", at!(exchanges), " + 64]\n")
+    };
+    // The same, and the masks of the lanes that blends take: the odd ones and the even ones.
+    ("zmm" blends halves) => {
+        concat!(constants!("zmm" halves), "mov eax, 0xaa\nkmovw k5, eax\nmov eax, 0x55\nkmovw k6, eax\n")
     };
     (kept: $($r:literal = $k:literal)+) => {
         concat!("mov rcx, [rdi + 392]\n", $("vbroadcastsd ymm0, [rcx + 8*", $k, "]\nvmovupd [", at!(kept $r), "], ymm0\n",)+)
@@ -578,8 +633,8 @@ macro_rules! butterflies {
     ($module:ident: zmm) => {
         butterflies! {
             $module 8:
-            first_stage!(apart: constants!("zmm" first), 8 64, first_butterflies!(zmm apart (0 1 2 3 4 5 6 7)));
-            first_stage!(pairs: constants!("zmm" first), 8 128, first_butterflies!(zmm pairs (0 4 1 5 2 6 3 7)));
+            first_stage!(apart: constants!("zmm" first), 8 64, first_butterflies!(zmm apart (0 1 2 3 4 5 6 7) 19));
+            first_stage!(pairs: constants!("zmm" first), 8 128, first_butterflies!(zmm pairs (0 4 1 5 2 6 3 7) 19));
             later_stage!(eight: concat!("vbroadcastsd zmm18, [", at!(half), "]"), 8, butterfly!(8 of 32: "zmm" 0));
             later_stage!(four: "", 4, butterfly!(4: "zmm" 0 by 16 17 20));
             later_stage!(two: "", 2, butterfly!(2: "zmm" 0 by 16 17 20));
@@ -617,6 +672,26 @@ macro_rules! butterflies {
             ));
         }
     };
+    // The first stage alone, for Intel's processors from Sapphire Rapids on, which take shuffles of 512 bits in one unit: the
+    // pairs by blends, and the sums by additions alone, which the units for shuffles are busy with fewer of.
+    ($module:ident: zmm for one shuffle) => {
+        butterflies! {
+            first $module 8:
+            first_stage!(apart: constants!("zmm" halves), 8 64, first_butterflies!(zmm halves apart (0 1 2 3 4 5 6 7) none));
+            first_stage!(pairs: constants!("zmm" blends halves), 8 128, first_butterflies!(zmm halves blends (0 4 1 5 2 6 3 7) none));
+        }
+    };
+    (first $module:ident $lanes:literal: $($kernel:item)+) => {
+        mod $module {
+            use core::arch::naked_asm;
+
+            use super::super::stages;
+
+            $($kernel)+
+
+            pub const FIRST: stages::First = stages::First { apart, pairs, together: $lanes, least: $lanes };
+        }
+    };
     ($module:ident $lanes:literal: $($kernel:item)+) => {
         mod $module {
             use core::arch::naked_asm;
@@ -625,7 +700,7 @@ macro_rules! butterflies {
 
             $($kernel)+
 
-            pub const FIRST: stages::First = stages::First { apart, pairs, together: $lanes };
+            pub const FIRST: stages::First = stages::First { apart, pairs, together: $lanes, least: $lanes };
             pub const LATER: stages::Later =
                 [None, None, Some(two), Some(three), Some(four), Some(five), None, None, Some(eight)];
         }

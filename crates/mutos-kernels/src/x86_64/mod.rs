@@ -50,6 +50,11 @@ pub enum Set {
     /// The same instructions, for processors that run such vectors in halves ([`Wide::Halves`]): vectors of 256 bits for
     /// the recursive filters, as far as the registers go.
     Avx512Halves,
+    /// The same instructions, for processors that take shuffles of 512 bits at one port alone ([`Wide::FewShuffles`]): the
+    /// kernels of `avx512` but for the first stage of the Fourier transform, which takes the pairs of a real transform
+    /// apart by blends rather than shuffles, all its sums by additions, and the last exchange of its outputs by writing the
+    /// halves of its vectors apart.
+    Avx512Intel,
     /// The same instructions and their 32 registers on vectors of 256 bits alone, for processors on which those of 512
     /// have a price ([`Wide::Dear`]).
     Avx512Vl,
@@ -81,12 +86,22 @@ impl Set {
                 Self::Avx2,
                 Self::Avx512Vl,
                 Self::Avx512Halves,
+                Self::Avx512Intel,
                 Self::Avx512,
+            ],
+            Some(Wide::FewShuffles) => &[
+                Self::Portable,
+                Self::Avx2,
+                Self::Avx512Vl,
+                Self::Avx512Halves,
+                Self::Avx512,
+                Self::Avx512Intel,
             ],
             Some(Wide::Halves) => &[
                 Self::Portable,
                 Self::Avx2,
                 Self::Avx512Vl,
+                Self::Avx512Intel,
                 Self::Avx512,
                 Self::Avx512Halves,
             ],
@@ -94,6 +109,7 @@ impl Set {
                 Self::Portable,
                 Self::Avx2,
                 Self::Avx512Halves,
+                Self::Avx512Intel,
                 Self::Avx512,
                 Self::Avx512Vl,
             ],
@@ -107,6 +123,7 @@ impl Set {
             Self::Avx2 => "avx2",
             Self::Avx512 => "avx512",
             Self::Avx512Halves => "avx512-halves",
+            Self::Avx512Intel => "avx512-intel",
             Self::Avx512Vl => "avx512vl",
         }
     }
@@ -119,6 +136,7 @@ impl Set {
             Self::Avx512Vl => Some(&avx512vl::STAGES),
             Self::Avx512 => Some(&avx512::STAGES),
             Self::Avx512Halves => Some(&avx512::STAGES_IN_HALVES),
+            Self::Avx512Intel => Some(&avx512::STAGES_INTEL),
         }
     }
 
@@ -126,8 +144,7 @@ impl Set {
     pub fn bins(self) -> Option<&'static bins::Kernels> {
         match self {
             Self::Portable | Self::Avx2 | Self::Avx512Vl => None,
-            Self::Avx512 => Some(&avx512::BINS),
-            Self::Avx512Halves => Some(&avx512::BINS_IN_HALVES),
+            Self::Avx512 | Self::Avx512Intel | Self::Avx512Halves => Some(&avx512::BINS),
         }
     }
 
@@ -136,7 +153,7 @@ impl Set {
         match self {
             Self::Portable => None,
             Self::Avx2 | Self::Avx512Vl => avx2::windowed(taps),
-            Self::Avx512 | Self::Avx512Halves => avx512::windowed(taps),
+            Self::Avx512 | Self::Avx512Halves | Self::Avx512Intel => avx512::windowed(taps),
         }
     }
 
@@ -148,7 +165,7 @@ impl Set {
             (_, 1) => Some(&avx2::PATHS[0]),
             (Self::Avx2, 2) => Some(&avx2::PATHS[1]),
             (_, 2) => Some(&avx512vl::PATHS),
-            (Self::Avx512, 4) => Some(&avx512::PATHS),
+            (Self::Avx512 | Self::Avx512Intel, 4) => Some(&avx512::PATHS),
             _ => None,
         }
     }
@@ -163,7 +180,7 @@ impl Set {
         match self {
             Self::Portable => None,
             Self::Avx2 | Self::Avx512Halves | Self::Avx512Vl => Some(avx2::cascade(structure)),
-            Self::Avx512 => Some(avx512::cascade(structure)),
+            Self::Avx512 | Self::Avx512Intel => Some(avx512::cascade(structure)),
         }
     }
 
@@ -176,8 +193,8 @@ impl Set {
             Self::Portable => return None,
             Self::Avx2 => return avx2::signals(structure, signals, sections),
             Self::Avx512Vl => return avx512vl::signals(structure, signals),
-            Self::Avx512 if structure == Structure::TransposedII => 2,
-            Self::Avx512 => 4 / signals,
+            Self::Avx512 | Self::Avx512Intel if structure == Structure::TransposedII => 2,
+            Self::Avx512 | Self::Avx512Intel => 4 / signals,
             Self::Avx512Halves => 16 / signals,
         };
         let (narrower, wider) = (
@@ -204,13 +221,14 @@ mod tests {
             (false, None, Set::Portable),
             (true, None, Set::Avx2),
             (true, Some(Wide::Whole), Set::Avx512),
+            (true, Some(Wide::FewShuffles), Set::Avx512Intel),
             (true, Some(Wide::Halves), Set::Avx512Halves),
             (true, Some(Wide::Dear), Set::Avx512Vl),
         ] {
             let sets = Set::preferred(v3, v4);
             assert_eq!(sets.first(), Some(&Set::Portable), "the reference comes first");
             assert_eq!(sets.last(), Some(&best), "with x86-64-v3 {v3} and x86-64-v4 {v4:?}");
-            assert_eq!(sets.len(), 1 + usize::from(v3) + 3 * usize::from(v4.is_some()));
+            assert_eq!(sets.len(), 1 + usize::from(v3) + 4 * usize::from(v4.is_some()));
         }
     }
 }

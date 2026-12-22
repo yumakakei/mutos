@@ -63,7 +63,9 @@ fn every_part_runs_and_is_timed() {
     let levels = values(text, "level");
     assert_eq!(levels.len(), names.len());
     for (name, level) in names.iter().zip(&levels) {
-        let kernels = ["fft ", "halfband ", "iir "].iter().any(|kind| name.starts_with(kind));
+        let kernels = ["chain ", "fft ", "halfband ", "iir "]
+            .iter()
+            .any(|kind| name.starts_with(kind));
         assert_eq!(level != "null", kernels, "{name} at {level}");
     }
     let at = |level: &str| levels.iter().filter(|&other| other == level).count();

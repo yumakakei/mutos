@@ -232,13 +232,10 @@ impl RealFft {
         let made = self
             .kernels
             .map_or(0, |kernels| kernels.pairs(work_re, work_im, output));
-        for ([even, odd], (&re, &im)) in output
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(work_re.iter().zip(&*work_im))
-            .skip(made)
-        {
+        // The rest cut off before they are zipped, which the compiler then takes in vectors: skipped after, they went one by
+        // one.
+        let pairs = &mut output.as_chunks_mut::<2>().0[made..];
+        for ([even, odd], (&re, &im)) in pairs.iter_mut().zip(work_re[made..].iter().zip(&work_im[made..])) {
             (*even, *odd) = (re, im);
         }
     }

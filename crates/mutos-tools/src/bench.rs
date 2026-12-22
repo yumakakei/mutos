@@ -20,7 +20,8 @@
 //! inputs are noise from a fixed seed, the same in every run. Each part first finds how many calls
 //! take the least time asked together; then every part is timed for that many calls, in turn, the
 //! number of times asked, and each time divided by the units that it made: the median and the
-//! quartiles, which a slow moment of the machine moves little.
+//! quartiles, which a slow moment of the machine moves little. The parts of each level run together,
+//! after scalar work in which a clock lowered for vectors of 512 bits comes back.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
@@ -46,10 +47,13 @@ options:
     --filter TEXT   only the parts whose names contain TEXT
     --samples N     how many times each part is timed (31)
     --time MS       the least time of each timed run, in milliseconds (1)
+    --settle MS     how long scalar work runs before the parts of each level, in which a
+                    clock lowered for vectors of 512 bits comes back, in milliseconds (10)
     --block N       the samples of a block that the parts running on blocks take (512)
     --level NAMES   the levels at which the parts with kernels run, of those that this
-                    processor has: portable, neon, avx2, avx512, avx512-halves and
-                    avx512vl, with commas between them, or all (the one that plans take)
+                    processor has: portable, neon, avx2, avx512, avx512-intel,
+                    avx512-halves and avx512vl, with commas between them, or all (the
+                    one that plans take)
     --json PATH     the results as JSON, written to PATH beside the table
     --help          this text";
 
@@ -62,6 +66,8 @@ pub struct Options {
     pub samples: usize,
     /// The least time of a timed run.
     pub least: Duration,
+    /// How long scalar work runs before the parts of each level.
+    pub settle: Duration,
     /// The samples of a block.
     pub block: usize,
     /// The levels at which the parts with kernels run.
@@ -76,6 +82,7 @@ impl Default for Options {
             filter: String::new(),
             samples: 31,
             least: Duration::from_millis(1),
+            settle: Duration::from_millis(10),
             block: 512,
             levels: vec![Level::best()],
             json: None,
@@ -108,6 +115,13 @@ pub fn options(arguments: &[String]) -> Result<Option<Options>, String> {
                 let milliseconds: f64 = value()?.parse().map_err(|_| "--time takes a number of milliseconds")?;
                 options.least = Duration::try_from_secs_f64(milliseconds / 1000.0)
                     .map_err(|_| "--time takes a number of milliseconds of 0 or more")?;
+            }
+            "--settle" => {
+                let milliseconds: f64 = value()?
+                    .parse()
+                    .map_err(|_| "--settle takes a number of milliseconds")?;
+                options.settle = Duration::try_from_secs_f64(milliseconds / 1000.0)
+                    .map_err(|_| "--settle takes a number of milliseconds of 0 or more")?;
             }
             "--block" => {
                 options.block = value()?
@@ -214,28 +228,72 @@ fn reference() {
     black_box(x);
 }
 
+/// Runs scalar work, the reference loop, for at least this long. A processor that lowers its clock
+/// for vectors of 512 bits keeps it low for a while after the last of them, about 2 ms on Intel's
+/// processors for servers before Sapphire Rapids, and brings it back in this time.
+fn settle(time: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < time {
+        reference();
+    }
+}
+
+/// The order in which the parts run: those without kernels, and then the parts of each level
+/// together, in the order of the levels asked, each level's in the order in which they were added.
+fn order(parts: &[Part], levels: &[Level]) -> Vec<usize> {
+    let rank = |part: &Part| {
+        part.level.map_or(0, |level| {
+            1 + levels.iter().position(|&asked| asked == level).unwrap_or(levels.len())
+        })
+    };
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&k| rank(&parts[k]));
+    order
+}
+
 /// Times the parts, a run of each in turn as many times as asked, so that each part's runs lie
 /// spread over the whole time, and a moment when the machine did something else reaches a few of
-/// each part's rather than all of one's. Each run follows a call that is not timed, which brings the
-/// part's data back into the caches after the others'. Each turn also times the reference loop,
-/// whose times come second, in microseconds.
+/// each part's rather than all of one's. The parts of each level run together, after scalar work
+/// for the time asked, so that they run at the clock that the processor takes for that level alone,
+/// as a graph of nodes at one level does: on Ice Lake, a part whose code is the same at two levels
+/// took 1.08 times as long at the one that ran right after parts that took vectors of 512 bits. Each
+/// run follows a call that is not timed,
+/// which brings the part's data back into the caches after the others'. Each turn also times the
+/// reference loop, whose times come second, in microseconds.
 fn time(parts: &mut [Part], options: &Options) -> (Vec<Measurement>, Vec<f64>) {
-    let calls: Vec<usize> = parts.iter_mut().map(|part| calls(part, options.least)).collect();
+    let order = order(parts, &options.levels);
+    // The level of the parts that ran last, which scalar work has followed where it is `None`.
+    let mut level = None;
+    let mut counts = vec![0; parts.len()];
+    for &k in &order {
+        if level != Some(parts[k].level) {
+            settle(options.settle);
+            level = Some(parts[k].level);
+        }
+        counts[k] = calls(&mut parts[k], options.least);
+    }
     let mut times: Vec<Vec<f64>> = parts.iter().map(|_| Vec::with_capacity(options.samples)).collect();
     let mut references = Vec::with_capacity(options.samples);
     for _ in 0..options.samples {
+        settle(options.settle);
         reference();
         let start = Instant::now();
         reference();
         references.push(start.elapsed().as_secs_f64() * 1e6);
-        for ((part, &calls), times) in parts.iter_mut().zip(&calls).zip(&mut times) {
+        level = order.first().map(|&k| parts[k].level);
+        for &k in &order {
+            let part = &mut parts[k];
+            if level != Some(part.level) {
+                settle(options.settle);
+                level = Some(part.level);
+            }
             (part.run)();
             let start = Instant::now();
-            for _ in 0..calls {
+            for _ in 0..counts[k] {
                 (part.run)();
             }
-            let made = count(calls) * count(part.units);
-            times.push(start.elapsed().as_secs_f64() * 1e9 / made);
+            let made = count(counts[k]) * count(part.units);
+            times[k].push(start.elapsed().as_secs_f64() * 1e9 / made);
         }
     }
     let measurements = parts
@@ -395,6 +453,7 @@ fn parts(options: &Options) -> Result<Vec<Part>, String> {
     transforms(&mut parts)?;
     halfbands(&mut parts, options.block)?;
     filters(&mut parts, options.block)?;
+    chain(&mut parts, options.block)?;
     Ok(parts.parts)
 }
 
@@ -623,6 +682,65 @@ fn several<const N: usize>(
     })
 }
 
+/// Parts in turn, a block at a time, as one thread of a graph of nodes runs them, at one level: two signals through eight
+/// sections of a filter, up by 2 and down again by elliptic halfbands, and each convolved with a partition of a response of
+/// 2·block numbers through the real transform. Where a processor's clock falls for vectors of 512 bits, the clock falls for
+/// all of them, so that it tells whether what one part gains by such vectors the others lose.
+fn chain(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
+    let name = "chain of a filter, oversampling and a convolution, 2 signals";
+    parts.add_at_each_level(name, "sample of a signal", 2 * block, |level| {
+        let prototype = butterworth(16).map_err(text)?;
+        let sections = sections(&prototype, Band::Lowpass { edge: 0.1 }).map_err(text)?;
+        let filter = iir::Plan::new(&sections, Structure::TransposedII).map_err(text)?;
+        let filter = filter.at(level).map_err(text)?;
+        let filters = (0..2).map(|_| Filter::new(&filter).map_err(text));
+        let mut filters = filters.collect::<Result<Vec<_>, _>>()?;
+        let specifications = halfband::specifications(1, 0.45, 120.0, Kind::Elliptic).map_err(text)?;
+        let halfbands = halfband::Plan::new(&specifications)
+            .map_err(text)?
+            .at(level)
+            .map_err(text)?;
+        let ups = (0..2).map(|_| Interpolator::new(&halfbands).map_err(text));
+        let mut ups = ups.collect::<Result<Vec<_>, _>>()?;
+        let downs = (0..2).map(|_| Decimator::new(&halfbands).map_err(text));
+        let mut downs = downs.collect::<Result<Vec<_>, _>>()?;
+        let transform = RealFft::new(2 * block).map_err(text)?.at(level);
+        let bins = transform.bins();
+        // A partition of the response's spectrum for each signal.
+        let responses = [buffer(&noise(bins, 41), 0), buffer(&noise(bins, 43), 1)];
+        let inputs = [buffer(&noise(block, 23), 2), buffer(&noise(block, 29), 3)];
+        let mut filtered = [Buffer::new(0.0, block, 4), Buffer::new(0.0, block, 5)];
+        let mut up = [Buffer::new(0.0, 2 * block, 6), Buffer::new(0.0, 2 * block, 7)];
+        let mut down = [Buffer::new(0.0, block + 1, 8), Buffer::new(0.0, block + 1, 9)];
+        let mut padded = Buffer::new(0.0, 2 * block, 10);
+        let [mut re, mut im] = [Buffer::new(0.0, bins, 11), Buffer::new(0.0, bins, 12)];
+        let mut scratch = Buffer::new(0.0, transform.scratch_length(), 13);
+        let mut convolved = Buffer::new(0.0, 2 * block, 14);
+        Ok(Box::new(move || {
+            let from = inputs.each_ref().map(Buffer::slice);
+            let mut to = filtered.each_mut().map(Buffer::slice_mut);
+            Filter::run_all(&mut filters, &filter, black_box(&from), &mut to, FLUSH);
+            let from = filtered.each_ref().map(Buffer::slice);
+            let mut to = up.each_mut().map(Buffer::slice_mut);
+            Interpolator::run_all(&mut ups, &halfbands, &from, &mut to, FLUSH);
+            let from = up.each_ref().map(Buffer::slice);
+            let mut to = down.each_mut().map(Buffer::slice_mut);
+            Decimator::run_all(&mut downs, &halfbands, &from, &mut to, FLUSH);
+            for (signal, response) in down.iter().zip(&responses) {
+                let input = padded.slice_mut();
+                input[..block].copy_from_slice(&signal.slice()[..block]);
+                input[block..].fill(0.0);
+                transform.forward(input, re.slice_mut(), im.slice_mut(), scratch.slice_mut());
+                for ((re, im), &gain) in re.slice_mut().iter_mut().zip(im.slice_mut()).zip(response.slice()) {
+                    (*re, *im) = (*re * gain, *im * gain);
+                }
+                transform.inverse(re.slice(), im.slice(), convolved.slice_mut(), scratch.slice_mut());
+            }
+            black_box(convolved.slice());
+        }))
+    })
+}
+
 /// The profile that this program was built with, from the name of its directory: `target/dist`
 /// where cargo built it with the dist profile. `None` where the program lies elsewhere than in one
 /// of cargo's directories, which a file CACHEDIR.TAG beside the profiles' own marks, as a copy does.
@@ -764,13 +882,40 @@ fn json_number(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Buffer, LINE, Options, PAGE, buffer, count, json_number, json_string, options, quantile};
+    use super::{Buffer, LINE, Options, PAGE, Part, buffer, count, json_number, json_string, options, order, quantile};
     use mutos_kernels::level::Level;
     use std::path::PathBuf;
     use std::time::Duration;
 
     fn read(arguments: &[&str]) -> Result<Option<Options>, String> {
         options(&arguments.iter().map(|&a| a.to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_parts_of_each_level_run_together() {
+        let levels: Vec<Level> = Level::available().collect();
+        let part = |name: &str, level| Part {
+            name: name.to_owned(),
+            level,
+            unit: "call",
+            units: 1,
+            run: Box::new(|| ()),
+        };
+        // As they are added: each part at each level asked, in turn, and parts without kernels between them.
+        let mut parts = vec![part("sum", None)];
+        for name in ["a", "b"] {
+            parts.extend(levels.iter().map(|&level| part(name, Some(level))));
+            parts.push(part("between", None));
+        }
+        let ran: Vec<(&str, Option<Level>)> = order(&parts, &levels)
+            .into_iter()
+            .map(|k| (parts[k].name.as_str(), parts[k].level))
+            .collect();
+        let mut expected = vec![("sum", None), ("between", None), ("between", None)];
+        for &level in &levels {
+            expected.extend([("a", Some(level)), ("b", Some(level))]);
+        }
+        assert_eq!(ran, expected);
     }
 
     #[test]
@@ -784,6 +929,8 @@ mod tests {
             "5",
             "--time",
             "0.5",
+            "--settle",
+            "2.5",
             "--block",
             "64",
             "--level",
@@ -797,6 +944,7 @@ mod tests {
                 filter: "iir".to_owned(),
                 samples: 5,
                 least: Duration::from_micros(500),
+                settle: Duration::from_micros(2500),
                 block: 64,
                 levels: vec![Level::PORTABLE],
                 json: Some(PathBuf::from("a.json")),
@@ -812,6 +960,8 @@ mod tests {
             &["--samples"],
             &["--time", "-1"],
             &["--time", "nan"],
+            &["--settle", "-1"],
+            &["--settle"],
             &["--block", "0"],
             &["--level", "mmx"],
             &["--level", ""],
