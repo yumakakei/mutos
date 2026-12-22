@@ -240,7 +240,7 @@ fn the_kernels_of_several_signals_take_noise_and_silence() {
 /// The most signals that this level's kernels run side by side.
 fn widest(level: Level) -> usize {
     match level.name() {
-        "avx512" | "avx512-intel" | "avx512-halves" | "avx512vl" | "avx2" => 4,
+        "avx512" | "avx512-intel" | "avx512-halves" | "avx512vl" | "avx2" | "avx2-zen3" => 4,
         _ => 2,
     }
 }
@@ -390,7 +390,7 @@ fn the_kernels_of_the_paths_take_noise_and_silence() {
         let there = [1, 2, 4].map(|signals| level.set().paths(signals).is_some());
         let wanted = match level.name() {
             "portable" => [false; 3],
-            "avx2" | "avx512vl" | "avx512-halves" => [true, true, false],
+            "avx2" | "avx2-zen3" | "avx512vl" | "avx512-halves" => [true, true, false],
             "avx512" | "avx512-intel" => [true; 3],
             _ => [true, false, false],
         };

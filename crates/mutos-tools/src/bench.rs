@@ -51,9 +51,9 @@ options:
                     clock lowered for vectors of 512 bits comes back, in milliseconds (10)
     --block N       the samples of a block that the parts running on blocks take (512)
     --level NAMES   the levels at which the parts with kernels run, of those that this
-                    processor has: portable, neon, avx2, avx512, avx512-intel,
-                    avx512-halves and avx512vl, with commas between them, or all (the
-                    one that plans take)
+                    processor has: portable, neon, avx2, avx2-zen3, avx512,
+                    avx512-intel, avx512-halves and avx512vl, with commas between them,
+                    or all (the one that plans take)
     --json PATH     the results as JSON, written to PATH beside the table
     --help          this text";
 

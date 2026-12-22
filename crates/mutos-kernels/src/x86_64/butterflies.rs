@@ -429,6 +429,16 @@ macro_rules! turned_4 {
     };
 }
 
+/// The ones that the first stage on vectors of 256 bits takes from a register, where its sums are fused steps.
+macro_rules! ones {
+    (none) => {
+        ""
+    };
+    ($r:tt) => {
+        concat!("vmovapd ymm", $r, ", [", at!(one), "]\n")
+    };
+}
+
 /// The first stage's butterflies of radix 8, as many as a vector has lanes, whose inputs take no twiddles: `$inputs` how
 /// they lie, and in the list which butterfly's numbers each lane then holds. There are few products, so that the units for
 /// these take a part of the sums, and the shuffles find room in the others.
@@ -473,23 +483,25 @@ macro_rules! first_butterflies {
         )
     };
     // Of the numbers of a butterfly, eight stay in the call for a while.
-    (ymm of 16, $inputs:ident $to:tt) => {
+    // The sums of the first half as fused steps by 1 in register 7, or by `none` additions, and those of the second half by 1
+    // in the call.
+    (ymm of 16, $inputs:ident $to:tt, $one:tt $memory:tt) => {
         concat!(
-            "vmovapd ymm7, [", at!(one), "]\n",
+            ones!($one),
             taken!($inputs "ymm", near 0: 0 1),
             taken!($inputs "ymm", near 2: 4 5),
             taken!($inputs "ymm", far 0: 8 9),
             taken!($inputs "ymm", far 2: 12 13),
-            four!("ymm" 0 1, 4 5, 8 9, 12 13 by 14 15 7),
+            four!("ymm" 0 1, 4 5, 8 9, 12 13 by 14 15 $one),
             vectors!("ymm" [at!(kept 0)] = 8; [at!(kept 1)] = 9; [at!(kept 2)] = 0; [at!(kept 3)] = 1;),
             taken!($inputs "ymm", near 1: 2 3),
             taken!($inputs "ymm", near 3: 6 7),
             taken!($inputs "ymm", far 1: 10 11),
             taken!($inputs "ymm", far 3: 8 9),
-            four!("ymm" 2 3, 6 7, 10 11, 8 9 by 0 1 [at!(one)]),
+            four!("ymm" 2 3, 6 7, 10 11, 8 9 by 0 1 $memory),
             vectors!("ymm"
-                4 = 12 + 8; 5 = 13 + 9; 12 = 12 - 8 by [at!(one)]; 13 = 13 - 9 by [at!(one)];
-                6 = 14 + 1; 7 = 15 - 0; 14 = 14 - 1 by [at!(one)]; 15 = 15 + 0 by [at!(one)];
+                4 = 12 + 8; 5 = 13 + 9; 12 = 12 - 8 by $memory; 13 = 13 - 9 by $memory;
+                6 = 14 + 1; 7 = 15 - 0; 14 = 14 - 1 by $memory; 15 = 15 + 0 by $memory;
                 [at!(kept 4)] = 12; [at!(kept 5)] = 13; [at!(kept 6)] = 14; [at!(kept 7)] = 15;
             ),
             "vbroadcastsd ymm15, [", at!(half), "]\n",
@@ -611,13 +623,13 @@ macro_rules! constants {
     ($v:tt first) => {
         concat!("vbroadcastsd ", $v, "18, [", at!(half), "]\nvbroadcastsd ", $v, "19, [", at!(one), "]\n")
     };
-    // √½, and the places that the second exchange of the outputs takes where their halves are written apart.
-    ("zmm" halves) => {
-        concat!("vbroadcastsd zmm18, [", at!(half), "]\nvmovdqu64 zmm28, [", at!(exchanges), "]\nvmovdqu64 zmm29, [", at!(exchanges), " + 64]\n")
-    };
-    // The same, and the masks of the lanes that blends take: the odd ones and the even ones.
+    // √½, the places that the second exchange of the outputs takes where their halves are written apart, and the masks of
+    // the lanes that blends take: the odd ones and the even ones.
     ("zmm" blends halves) => {
-        concat!(constants!("zmm" halves), "mov eax, 0xaa\nkmovw k5, eax\nmov eax, 0x55\nkmovw k6, eax\n")
+        concat!(
+            "vbroadcastsd zmm18, [", at!(half), "]\nvmovdqu64 zmm28, [", at!(exchanges), "]\nvmovdqu64 zmm29, [", at!(exchanges), " + 64]\n",
+            "mov eax, 0xaa\nkmovw k5, eax\nmov eax, 0x55\nkmovw k6, eax\n"
+        )
     };
     (kept: $($r:literal = $k:literal)+) => {
         concat!("mov rcx, [rdi + 392]\n", $("vbroadcastsd ymm0, [rcx + 8*", $k, "]\nvmovupd [", at!(kept $r), "], ymm0\n",)+)
@@ -657,11 +669,19 @@ macro_rules! butterflies {
             ));
         }
     };
+    // The first stage alone, its sums by additions.
+    ($module:ident: ymm of 16 by additions) => {
+        butterflies! {
+            first $module 4:
+            first_stage!(apart: "", 4 32, first_butterflies!(ymm of 16, apart (0 1 2 3), none none));
+            first_stage!(pairs: "", 4 64, first_butterflies!(ymm of 16, blends (0 2 1 3), none none));
+        }
+    };
     ($module:ident: ymm of 16) => {
         butterflies! {
             $module 4:
-            first_stage!(apart: "", 4 32, first_butterflies!(ymm of 16, apart (0 1 2 3)));
-            first_stage!(pairs: "", 4 64, first_butterflies!(ymm of 16, blends (0 2 1 3)));
+            first_stage!(apart: "", 4 32, first_butterflies!(ymm of 16, apart (0 1 2 3), 7 [at!(one)]));
+            first_stage!(pairs: "", 4 64, first_butterflies!(ymm of 16, blends (0 2 1 3), 7 [at!(one)]));
             later_stage!(eight: "", 8, concat!(butterfly!(8 of 16: "ymm" 0), butterfly!(8 of 16: "ymm" 32)));
             later_stage!(four: "", 4, concat!(butterfly!(4: "ymm" 0 by 14 15 13), butterfly!(4: "ymm" 32 by 14 15 13)));
             later_stage!(two: "", 2, concat!(butterfly!(2: "ymm" 0 by 14 15 13), butterfly!(2: "ymm" 32 by 14 15 13)));
@@ -674,11 +694,21 @@ macro_rules! butterflies {
     };
     // The first stage alone, for Intel's processors from Sapphire Rapids on, which take shuffles of 512 bits in one unit: the
     // pairs by blends, and the sums by additions alone, which the units for shuffles are busy with fewer of.
-    ($module:ident: zmm for one shuffle) => {
-        butterflies! {
-            first $module 8:
-            first_stage!(apart: constants!("zmm" halves), 8 64, first_butterflies!(zmm halves apart (0 1 2 3 4 5 6 7) none));
+    // The first stage of pairs alone, for processors that take shuffles of 512 bits at one port alone: it takes them apart by
+    // blends, its sums by additions, and writes the halves of its vectors apart. Of two arrays, such a stage made complex
+    // transforms of 64 and 1024 numbers take from 1.02 to 1.07 times as long on Emerald Rapids and Granite Rapids, where the
+    // next stage reads back blocks soon after they are written, which a read of 512 bits cannot take from two writes of 256
+    // bits on their way to the cache; that of `zmm` serves there.
+    ($module:ident: zmm pairs for one shuffle) => {
+        mod $module {
+            use core::arch::naked_asm;
+
+            use super::super::stages;
+
             first_stage!(pairs: constants!("zmm" blends halves), 8 128, first_butterflies!(zmm halves blends (0 4 1 5 2 6 3 7) none));
+
+            /// The kernel.
+            pub const PAIRS: unsafe extern "sysv64" fn(*const stages::Call) = pairs;
         }
     };
     (first $module:ident $lanes:literal: $($kernel:item)+) => {

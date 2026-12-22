@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! How a processor runs vectors of 512 bits, by which the kernels that take the least time differ.
+//! How a processor runs its vectors, of 512 bits and of 256, by which the kernels that take the least time differ.
 
 use core::arch::asm;
 use std::sync::LazyLock;
@@ -27,6 +27,54 @@ pub enum Wide {
     /// Ice Lake, for all else that runs beside too, and those for clients have only one unit for it, where
     /// there are two for 256 bits.
     Dear,
+}
+
+/// How a processor without AVX-512 runs vectors of 256 bits, by the units that take the shuffles across their halves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Narrow {
+    /// Those of products, which fused steps with a factor of 1 take too, so that sums lose as such steps: AMD's Zen 3.
+    Products,
+    /// Others: Intel's processors and AMD's Zen 2 and Zen 4, which take those shuffles beside additions, so that sums gain as
+    /// such steps, and those that nothing tells apart, as Zen 1 and Zen+, which no machine for timing has.
+    Others,
+}
+
+/// The models of AMD's Zen 3 and Zen 3+ in family 0x19, as LLVM's table of host processors has them, a list that will not
+/// grow: 0x00 to 0x0F (Genesis, which is Milan, and Chagall), 0x20 to 0x2F (Vermeer), 0x30 to 0x3F (Badami), 0x40 to 0x4F
+/// (Rembrandt) and 0x50 to 0x5F (Cezanne). Zen 4, in the same family, has 0x10 to 0x1F, 0x60 to 0x7F and 0xA0 to 0xAF, by
+/// which it is told also where a virtual machine hides its AVX-512; a model that neither has is told as one of the others.
+const ZEN_3: [core::ops::RangeInclusive<u32>; 2] = [0x00..=0x0F, 0x20..=0x5F];
+
+impl Narrow {
+    /// How this processor does.
+    pub fn here() -> Self {
+        static HERE: LazyLock<Narrow> = LazyLock::new(|| Narrow::of(cpuid(1)));
+        *HERE
+    }
+
+    /// By the family and the model in the processor's signature, which leaf 1 tells.
+    fn of(signature: u32) -> Self {
+        if family(signature) == 0x19 && ZEN_3.iter().any(|models| models.contains(&model(signature))) {
+            Self::Products
+        } else {
+            Self::Others
+        }
+    }
+}
+
+/// The family in a processor's signature: the base one, and the extended one added where the base one is 15.
+fn family(signature: u32) -> u32 {
+    let base = signature >> 8 & 0xF;
+    if base == 0xF {
+        base + (signature >> 20 & 0xFF)
+    } else {
+        base
+    }
+}
+
+/// The model in a processor's signature, the extended one its high bits.
+fn model(signature: u32) -> u32 {
+    signature >> 12 & 0xF0 | signature >> 4 & 0xF
 }
 
 /// The leaf of CPUID that tells how wide AMD's processors are inside, "Performance Optimization Identifiers".
@@ -59,13 +107,11 @@ impl Wide {
     /// stands for units of 512 bits, and its bit 2, FP256, for those of 256. And, where neither is set, by the
     /// family and the model in the processor's signature, which leaf 1 tells.
     fn of(identifiers: u32, signature: u32) -> Self {
-        let family = signature >> 8 & 0xF;
-        let model = signature >> 12 & 0xF0 | signature >> 4 & 0xF;
         if identifiers & 1 << 3 != 0 {
             Self::Whole
         } else if identifiers & 1 << 2 != 0 {
             Self::Halves
-        } else if family == 6 && BEFORE.contains(&model) {
+        } else if family(signature) == 6 && BEFORE.contains(&model(signature)) {
             Self::Dear
         } else {
             Self::FewShuffles
@@ -95,7 +141,44 @@ fn cpuid(leaf: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::Wide;
+    use super::{Narrow, Wide};
+
+    #[test]
+    fn zen_3_is_told_by_its_family_and_models() {
+        // The signatures as public records of CPUID have them.
+        for (processor, signature, narrow) in [
+            ("Zen 3, Milan", 0x00A0_0F11, Narrow::Products),
+            ("Zen 3, Chagall", 0x00A0_0F82, Narrow::Products),
+            ("Zen 3, Vermeer", 0x00A2_0F10, Narrow::Products),
+            ("Zen 3, Badami, its first model", 0x00A3_0F00, Narrow::Products),
+            ("Zen 3+, Rembrandt", 0x00A4_0F41, Narrow::Products),
+            ("Zen 3, Cezanne", 0x00A5_0F00, Narrow::Products),
+            ("Zen 4, Genoa", 0x00A1_0F11, Narrow::Others),
+            ("Zen 4, Raphael", 0x00A6_0F12, Narrow::Others),
+            ("Zen 4, Phoenix", 0x00A7_0F41, Narrow::Others),
+            ("Zen 4, Phoenix 2", 0x00A7_0F80, Narrow::Others),
+            ("Zen 4c, Bergamo", 0x00AA_0F01, Narrow::Others),
+            (
+                "family 0x19, a model that neither list has",
+                0x00A9_0F00,
+                Narrow::Others,
+            ),
+            ("Zen, Summit Ridge", 0x0080_0F11, Narrow::Others),
+            ("Zen, Raven Ridge", 0x0081_0F10, Narrow::Others),
+            ("Zen+, Pinnacle Ridge", 0x0080_0F82, Narrow::Others),
+            ("Zen+, Picasso", 0x0081_0F81, Narrow::Others),
+            ("Zen 2, Rome", 0x0083_0F10, Narrow::Others),
+            ("Zen 2, Renoir", 0x0086_0F01, Narrow::Others),
+            ("Zen 2, Matisse", 0x0087_0F10, Narrow::Others),
+            ("Zen 2, Van Gogh", 0x0089_0F02, Narrow::Others),
+            ("Hygon Dhyana", 0x0090_0F02, Narrow::Others),
+            ("Zen 5, Granite Ridge", 0x00B4_0F40, Narrow::Others),
+            ("Alder Lake", 0x0009_0672, Narrow::Others),
+            ("Raptor Lake, mobile", 0x000B_06A2, Narrow::Others),
+        ] {
+            assert_eq!(Narrow::of(signature), narrow, "{processor}");
+        }
+    }
 
     #[test]
     fn each_kind_of_processor_is_told_by_its_numbers() {

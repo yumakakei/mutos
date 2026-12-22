@@ -24,13 +24,19 @@ pub static STAGES: stages::Kernels = stages::Kernels {
     later: whole_blocks::LATER,
 };
 
-butterflies!(one_shuffle: zmm for one shuffle);
+butterflies!(one_shuffle: zmm pairs for one shuffle);
 
 /// Those for Intel's processors from Sapphire Rapids on, which take shuffles of 512 bits at one port alone: the first stage
-/// takes the pairs of a real transform apart by blends, its sums by additions alone, and the last exchange of its outputs by
-/// writing the halves of its vectors apart.
+/// of pairs takes them apart by blends, its sums by additions alone, and the last exchange of its outputs by writing the
+/// halves of its vectors apart; that of two arrays is the one above.
 pub static STAGES_INTEL: stages::Kernels = stages::Kernels {
-    firsts: &[one_shuffle::FIRST, avx512vl::FIRST],
+    firsts: &[
+        stages::First {
+            pairs: one_shuffle::PAIRS,
+            ..whole_blocks::FIRST
+        },
+        avx512vl::FIRST,
+    ],
     later: whole_blocks::LATER,
 };
 

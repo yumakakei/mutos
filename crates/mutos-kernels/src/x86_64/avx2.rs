@@ -17,10 +17,19 @@ use super::{paths, several as signals, stages, windowed};
 use crate::iir::Structure;
 
 butterflies!(of_16_registers: ymm of 16);
+butterflies!(by_additions: ymm of 16 by additions);
 
 /// The kernels of the complex transform's stages.
 pub static STAGES: stages::Kernels = stages::Kernels {
     firsts: &[of_16_registers::FIRST],
+    later: of_16_registers::LATER,
+};
+
+/// Those for AMD's Zen 3, whose shuffles across the halves of a vector take the units of products: the first stage takes its
+/// sums by additions, which leave those units to the shuffles. Fused steps with a factor of 1 made a loop of the stage take
+/// 1.23 cycles a number there, where additions take 1.12, and 1.33 of pairs, where they take 1.29.
+pub static STAGES_ZEN3: stages::Kernels = stages::Kernels {
+    firsts: &[by_additions::FIRST],
     later: of_16_registers::LATER,
 };
 
