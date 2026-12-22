@@ -66,13 +66,13 @@ pub fn tree_sum(inputs: &[&[f64]], output: &mut [f64]) {
     }
 }
 
-/// The tree's sum of `inputs[i][start..start + out.len()]` over every i, into `out`, which is at
+/// The tree's sum of `inputs[i][start..][..out.len()]` over every i, into `out`, which is at
 /// most [`PASS`] elements long: a subtree of up to 8 inputs in the processor's registers alone, a
 /// greater one its left subtree's sums first and then its right's added.
 fn node(inputs: &[&[f64]], start: usize, out: &mut [f64]) {
     match inputs {
         [] => out.fill(0.0),
-        [only] => out.copy_from_slice(&only[start..start + out.len()]),
+        [only] => out.copy_from_slice(&only[start..][..out.len()]),
         _ => {
             if !leaf(inputs, start, out, |_, sum| sum) {
                 let (left, right) = inputs.split_at(left_size(inputs.len()));
@@ -104,7 +104,7 @@ fn leaf(inputs: &[&[f64]], start: usize, out: &mut [f64], join: impl Fn(f64, f64
     macro_rules! each {
         ([$($x:ident)+], $sum:expr) => {{
             let length = out.len();
-            $(let $x = &$x[start..start + length];)+
+            $(let $x = &$x[start..][..length];)+
             for (j, out) in out.iter_mut().enumerate() {
                 $(let $x = $x[j];)+
                 *out = join(*out, $sum);

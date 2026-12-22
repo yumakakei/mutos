@@ -21,11 +21,17 @@
 # Release builds abort on a panic rather than unwind (docs/DESIGN.md §9): a
 # panic is a broken invariant, which unwinding would carry on with, and the
 # audio thread could not catch one anyway. Cargo builds the tests to unwind,
-# as their harness needs, whatever the profile says. The dist profile, for the
-# builds that are distributed and for the measurements that decide on forms in
-# assembly, adds fat LTO with one codegen unit; the release profile, which the
-# CI tests, leaves LTO out, as it would put every test binary through LTO with
-# the standard library.
+# as their harness needs, whatever the profile says. They check integers for
+# overflow too, so that a size computed from an input never silently becomes a
+# small one; what is meant to wrap says so (wrapping_add and the like). The
+# checks take about 1 % of the time of the kernels, as long as the slices in a
+# loop are cut to their length, x[from..][..n], and not up to a sum,
+# x[from..from + n], whose check hides from the compiler how long they are.
+#
+# The dist profile, for the builds that are distributed and for the measurements
+# that decide on forms in assembly, adds fat LTO with one codegen unit; the
+# release profile, which the CI tests, leaves LTO out, as it would put every
+# test binary through LTO with the standard library.
 
 [workspace]
 members = ["crates/*"]
@@ -54,6 +60,7 @@ as_conversions = "deny"
 
 [profile.release]
 panic = "abort"
+overflow-checks = true
 
 [profile.dist]
 inherits = "release"

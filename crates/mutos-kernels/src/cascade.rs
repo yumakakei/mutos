@@ -264,11 +264,11 @@ fn together<K: Step<C>, const L: usize, const C: usize, const LAG: usize>(
         // The last section gives its first output LAG·(L − 1) steps after the first takes its input.
         let mut none = [0.0; LAG];
         let output = match t.checked_sub(LAG * (L - 1)) {
-            Some(from) if from < length => &mut samples[from..from + steps],
+            Some(from) if from < length => &mut samples[from..][..steps],
             _ => &mut none[..steps],
         };
         let input = if t < length {
-            &held[t..t + steps]
+            &held[t..][..steps]
         } else {
             &[0.0; LAG][..steps]
         };

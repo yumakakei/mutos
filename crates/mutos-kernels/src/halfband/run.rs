@@ -405,39 +405,40 @@ fn pairs(taps: &[f64], scale: f64, line: &[f64], out: &mut [f64]) {
 /// [`pairs`] for the outputs of one tile, or for what is left, at most a tile.
 #[inline(always)]
 fn sums(taps: &[f64], scale: f64, line: &[f64], out: &mut [f64]) {
-    let half = taps.len() - 1;
+    /// The kth term from the outermost one, of j = d − 2k: its tap, and the two inputs that it takes for the tile's first
+    /// output. A function that is always inlined, as the loops below take vectors only where the compiler sees that the
+    /// slices are as long as the tile.
+    #[inline(always)]
+    fn term<'a>(taps: &[f64], scale: f64, line: &'a [f64], count: usize, k: usize) -> (f64, &'a [f64], &'a [f64]) {
+        let half = taps.len() - 1;
+        (
+            scale * taps[half - 2 * k],
+            &line[half - k..][..count],
+            &line[k..][..count],
+        )
+    }
     let count = out.len();
     out.fill(0.0);
-    // The tap of j and the two inputs that it takes for the tile's first output.
-    let term = |j: usize| {
-        let (newer, older) = (half - (half - j) / 2, half - usize::midpoint(half, j));
-        (
-            scale * taps[j],
-            &line[newer..newer + count],
-            &line[older..older + count],
-        )
-    };
-    let mut j = half;
-    while j >= 2 * TAPS {
-        let terms = [term(j), term(j - 2), term(j - 4), term(j - 6)];
-        let [(c0, new0, old0), (c1, new1, old1), (c2, new2, old2), (c3, new3, old3)] = terms;
+    // The odd j up to d.
+    let terms = taps.len() / 2;
+    let term = |k: usize| term(taps, scale, line, count, k);
+    let mut k = 0;
+    while terms - k >= TAPS {
+        let [(c0, new0, old0), (c1, new1, old1), (c2, new2, old2), (c3, new3, old3)] =
+            [term(k), term(k + 1), term(k + 2), term(k + 3)];
         for i in 0..count {
             let sum = c0.mul_add(new0[i] + old0[i], out[i]);
             let sum = c1.mul_add(new1[i] + old1[i], sum);
             let sum = c2.mul_add(new2[i] + old2[i], sum);
             out[i] = c3.mul_add(new3[i] + old3[i], sum);
         }
-        j -= 2 * TAPS;
+        k += TAPS;
     }
-    loop {
-        let (tap, new, old) = term(j);
+    for k in k..terms {
+        let (tap, new, old) = term(k);
         for i in 0..count {
             out[i] = tap.mul_add(new[i] + old[i], out[i]);
         }
-        if j == 1 {
-            return;
-        }
-        j -= 2;
     }
 }
 
@@ -651,12 +652,12 @@ fn decimate<const W: usize, const N: usize, const H: usize, const R: usize>(
             for (((source, target), [one, other]), (input, output)) in each {
                 let (from, to) = if turn % 2 == 0 { (other, one) } else { (one, other) };
                 *source = if turn == 0 {
-                    &input[start..start + count]
+                    &input[start..][..count]
                 } else {
                     &from[..count]
                 };
                 *target = if place == 0 {
-                    &mut output[written..written + given]
+                    &mut output[written..][..given]
                 } else {
                     &mut to[..given]
                 };
@@ -695,7 +696,7 @@ fn decimate<const W: usize, const N: usize, const H: usize, const R: usize>(
         }
         if stages == 0 {
             for (input, output) in inputs.iter().zip(&mut *outputs) {
-                output[start..start + count].copy_from_slice(&input[start..start + count]);
+                output[start..][..count].copy_from_slice(&input[start..][..count]);
             }
         }
         written += count;
@@ -1039,12 +1040,12 @@ fn interpolate<const W: usize, const N: usize>(
             for (((source, target), [one, other]), (input, output)) in each {
                 let (from, to) = if turn % 2 == 0 { (other, one) } else { (one, other) };
                 *source = if turn == 0 {
-                    &input[start..start + count]
+                    &input[start..][..count]
                 } else {
                     &from[..count]
                 };
                 *target = if turn + 1 == stages {
-                    &mut output[written..written + 2 * count]
+                    &mut output[written..][..2 * count]
                 } else {
                     &mut to[..2 * count]
                 };
