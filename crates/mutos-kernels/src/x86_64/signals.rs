@@ -18,8 +18,8 @@
 //! `first` and `second` the same for two steps at once, whose samples come together; the parts of a vector,
 //! whose outputs are the last section's, and `pair` those of two steps; `each_section` what [`begins`] and
 //! [`ends`] do in each part; `begin` and `end` a section's states into its part of a vector and back
-//! ([`beside_states`]); `take` and `bring` a row of the call; and by [`told_256`] and [`least`] what tells of
-//! small states.
+//! ([`beside_states`]); `take` and `bring` a row of the call; and by [`told_256`], [`told_vl`] and [`least`] what
+//! tells of small states.
 //!
 //! The registers take turns in their roles. Each list of them is written so that after a step the register at
 //! its front goes to its end: [`around`] makes as many steps of a list as bring every register back, and
@@ -488,6 +488,64 @@ macro_rules! whole_vl {
     (bring, all, $r:literal, $to:expr) => { concat!("vmovupd [", $to, "], ymm", $r, "\n") };
     (row_of) => { "32" };
     ($($rest:tt)*) => { least!(whole_vl $($rest)*) };
+}
+
+/// As [`halves_vl`] and [`whole_vl`], with what tells of small numbers by [`told_vl`].
+macro_rules! halves_bits {
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
+        $macro!(halves_bits $spare $steps; $vectors low [high] $vectors "0"; $($marks)+)
+    };
+    (from, $($rest:tt)+) => { halves_256!(from, $($rest)+) };
+    ($($rest:tt)+) => { bits_or!(halves_bits halves_vl $($rest)+) };
+}
+macro_rules! whole_bits {
+    (each_section, $macro:ident $spare:tt $steps:expr; $vectors:tt; $($marks:tt)+) => {
+        $macro!(whole_bits $spare $steps; $vectors all [] $vectors "0"; $($marks)+)
+    };
+    (from, $($rest:tt)+) => { whole_256!(from, $($rest)+) };
+    ($($rest:tt)+) => { bits_or!(whole_bits whole_vl $($rest)+) };
+}
+
+/// What tells of small numbers by [`told_vl`], and all else as `$other` has it.
+macro_rules! bits_or {
+    ($c:ident $other:ident constants) => { told_vl!($c constants) };
+    ($c:ident $other:ident two, $($rest:tt)+) => { told_vl!($c two, $($rest)+) };
+    ($c:ident $other:ident odd, $($rest:tt)+) => { told_vl!($c odd, $($rest)+) };
+    ($c:ident $other:ident half_two, $($rest:tt)+) => { told_vl!($c two, $($rest)+) };
+    ($c:ident $other:ident half_odd, $($rest:tt)+) => { told_vl!($c odd, $($rest)+) };
+    ($c:ident $other:ident clear, $($rest:tt)+) => { "" };
+    ($c:ident $other:ident forget, $($rest:tt)+) => { told_vl!($c forget, $($rest)+) };
+    ($c:ident $other:ident tell, $($rest:tt)+) => { told_vl!($c tell, $($rest)+) };
+    ($c:ident $other:ident $($rest:tt)+) => { $other!($($rest)+) };
+}
+
+/// What tells of small numbers as [`told_256`] does, with the 32 registers of AVX-512: a shuffle, a sum of integers and an OR,
+/// for which Intel's processors have a unit that the products leave free, while vrangepd takes one of the two that
+/// they need. Place 0 gathers in register 16, place 1 in 18 and so on; 17 is of no more use at once, and 19 is the bias.
+macro_rules! told_vl {
+    ($c:ident constants) => { "vmovdqu64 ymm19, [rdi + 128]\n" };
+    ($c:ident $word:ident, 0 $($rest:tt)*) => { told_vl!(@ $c $word "16" $($rest)*) };
+    ($c:ident $word:ident, 1 $($rest:tt)*) => { told_vl!(@ $c $word "18" $($rest)*) };
+    ($c:ident $word:ident, 2 $($rest:tt)*) => { told_vl!(@ $c $word "20" $($rest)*) };
+    ($c:ident $word:ident, 3 $($rest:tt)*) => { told_vl!(@ $c $word "22" $($rest)*) };
+    (@ $c:ident two $t:literal, $a:expr, $b:expr) => {
+        concat!(
+            "vshufps ymm17, ymm", $a, ", ymm", $b, ", 0xDD\n",
+            "vpaddd ymm17, ymm17, ymm19\n",
+            "vporq ymm", $t, ", ymm", $t, ", ymm17\n"
+        )
+    };
+    (@ $c:ident odd $t:literal, $a:expr) => { told_vl!(@ $c two $t, $a, $a) };
+    // What told of a section's part before it began, by a mask of what stays.
+    (@ $c:ident forget $t:literal, $part:ident, $of:ident) => {
+        concat!(
+            "mov ecx, 0xFF - ", $c!(from, $part, $of), "\nkmovb k1, ecx\n",
+            "vmovdqa32 ymm", $t, "{{k1}}{{z}}, ymm", $t, "\n"
+        )
+    };
+    (@ $c:ident tell $t:literal, $part:ident, $of:ident, $states:tt, $to:expr, $spare:tt) => {
+        $c!(bring, $part, $t, $to)
+    };
 }
 
 /// Two signals, and four sections of each, in a vector of 512 bits.

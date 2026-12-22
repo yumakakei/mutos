@@ -42,7 +42,6 @@ pub fn signals(structure: Structure, signals: usize) -> Option<Kernels> {
             period,
             least: false,
             merged: false,
-            from: 1,
         })
     };
     let [one, two, three, four] = match structure {

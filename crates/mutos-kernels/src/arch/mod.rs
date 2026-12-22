@@ -42,7 +42,7 @@ pub use cascade::Cascade;
 pub use paths::{Down, Paths, Rows, Up, halves};
 pub use set::Set;
 pub use signals::{Signal, Signals};
-pub use stages::{Inputs, Stage, Stages};
+pub use stages::{FirstStage, Inputs, LaterStage};
 pub use windowed::Windowed;
 
 /// By what the kernels tell of the states that a threshold makes small: they add [`Small::bias`] to the

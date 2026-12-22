@@ -63,10 +63,13 @@ pub struct Call {
     unused: [MaybeUninit<f64>; 2],
     /// 1, for the sums that are fused steps.
     ones: [f64; 4],
-    /// The places of two vectors that the first stage brings together where it writes the halves of its outputs apart: in
-    /// each half, the first two numbers of the half of each vector, and the second two.
-    exchanges: [[u64; 8]; 2],
+    /// Of the first stage, [`EXCHANGES`].
+    exchanges: MaybeUninit<[[u64; 8]; 2]>,
 }
+
+/// The places of two vectors that the first stage brings together where it writes the halves of its outputs apart: in each
+/// half, the first two numbers of the half of each vector, and the second two.
+const EXCHANGES: [[u64; 8]; 2] = [[0, 1, 8, 9, 4, 5, 12, 13], [2, 3, 10, 11, 6, 7, 14, 15]];
 
 const _: () = assert!(
     offset_of!(Call, others) == 8
@@ -107,7 +110,7 @@ impl Call {
             roots: ptr::null(),
             unused: [MaybeUninit::uninit(); 2],
             ones: [1.0; 4],
-            exchanges: [[0, 1, 8, 9, 4, 5, 12, 13], [2, 3, 10, 11, 6, 7, 14, 15]],
+            exchanges: MaybeUninit::uninit(),
         }
     }
 }
@@ -144,76 +147,51 @@ pub enum Inputs<'a> {
     Pairs(&'a [f64]),
 }
 
-/// A later stage of a transform.
+/// The first stage of a transform by the kernels of a level, with what each run of it goes by, which is found once: a short
+/// transform would wait for it as long as for its butterflies.
 #[derive(Clone, Copy, Debug)]
-pub struct Stage<'a> {
-    pub radix: usize,
-    /// How many blocks of each input a group takes, and how many groups there are.
-    pub span: usize,
-    pub groups: usize,
-    /// A block for each input but the first, for each block of a group.
-    pub twiddles: &'a [f64],
-    /// The cosines and then the sines of an odd radix's fractions of a turn.
-    pub roots: &'a [f64],
+pub struct FirstStage {
+    kernels: &'static First,
+    /// How many butterflies there are, and how many turns take them, each as many as run side by side.
+    count: usize,
+    turns: usize,
 }
 
-impl Stage<'_> {
-    /// The numbers of the blocks of a group.
-    const fn group(&self) -> usize {
-        BLOCK * self.radix * self.span
-    }
-}
-
-/// The kernels of the stages at a level that has some.
-#[derive(Clone, Copy, Debug)]
-pub struct Stages(&'static Kernels);
-
-impl Stages {
-    /// Those of this level, which this processor has.
-    pub fn new(level: Level) -> Option<Self> {
-        level.set().stages().map(Self)
+impl FirstStage {
+    /// The one of so many butterflies at `level`; none where this has no kernel for so few.
+    pub fn new(level: Level, count: usize) -> Option<Self> {
+        let mut firsts = level.set().stages()?.firsts.iter();
+        let kernels = firsts.find(|first| count >= first.together.max(first.least))?;
+        Some(Self {
+            kernels,
+            count,
+            turns: count / kernels.together,
+        })
     }
 
-    /// Whether there is a kernel for later stages of this radix.
-    pub fn has(self, radix: usize) -> bool {
-        self.0.later.get(radix).is_some_and(Option::is_some)
-    }
-
-    /// The first stage, of radix 8: butterfly a takes the numbers a + s·n/8, s from 0 to 7, and its outputs are block a.
-    /// The result is `false`, and nothing is written, where there are fewer butterflies than any kernel takes.
-    pub fn first(self, inputs: Inputs<'_>, blocks: &mut [f64]) -> bool {
-        let count = blocks.len() / BLOCK;
-        let long_enough = match inputs {
-            Inputs::Apart(re, im) => re.len() == FIRST * count && im.len() == re.len(),
-            Inputs::Pairs(pairs) => pairs.len() == 2 * FIRST * count,
+    /// The stage, of radix 8: butterfly a takes the numbers a + s·n/8, s from 0 to 7, and its outputs are block a.
+    pub fn run(&self, inputs: Inputs<'_>, blocks: &mut [f64]) {
+        let Self { kernels, count, turns } = *self;
+        let (kernel, size, long_enough) = match inputs {
+            Inputs::Apart(re, im) => (kernels.apart, NUMBER, re.len() == FIRST * count && im.len() == re.len()),
+            Inputs::Pairs(pairs) => (kernels.pairs, 2 * NUMBER, pairs.len() == 2 * FIRST * count),
         };
         assert!(
             long_enough && blocks.len() == BLOCK * count,
             "eight inputs and a block of outputs for each butterfly"
         );
-        let Some(first) = self
-            .0
-            .firsts
-            .iter()
-            .find(|first| count >= first.together.max(first.least))
-        else {
-            return false;
-        };
-        let (kernel, size) = match inputs {
-            Inputs::Apart(..) => (first.apart, NUMBER),
-            Inputs::Pairs(_) => (first.pairs, 2 * NUMBER),
-        };
         let mut run = |from: usize, turns: usize| {
             let (inputs, others) = match inputs {
-                Inputs::Apart(re, im) => (re[from..].as_ptr(), im[from..].as_ptr()),
-                Inputs::Pairs(pairs) => (pairs[2 * from..].as_ptr(), ptr::null()),
+                Inputs::Apart(re, im) => (re.as_ptr().wrapping_add(from), im.as_ptr().wrapping_add(from)),
+                Inputs::Pairs(pairs) => (pairs.as_ptr().wrapping_add(2 * from), ptr::null()),
             };
             let mut call = Call {
                 inputs,
                 others,
-                re: blocks[BLOCK * from..].as_mut_ptr(),
+                re: blocks.as_mut_ptr().wrapping_add(BLOCK * from),
                 inputs_apart: size * count,
                 span: turns,
+                exchanges: MaybeUninit::new(EXCHANGES),
                 ..Call::new()
             };
             // SAFETY: the kernel is one of a level that this processor has. It reads the inputs of `turns` times as many
@@ -222,105 +200,126 @@ impl Stages {
             // too, by a pointer that may.
             unsafe { set::run(kernel, (&raw mut call).cast_const()) };
         };
-        run(0, count >> first.together.trailing_zeros());
-        if count & (first.together - 1) != 0 {
+        run(0, turns);
+        if count != turns * kernels.together {
             // The last butterflies, too few for the vectors, and some before them once more.
-            run(count - first.together, 1);
+            run(count - kernels.together, 1);
         }
-        true
+    }
+}
+
+/// A later stage of a transform by a kernel of a level, with the sizes of what it takes, which are found once, as those of
+/// [`FirstStage`].
+#[derive(Clone, Copy, Debug)]
+pub struct LaterStage {
+    kernel: Kernel<Call>,
+    /// How many blocks of each input a group takes, and how many groups there are.
+    span: usize,
+    groups: usize,
+    /// The numbers of a group's outputs.
+    group: usize,
+    /// The numbers of all groups' inputs, in the first half of them and in the second one; of an odd radix all of them and none.
+    inputs: [usize; 2],
+    /// The numbers of its twiddles, a block for each input but the first and each block of a group, and of its roots, the
+    /// cosines and then the sines of an odd radix's fractions of a turn.
+    constants: [usize; 2],
+}
+
+impl LaterStage {
+    /// The one of this radix, of `groups` groups that take `span` blocks of each input, at `level`; none where this has no
+    /// kernel for the radix.
+    pub fn new(level: Level, radix: usize, span: usize, groups: usize) -> Option<Self> {
+        let kernel = (*level.set().stages()?.later.get(radix)?)?;
+        let group = BLOCK * radix * span;
+        let whole = group * groups;
+        assert!(span > 0 && groups > 0, "blocks and groups of a stage");
+        let odd = radix % 2 == 1;
+        Some(Self {
+            kernel,
+            span,
+            groups,
+            group,
+            inputs: if odd { [whole, 0] } else { [whole / 2; 2] },
+            constants: [group - BLOCK * span, if odd { 2 * radix } else { 0 }],
+        })
     }
 
-    /// A stage between two others, of a radix that has a kernel: group a takes the blocks a·span to (a + 1)·span − 1 of
-    /// each input, and its outputs of each r follow one another. The inputs lie in two halves, or for an odd radix all in
-    /// the first slice; the outputs too, those of the first half of the groups in the one and the others in the other, or
-    /// all in the first.
-    pub fn middle(self, stage: Stage<'_>, inputs: [&[f64]; 2], outputs: [&mut [f64]; 2]) {
+    /// The stage between two others: group a takes the blocks a·span to (a + 1)·span − 1 of each input, and its outputs of
+    /// each r follow one another. The inputs lie in two halves, or for an odd radix all in the first slice; the outputs
+    /// too, those of the first half of the groups in the one and the others in the other, or all in the first. The
+    /// constants are the twiddles and the roots.
+    pub fn middle(&self, constants: [&[f64]; 2], inputs: [&[f64]; 2], outputs: [&mut [f64]; 2]) {
         let in_halves = !outputs[1].is_empty();
-        let groups = if in_halves { stage.groups / 2 } else { stage.groups };
+        let groups = if in_halves { self.groups / 2 } else { self.groups };
         assert!(
-            groups << u32::from(in_halves) == stage.groups,
+            groups << u32::from(in_halves) == self.groups,
             "as many groups in each half"
         );
         for (half, blocks) in outputs.into_iter().take(1 + usize::from(in_halves)).enumerate() {
-            assert_eq!(blocks.len(), groups * stage.group(), "the outputs of the groups");
+            assert_eq!(blocks.len(), groups * self.group, "the outputs of the groups");
             let re = blocks.as_mut_ptr();
-            let im = blocks[LANES..].as_mut_ptr();
-            let run = half * groups..(half + 1) * groups;
+            let im = re.wrapping_add(LANES);
             // SAFETY: the outputs of each group and r are `span` blocks after one another, each block's imaginary parts after
-            // its real ones: `groups * radix * span` blocks in all, which is what `blocks` holds.
-            unsafe { self.run(stage, inputs, run, [re, im], BLOCK) };
+            // its real ones: `groups` times a group's numbers in all, which is what `blocks` holds.
+            unsafe { self.run(constants, inputs, (half * groups, groups), [re, im], BLOCK) };
         }
     }
 
-    /// The last stage, of one group and a radix that has a kernel, its outputs the numbers re + i·im, and its inputs as
+    /// The last stage, of one group, its outputs the numbers re + i·im, and its constants and inputs as
     /// [`middle`](Self::middle) takes them.
-    pub fn last(self, stage: Stage<'_>, inputs: [&[f64]; 2], re: &mut [f64], im: &mut [f64]) {
+    pub fn last(&self, constants: [&[f64]; 2], inputs: [&[f64]; 2], re: &mut [f64], im: &mut [f64]) {
         assert!(
-            stage.groups == 1 && re.len() == im.len() && 2 * re.len() == stage.group(),
+            self.groups == 1 && re.len() == im.len() && 2 * re.len() == self.group,
             "a group of outputs"
         );
-        // SAFETY: the outputs of each r are `span` times eight numbers after one another in either slice, `radix` times as
-        // many in all, which is what each holds.
-        unsafe { self.run(stage, inputs, 0..1, [re.as_mut_ptr(), im.as_mut_ptr()], LANES) };
+        // SAFETY: the outputs of each r are `span` times eight numbers after one another in either slice, as many times as
+        // the radix in all, which is what each holds.
+        unsafe { self.run(constants, inputs, (0, 1), [re.as_mut_ptr(), im.as_mut_ptr()], LANES) };
     }
 
-    /// These of a stage's groups, their outputs from `re` and `im` on, `onward` numbers from each eight to the next.
+    /// So many groups from one on, their outputs from `re` and `im` on, `onward` numbers from each eight to the next.
     ///
     /// # Safety
     ///
-    /// Each pointer has to be one to memory for as many times `radix * span` times eight numbers as groups run, so far
-    /// apart, which no other reference reaches and which are not among the inputs.
+    /// Each pointer has to be one to memory for as many times eight numbers as the groups that run have blocks of outputs, so
+    /// far apart, which no other reference reaches and which are not among the inputs.
+    #[inline]
     unsafe fn run(
-        self,
-        stage: Stage<'_>,
+        &self,
+        [twiddles, roots]: [&[f64]; 2],
         [near, far]: [&[f64]; 2],
-        run: std::ops::Range<usize>,
+        (first, count): (usize, usize),
         [re, im]: [*mut f64; 2],
         onward: usize,
     ) {
-        let Stage {
-            radix,
-            span,
-            groups,
-            twiddles,
-            roots,
-        } = stage;
-        let kernel = self.0.later[radix].expect("a radix that has a kernel");
-        // An input's numbers over all groups.
-        let apart = BLOCK * span * groups;
-        let even = radix.is_multiple_of(2);
         assert!(
-            if even {
-                near.len() == apart * (radix / 2) && far.len() == near.len()
-            } else {
-                near.len() == apart * radix && far.is_empty() && roots.len() == 2 * radix
-            },
-            "the inputs of all groups, and an odd radix's constants"
+            [near.len(), far.len()] == self.inputs && [twiddles.len(), roots.len()] == self.constants,
+            "the inputs of all groups, a twiddle for each input but the first, and an odd radix's constants"
         );
         assert!(
-            span > 0 && run.start < run.end && run.end <= groups && twiddles.len() == BLOCK * (radix - 1) * span,
-            "groups of the stage, and a twiddle for each input but the first"
+            count > 0 && first + count <= self.groups,
+            "groups of the stage, one at least"
         );
-        let from = BLOCK * span * run.start;
+        let from = BLOCK * self.span * first;
         let mut call = Call {
-            inputs: near[from..].as_ptr(),
-            others: if even { far[from..].as_ptr() } else { ptr::null() },
+            inputs: near.as_ptr().wrapping_add(from),
+            others: far.as_ptr().wrapping_add(from),
             re,
             im,
             twiddles: twiddles.as_ptr(),
-            inputs_apart: NUMBER * apart,
-            outputs_apart: NUMBER * onward * span,
+            inputs_apart: NUMBER * BLOCK * self.span * self.groups,
+            outputs_apart: NUMBER * onward * self.span,
             onward: NUMBER * onward,
-            span,
-            groups: run.len(),
+            span: self.span,
+            groups: count,
             roots: roots.as_ptr(),
             ..Call::new()
         };
-        // SAFETY: the kernel is one of a level that this processor has. Of each input it reads the blocks of the groups in
-        // `run`, `span` for each, which lie in the slices as has just been found, the inputs from R/2 on, of an even radix,
+        // SAFETY: the kernel is one of a level that this processor has. Of each input it reads the blocks of the groups that
+        // run, `span` for each, which lie in the slices as has just been found, the inputs from R/2 on, of an even radix R,
         // in the second one; the twiddles of a group, a block for each input but the first and each block of a group; and an
         // odd radix's constants. It writes as many blocks for each output, to memory that the caller answers for, and to the
         // call, by a pointer that may. There is a group at least, and a block in each.
-        unsafe { set::run(kernel, (&raw mut call).cast_const()) };
+        unsafe { set::run(self.kernel, (&raw mut call).cast_const()) };
     }
 }

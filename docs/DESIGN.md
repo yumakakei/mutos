@@ -431,9 +431,9 @@ A plan is made for one level, and holds its coefficients laid out for the kernel
 | `neon` | AArch64 | 128 bits |
 | `avx2` | x86-64 without AVX-512, except Zen 3 | 256 bits |
 | `avx2-zen3` | AMD's Zen 3 | As `avx2`, but for the first stage of the Fourier transform |
-| `avx512` | AMD's Zen 5 in desktops, in servers and in Strix Halo | 512 bits wherever the data fill a vector |
-| `avx512-intel` | Intel's from Sapphire Rapids on | As `avx512`, but for the first stage of the real Fourier transform |
-| `avx512-halves` | AMD's Zen 4, and Zen 5 in Strix Point and the like | 256 bits for the recursive filters, 512 for the halfbands and the Fourier transform |
+| `avx512` | AMD's Zen 5 in desktops, in servers and in Strix Halo | 512 bits wherever the data fill a vector, but for a few of the recursive filters |
+| `avx512-intel` | Intel's from Sapphire Rapids on | As `avx512`, but for the first stage of the real Fourier transform and the recursive filters on 256 bits |
+| `avx512-halves` | AMD's Zen 4, and Zen 5 in Strix Point and the like | 256 bits for nearly all recursive filters, 512 for the windowed halfbands and the Fourier transform |
 | `avx512vl` | Intel's before Sapphire Rapids | 256 bits alone, with the 32 registers that AVX-512 adds |
 
 - **The level does not change the results.** At every level of AVX2 and AVX-512, the kernels of a part take the same operations in the same order.
@@ -482,13 +482,14 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 
 Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the time that they take at `avx512`. Complex transforms do not take this form. A loop of the stage alone went from 0.84 to 0.87 cycles down to 0.73 to 0.78, but transforms of 64 and 1024 numbers took from 1.02 to 1.07 times as long. The probable cause is that the next stage reads back, 512 bits at a time, blocks that were just written: such a read cannot take its value from two writes of 256 bits that are still on their way to the cache.
 
-**Zen 4 and others that compute in halves (`avx512-halves`).** Vectors of 512 bits pay only for work that does little but multiply and add: the windowed halfbands, and the Fourier transform from its second stage on. The other parts of the Fourier transform were decided by measurement.
+**Zen 4 and others that compute in halves (`avx512-halves`).** Vectors of 512 bits pay only for work that does little but multiply and add: the windowed halfbands, and the Fourier transform from its second stage on. The other parts were decided by measurement.
 
 | Part moved to 512 bits (Zen 4) | Time ratio | Decision |
 | --- | --- | --- |
 | The first stage, complex transforms of 4096 to 65536 numbers | 0.95 to 0.98 | Taken from 2048 numbers on, where the inputs and the outputs no longer fit in the first cache together |
 | The first stage, shorter complex transforms | Up to 1.10 | Not taken |
 | The last step of the inverse real transform, 1024 numbers | 0.71 | Taken |
+| Direct form I, one signal through 8 sections | 0.93 | Taken from 5 sections on, which one vector holds |
 
 **Intel's before Sapphire Rapids (`avx512vl`).** Some parts are faster with 512 bits when they run by themselves. In a chain, however, the other parts lose more by the lower clock. 512 bits pay only for work that fills most of a thread's time.
 
@@ -497,6 +498,24 @@ Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the 
 | Windowed halfband, decimating by 2 | 0.80 | 1.02 |
 | IIR filter, 8 sections, 2 signals | 0.83 | 1.04 |
 | In a chain | 1.08 | 0.98 |
+
+**The recursive filters on Intel's processors (`avx512-intel`, `avx512vl`).** The kernels run without the rules on the states, and tell at the end whether these had work to do (ALGORITHMS §2.3). On vectors of 256 bits there are two ways to find this out, and Intel's processors take the one by integers.
+
+| For two vectors of states | Instructions | Where it takes less time |
+| --- | --- | --- |
+| By integers | A shuffle, an addition and an OR | On Intel's, where a third port serves them beside the two that the products need |
+| By the least magnitude | Two comparisons of floating-point numbers (`vrangepd`) | On Zen 4 and Zen 5, as they are fewer. On Intel's they go to the ports of the products |
+
+| A loop of 8 sections for two signals on 256 bits, in cycles a sample | Ice Lake | Emerald Rapids | Granite Rapids | Zen 4 | Zen 5 |
+| --- | --- | --- | --- | --- | --- |
+| Transposed direct form II, by integers | 12.75 | 13.72 | 13.06 | 11.58 | 10.90 |
+| Transposed direct form II, by the least magnitude | 14.18 | 15.06 | 14.30 | 11.11 | 10.31 |
+| SVF, by integers | 16.77 | 16.95 | 16.68 | 15.62 | 14.93 |
+| SVF, by the least magnitude | 20.14 | 18.62 | 18.21 | 15.25 | 14.53 |
+
+- On vectors of 512 bits, Intel's processors take integers at the ports of the products too. The least magnitude serves there: 8 sections of the transposed direct form II for four signals take 16.4 cycles a sample on Emerald Rapids, and 18.6 by integers.
+- Where one vector holds all sections of two signals, the recursion alone decides the time. Some structures then take less by the least magnitude, which serves these.
+- The elliptic halfbands for two signals take the kernels of AVX2 on Intel's processors, which go by integers. On average, that is 0.95 of the time in blocks of 64 samples. In blocks of 512, it is 0.95 on Ice Lake, and 0.99 from Sapphire Rapids on.
 
 **Zen 3 (`avx2-zen3`).** The first stage of the Fourier transform makes a part of its sums fused steps with a factor of 1, which moves them from the units for additions to those for products. On most processors, the shuffles across the halves of a vector go to the units for additions, so this is a gain. On Zen 3 they go to the units for products, so it is a loss.
 

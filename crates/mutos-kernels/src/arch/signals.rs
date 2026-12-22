@@ -87,9 +87,6 @@ pub struct Kernel {
     /// Whether it tells of all sections in one place, for each signal, in the steps in which they all run: one vector of 256
     /// bits.
     pub merged: bool,
-    /// The fewest samples of which it takes less time than one signal after another, by the measurements of
-    /// `mutos-tools bench`.
-    pub from: usize,
 }
 
 /// The kernels of one structure at one level for a number of signals, for one section, two and so on.
@@ -189,9 +186,7 @@ impl Signals {
                 *own = [first, second, first, second].map(|own| if own { bits } else { 0 });
             }
             groups.push(Group {
-                reach: kernel.map_or(Reach::NONE, |kernel| {
-                    Reach::new(kernel.from, kernel.lag, sections.len())
-                }),
+                reach: kernel.map_or(Reach::NONE, |kernel| Reach::new(kernel.lag, sections.len())),
                 sections,
                 kernel,
                 rows,

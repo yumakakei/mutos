@@ -152,7 +152,6 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
         told: least,
         least: true,
         kept,
-        from: 1,
     };
     let more = match structure {
         Structure::DirectI => kernel(direct, [4, 6, 24]),
@@ -192,7 +191,6 @@ pub fn signals(structure: Structure, signals: usize) -> Option<signals::Kernels>
             period,
             least: true,
             merged: false,
-            from: 1,
         })
     };
     Some(match (structure, signals) {

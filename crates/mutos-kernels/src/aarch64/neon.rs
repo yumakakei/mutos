@@ -577,7 +577,6 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
             told,
             least: false,
             kept,
-            from: 1,
         })
     };
     match structure {

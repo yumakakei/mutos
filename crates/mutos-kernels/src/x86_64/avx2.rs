@@ -141,7 +141,7 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
     if structure == Structure::DirectI && signals == 4 && sections > 3 {
         return None;
     }
-    let kernel = |run, vectors, [lag, period, from]: [usize; 3]| {
+    let kernel = |run, vectors, [lag, period]: [usize; 2]| {
         Some(signals::Kernel {
             run,
             rows: several(vectors, signals),
@@ -150,24 +150,23 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
             least: false,
             // Where the registers do not go round for a place of each vector's own.
             merged: vectors == if structure == Structure::DirectI { 3 } else { 4 },
-            from,
         })
     };
     Some(match (structure, signals) {
         (Structure::DirectI, 2) => [
-            kernel(direct_1_of_2, 1, [4, 6, 1]),
-            kernel(direct_2_of_2, 1, [4, 6, 1]),
-            kernel(direct_3_of_2, 2, [4, 12, 1]),
-            kernel(direct_4_of_2, 2, [4, 12, 1]),
-            kernel(direct_5_of_2, 3, [2, 12, 1]),
-            kernel(direct_6_of_2, 3, [2, 12, 1]),
+            kernel(direct_1_of_2, 1, [4, 6]),
+            kernel(direct_2_of_2, 1, [4, 6]),
+            kernel(direct_3_of_2, 2, [4, 12]),
+            kernel(direct_4_of_2, 2, [4, 12]),
+            kernel(direct_5_of_2, 3, [2, 12]),
+            kernel(direct_6_of_2, 3, [2, 12]),
             None,
             None,
         ],
         (Structure::DirectI, 4) => [
-            kernel(direct_1_of_4, 1, [4, 6, 1]),
-            kernel(direct_2_of_4, 2, [4, 12, 1]),
-            kernel(direct_3_of_4, 3, [2, 12, 1]),
+            kernel(direct_1_of_4, 1, [4, 6]),
+            kernel(direct_2_of_4, 2, [4, 12]),
+            kernel(direct_3_of_4, 3, [2, 12]),
             None,
             None,
             None,
@@ -175,40 +174,40 @@ pub fn signals(structure: Structure, signals: usize, sections: usize) -> Option<
             None,
         ],
         (Structure::TransposedII, 2) => [
-            kernel(transposed_1_of_2, 1, [2, 4, 1]),
-            kernel(transposed_2_of_2, 1, [2, 4, 1]),
-            kernel(transposed_3_of_2, 2, [2, 4, 1]),
-            kernel(transposed_4_of_2, 2, [2, 4, 1]),
-            kernel(transposed_5_of_2, 3, [1, 3, 1]),
-            kernel(transposed_6_of_2, 3, [1, 3, 1]),
-            kernel(transposed_7_of_2, 4, [1, 3, 1]),
-            kernel(transposed_8_of_2, 4, [1, 3, 1]),
+            kernel(transposed_1_of_2, 1, [2, 4]),
+            kernel(transposed_2_of_2, 1, [2, 4]),
+            kernel(transposed_3_of_2, 2, [2, 4]),
+            kernel(transposed_4_of_2, 2, [2, 4]),
+            kernel(transposed_5_of_2, 3, [1, 3]),
+            kernel(transposed_6_of_2, 3, [1, 3]),
+            kernel(transposed_7_of_2, 4, [1, 3]),
+            kernel(transposed_8_of_2, 4, [1, 3]),
         ],
         (Structure::TransposedII, 4) => [
-            kernel(transposed_1_of_4, 1, [2, 4, 1]),
-            kernel(transposed_2_of_4, 2, [2, 4, 1]),
-            kernel(transposed_3_of_4, 3, [1, 3, 1]),
-            kernel(transposed_4_of_4, 4, [1, 3, 1]),
+            kernel(transposed_1_of_4, 1, [2, 4]),
+            kernel(transposed_2_of_4, 2, [2, 4]),
+            kernel(transposed_3_of_4, 3, [1, 3]),
+            kernel(transposed_4_of_4, 4, [1, 3]),
             None,
             None,
             None,
             None,
         ],
         (Structure::StateVariable, 2) => [
-            kernel(variable_1_of_2, 1, [2, 2, 1]),
-            kernel(variable_2_of_2, 1, [2, 2, 1]),
-            kernel(variable_3_of_2, 2, [2, 2, 1]),
-            kernel(variable_4_of_2, 2, [2, 2, 1]),
-            kernel(variable_5_of_2, 3, [1, 1, 1]),
-            kernel(variable_6_of_2, 3, [1, 1, 1]),
-            kernel(variable_7_of_2, 4, [1, 1, 1]),
-            kernel(variable_8_of_2, 4, [1, 1, 1]),
+            kernel(variable_1_of_2, 1, [2, 2]),
+            kernel(variable_2_of_2, 1, [2, 2]),
+            kernel(variable_3_of_2, 2, [2, 2]),
+            kernel(variable_4_of_2, 2, [2, 2]),
+            kernel(variable_5_of_2, 3, [1, 1]),
+            kernel(variable_6_of_2, 3, [1, 1]),
+            kernel(variable_7_of_2, 4, [1, 1]),
+            kernel(variable_8_of_2, 4, [1, 1]),
         ],
         (Structure::StateVariable, 4) => [
-            kernel(variable_1_of_4, 1, [2, 2, 1]),
-            kernel(variable_2_of_4, 2, [2, 2, 1]),
-            kernel(variable_3_of_4, 3, [1, 1, 1]),
-            kernel(variable_4_of_4, 4, [1, 1, 1]),
+            kernel(variable_1_of_4, 1, [2, 2]),
+            kernel(variable_2_of_4, 2, [2, 2]),
+            kernel(variable_3_of_4, 3, [1, 1]),
+            kernel(variable_4_of_4, 4, [1, 1]),
             None,
             None,
             None,
@@ -278,7 +277,7 @@ fn alone(_: Rows, place: usize, _: usize) -> (usize, u32) {
 /// structure takes no less time by a kernel than by the portable form, as its own recursion is all that it
 /// waits for.
 pub fn cascade(structure: Structure) -> cascade::Kernels {
-    let kernel = |run, rows: Rows, [lag, period, kept, from]: [usize; 4], told| cascade::Kernel {
+    let kernel = |run, rows: Rows, [lag, period, kept]: [usize; 3], told| cascade::Kernel {
         run,
         rows,
         masks: match rows.width() {
@@ -292,34 +291,33 @@ pub fn cascade(structure: Structure) -> cascade::Kernels {
         told,
         least: false,
         kept,
-        from,
     };
     let (one, [two, few, odd, even]) = match structure {
         Structure::DirectI => (
             None,
             [
-                kernel(direct_two, TWO, [4, 6, 6, 1], alone),
-                kernel(direct, FOUR, [5, 7, 12, 1], alone),
-                kernel(direct_odd, PAIRS, [4, 12, 20, 1], cascade::vectors),
-                kernel(direct_even, PAIRS, [4, 12, 20, 1], cascade::vectors),
+                kernel(direct_two, TWO, [4, 6, 6], alone),
+                kernel(direct, FOUR, [5, 7, 12], alone),
+                kernel(direct_odd, PAIRS, [4, 12, 20], cascade::vectors),
+                kernel(direct_even, PAIRS, [4, 12, 20], cascade::vectors),
             ],
         ),
         Structure::TransposedII => (
-            Some(kernel(transposed_one, TWO, [2, 4, 6, 1], cascade::states)),
+            Some(kernel(transposed_one, TWO, [2, 4, 6], cascade::states)),
             [
-                kernel(transposed_two, TWO, [2, 4, 6, 1], cascade::states),
-                kernel(transposed, FOUR, [2, 4, 12, 1], cascade::states),
-                kernel(transposed_odd, PAIRS, [2, 4, 24, 1], cascade::states),
-                kernel(transposed_even, PAIRS, [2, 4, 24, 1], cascade::states),
+                kernel(transposed_two, TWO, [2, 4, 6], cascade::states),
+                kernel(transposed, FOUR, [2, 4, 12], cascade::states),
+                kernel(transposed_odd, PAIRS, [2, 4, 24], cascade::states),
+                kernel(transposed_even, PAIRS, [2, 4, 24], cascade::states),
             ],
         ),
         Structure::StateVariable => (
             None,
             [
-                kernel(variable_two, TWO, [2, 2, 6, 1], cascade::states),
-                kernel(variable, FOUR, [2, 2, 12, 1], cascade::states),
-                kernel(variable_odd, PAIRS, [2, 2, 24, 1], cascade::states),
-                kernel(variable_even, PAIRS, [2, 2, 24, 1], cascade::states),
+                kernel(variable_two, TWO, [2, 2, 6], cascade::states),
+                kernel(variable, FOUR, [2, 2, 12], cascade::states),
+                kernel(variable_odd, PAIRS, [2, 2, 24], cascade::states),
+                kernel(variable_even, PAIRS, [2, 2, 24], cascade::states),
             ],
         ),
     };

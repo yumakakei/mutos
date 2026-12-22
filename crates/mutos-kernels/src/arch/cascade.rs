@@ -127,9 +127,6 @@ pub struct Kernel {
     pub least: bool,
     /// How many numbers it keeps at each section's end.
     pub kept: usize,
-    /// The fewest samples of which it takes less time than the portable form, by the measurements of
-    /// `mutos-tools bench`: a call costs more than the portable form's, and each sample less.
-    pub from: usize,
 }
 
 /// The kernels of one structure at one level, for one section, two and so on; none where the portable form takes
@@ -222,8 +219,12 @@ pub fn numbers<'a>(groups: impl Iterator<Item = (Rows, &'a [[f64; COEFFICIENTS]]
     })
 }
 
-/// How a kernel serves a group of so many sections, each `lag` samples behind the one before it, where it takes less time
-/// than others only from `from` samples on: found once, as each block would wait for it.
+/// How a kernel serves a group of so many sections, each `lag` samples behind the one before it: found once, as each block
+/// would wait for it.
+///
+/// It serves every block that is long enough for its lags: from there on, by the measurements of `mutos-tools bench` on
+/// ten kinds of processors, it takes at most 1.04 of the portable form's time, and mostly far less, but for one section
+/// of a single signal on AArch64, which takes up to 1.26 of it in blocks of fewer than 48 samples on Apple's M1.
 #[derive(Clone, Copy, Debug)]
 pub struct Reach {
     /// The fewest samples that it takes: two at least for each section, and one for all of them together.
@@ -239,10 +240,10 @@ impl Reach {
         fewer: 0,
     };
 
-    pub fn new(from: usize, lag: usize, sections: usize) -> Self {
+    pub fn new(lag: usize, sections: usize) -> Self {
         let fewer = lag * (sections - 1);
         Self {
-            samples: from.max(2).max(fewer + 1),
+            samples: 2.max(fewer + 1),
             fewer,
         }
     }
@@ -298,7 +299,7 @@ impl Cascade {
             }
             groups.push(Group {
                 sections: from..from + taken.len(),
-                reach: kernel.map_or(Reach::NONE, |kernel| Reach::new(kernel.from, kernel.lag, taken.len())),
+                reach: kernel.map_or(Reach::NONE, |kernel| Reach::new(kernel.lag, taken.len())),
                 kernel,
                 rows,
                 places,
