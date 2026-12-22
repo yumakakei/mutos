@@ -15,6 +15,10 @@ use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::fft::Complex;
 use mutos_kernels::fft::turns::cos_sin_turns_dd;
 
+/// The magnitude below which [`Reference::transform`] scales its numbers up, 2⁻⁹⁰⁰, and by how much, 2⁶⁰⁰.
+const SMALL: f64 = f64::from_bits((1023 - 900) << 52);
+const LARGER: f64 = f64::from_bits((1023 + 600) << 52);
+
 /// A complex number of two double-doubles.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wide {
@@ -88,15 +92,25 @@ pub fn roots(n: usize) -> Vec<Wide> {
 ///
 /// Its transforms take the recursion where every prime factor of the length is at most
 /// [`PLAIN_PRIME`], and Bluestein's algorithm otherwise: the chirp's products, and the convolution by
-/// the recursion's transforms of a power of two, so that a long prime length costs some n·log n
-/// operations of double-double and not n². The tests check both against the plain sum.
+/// the recursion's transforms of a length whose prime factors are 2 and 3, so that a long prime length
+/// costs some n·log n operations of double-double and not n². The tests check both against the plain
+/// sum.
 #[derive(Debug)]
 pub struct Reference {
     /// e^(−2πik/n).
     table: Vec<Wide>,
-    /// Bluestein's chirp e^(−πi·m²/n) for m below n and the reference of its convolution's power of
-    /// two, where the length has a prime factor above [`PLAIN_PRIME`].
-    bluestein: Option<(Vec<Wide>, Box<Reference>)>,
+    /// Where the length has a prime factor above [`PLAIN_PRIME`], Bluestein's chirp e^(−πi·m²/n) for m below n, the
+    /// reference of its convolution's length, the least at least 2n − 1 whose prime factors are 2 and 3 (`smooth`), and the
+    /// transform of the chirp's conjugates that the convolution takes, which is the same for every input.
+    bluestein: Option<Bluestein>,
+}
+
+/// What [`Reference`] takes Bluestein's algorithm by.
+#[derive(Debug)]
+struct Bluestein {
+    chirp: Vec<Wide>,
+    inner: Box<Reference>,
+    conjugates: Vec<Wide>,
 }
 
 /// The largest prime factor of a length that the reference's recursion takes by a plain sum.
@@ -109,7 +123,7 @@ impl Reference {
         let largest = largest_prime_factor(n);
         let bluestein = (largest > PLAIN_PRIME).then(|| {
             let twice = u64::try_from(2 * n).expect("a length that fits in 64 bits");
-            let chirp = (0..n)
+            let chirp: Vec<Wide> = (0..n)
                 .map(|m| {
                     let m = u128::try_from(m).expect("an index");
                     let index = u64::try_from((m * m) % u128::from(twice)).expect("an index below 2n");
@@ -117,7 +131,20 @@ impl Reference {
                     Wide { re: cosine, im: -sine }
                 })
                 .collect();
-            (chirp, Box::new(Self::new((2 * n - 1).next_power_of_two())))
+            let inner = Box::new(Self::new(smooth(2 * n - 1)));
+            let length = inner.table.len();
+            let mut conjugates = vec![Wide::default(); length];
+            conjugates[0] = chirp[0].conj();
+            for m in 1..n {
+                conjugates[m] = chirp[m].conj();
+                conjugates[length - m] = chirp[m].conj();
+            }
+            let conjugates = inner.by_recursion(&conjugates, false);
+            Bluestein {
+                chirp,
+                inner,
+                conjugates,
+            }
         });
         Self {
             table: roots(n),
@@ -126,13 +153,29 @@ impl Reference {
     }
 
     /// The transform of `x`, forward or inverse, not normalized.
+    ///
+    /// Numbers below 2⁻⁹⁰⁰ make every operation of double-double slow, on processors that take subnormal numbers by
+    /// assists and in emulators alike, and it holds no more digits than binary64 does there. The transform is linear, so
+    /// that the reference takes such numbers 2⁶⁰⁰ times as large, exactly, and scales its results back, which errs by at
+    /// most the least subnormal number in each part, far below the floor of any plan's bound.
     #[must_use]
     pub fn transform(&self, x: &[Complex], inverse: bool) -> Vec<Wide> {
-        let wide: Vec<Wide> = x.iter().map(|&z| Wide::of(z)).collect();
-        if self.bluestein.is_some() {
+        let small = x.iter().all(|z| z.re.abs() < SMALL && z.im.abs() < SMALL);
+        let scaled = |w: Wide, by: f64| Wide {
+            re: w.re.mul_f64(by),
+            im: w.im.mul_f64(by),
+        };
+        let up = if small { LARGER } else { 1.0 };
+        let wide: Vec<Wide> = x.iter().map(|&z| scaled(Wide::of(z), up)).collect();
+        let made = if self.bluestein.is_some() {
             self.by_bluestein(&wide, inverse)
         } else {
             self.by_recursion(&wide, inverse)
+        };
+        if small {
+            made.into_iter().map(|w| scaled(w, 1.0 / LARGER)).collect()
+        } else {
+            made
         }
     }
 
@@ -156,7 +199,11 @@ impl Reference {
     /// If the length has no prime factor above [`PLAIN_PRIME`].
     #[must_use]
     pub fn by_bluestein(&self, values: &[Wide], inverse: bool) -> Vec<Wide> {
-        let (chirp, inner) = self
+        let Bluestein {
+            chirp,
+            inner,
+            conjugates: spectrum_b,
+        } = self
             .bluestein
             .as_ref()
             .expect("a length that Bluestein's algorithm takes");
@@ -166,17 +213,10 @@ impl Reference {
         for ((slot, &value), &w) in inputs.iter_mut().zip(values).zip(chirp) {
             *slot = if inverse { value.conj() } else { value }.mul(w);
         }
-        let mut conjugates = vec![Wide::default(); length];
-        conjugates[0] = chirp[0].conj();
-        for m in 1..count {
-            conjugates[m] = chirp[m].conj();
-            conjugates[length - m] = chirp[m].conj();
-        }
         let spectrum_a = inner.by_recursion(&inputs, false);
-        let spectrum_b = inner.by_recursion(&conjugates, false);
-        let products: Vec<Wide> = spectrum_a.iter().zip(&spectrum_b).map(|(p, q)| p.mul(*q)).collect();
-        // 1/L is a power of two, exact in double-double.
-        let scale = 1.0 / f64::from(u32::try_from(length).expect("a power of two below 2^32"));
+        let products: Vec<Wide> = spectrum_a.iter().zip(spectrum_b).map(|(p, q)| p.mul(*q)).collect();
+        // L, which binary64 holds exactly.
+        let divisor = f64::from(u32::try_from(length).expect("a length below 2^32"));
         let convolution = inner.by_recursion(&products, true);
         convolution
             .iter()
@@ -185,13 +225,29 @@ impl Reference {
             .map(|(value, &w)| {
                 let y = value.mul(w);
                 let y = Wide {
-                    re: y.re.mul_f64(scale),
-                    im: y.im.mul_f64(scale),
+                    re: y.re.div_f64(divisor),
+                    im: y.im.div_f64(divisor),
                 };
                 if inverse { y.conj() } else { y }
             })
             .collect()
     }
+}
+
+/// The least number at least `target` whose prime factors are 2 and 3 alone: Bluestein's convolution in about half the
+/// operations of the next power of two, and of another length than the plans take, whose factors are 2, 3 and 5.
+fn smooth(target: usize) -> usize {
+    let mut best = target.next_power_of_two();
+    let mut three = 1;
+    while three < best {
+        let mut length = three;
+        while length < target {
+            length *= 2;
+        }
+        best = best.min(length);
+        three *= 3;
+    }
+    best
 }
 
 /// The largest prime factor of n, and 1 for 1.

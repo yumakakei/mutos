@@ -29,6 +29,11 @@ impl<const N: usize> Scratch<N> {
         self.0[..numbers.len()].write_copy_of_slice(numbers)
     }
 
+    /// The room itself, for the kernels to write to.
+    pub const fn room(&mut self) -> &mut [MaybeUninit<f64>] {
+        &mut self.0
+    }
+
     /// So many zeros, at most N.
     pub fn zeros(&mut self, count: usize) -> &mut [f64] {
         self.copy_of(Self::none(count))

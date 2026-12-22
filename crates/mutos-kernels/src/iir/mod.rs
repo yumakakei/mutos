@@ -258,6 +258,10 @@ impl Structure {
 /// The numbers of signals that run side by side, those in between beside signals of zeros.
 const SIDE_BY_SIDE: [usize; 2] = [2, 4];
 
+/// The most sections that go side by side where the signals do: as many as there are kernels for, and fewer for the
+/// blocks that are too short for these.
+const MOST: [usize; 2] = [arch::Signals::SECTIONS, 4];
+
 /// A plan of sections in one structure, read-only, which every channel that runs it shares.
 #[derive(Debug)]
 pub struct Plan {
@@ -266,8 +270,9 @@ pub struct Plan {
     coefficients: Vec<[f64; COEFFICIENTS]>,
     /// The coefficients laid out for the level's kernels, where it has them.
     kernels: Option<arch::Cascade>,
-    /// The same for its kernels of as many signals side by side as [`SIDE_BY_SIDE`] has.
-    several: [Option<arch::Signals>; SIDE_BY_SIDE.len()],
+    /// The same for its kernels of as many signals side by side as [`SIDE_BY_SIDE`] has, with as many sections as
+    /// [`MOST`] has, where that makes a difference.
+    several: [[Option<arch::Signals>; MOST.len()]; SIDE_BY_SIDE.len()],
     level: Level,
 }
 
@@ -318,7 +323,7 @@ impl Plan {
             structure,
             coefficients,
             kernels: None,
-            several: [const { None }; SIDE_BY_SIDE.len()],
+            several: [const { [const { None }; MOST.len()] }; SIDE_BY_SIDE.len()],
             level: Level::PORTABLE,
         };
         plan.at(Level::best())
@@ -333,7 +338,13 @@ impl Plan {
     pub fn at(mut self, level: Level) -> Result<Self, Error> {
         self.kernels = arch::Cascade::new(level, self.structure, &self.coefficients)?;
         for (several, signals) in self.several.iter_mut().zip(SIDE_BY_SIDE) {
-            *several = arch::Signals::new(level, self.structure, signals, &self.coefficients)?;
+            for (index, (kernels, most)) in several.iter_mut().zip(MOST).enumerate() {
+                *kernels = if index == 0 || self.coefficients.len() > most {
+                    arch::Signals::new(level, self.structure, signals, most, &self.coefficients)?
+                } else {
+                    None
+                };
+            }
         }
         self.level = level;
         Ok(self)

@@ -22,6 +22,7 @@ use std::collections::TryReserveError;
 use super::stages::times;
 use super::{ErrorBound, MU, TINY, U, mixed, raised, turns};
 use crate::dd::exact_f64;
+use crate::level::Level;
 
 /// Whether the transform of length n, of these `radices`, is taken by Bluestein's algorithm: where
 /// a radix is a prime above 7 and the count of operations of the algorithm, two transforms of
@@ -123,6 +124,11 @@ impl Bluestein {
             spectrum: [re, im],
             bound,
         })
+    }
+
+    /// The transforms inside by the kernels of this level.
+    pub fn set(&mut self, level: Level) {
+        self.inner.set(level);
     }
 
     /// The length of the transform.

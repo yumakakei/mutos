@@ -20,7 +20,10 @@
 
 use super::stages::times;
 use super::{ComplexFft, ErrorBound, MU, PlanError, TINY, U, raised, turns};
+use crate::aligned::{self, LINE};
+use crate::arch;
 use crate::dd::exact_f64;
+use crate::level::Level;
 
 /// The plan of the transform of real numbers of one length, and of its inverse.
 #[derive(Debug)]
@@ -36,6 +39,8 @@ pub struct RealFft {
     forward_bound: ErrorBound,
     /// The bound of the inverse transform's error, against the 2-norm of the bins given.
     inverse_bound: ErrorBound,
+    /// The kernels of the steps around the complex transform, where the plan's level has some.
+    kernels: Option<arch::Bins>,
 }
 
 impl RealFft {
@@ -66,6 +71,7 @@ impl RealFft {
                 twiddles: [Vec::new(), Vec::new()],
                 forward_bound,
                 inverse_bound,
+                kernels: None,
             });
         }
         let half = length / 2;
@@ -81,13 +87,29 @@ impl RealFft {
             twiddles[1].push(w.im / 2.0);
         }
         let (forward_bound, inverse_bound) = bounds(half, inner.error_bound());
-        Ok(Self {
+        let plan = Self {
             length,
             inner,
             twiddles,
             forward_bound,
             inverse_bound,
-        })
+            kernels: None,
+        };
+        Ok(plan.at(Level::best()))
+    }
+
+    /// The plan of the same transform for another level of instruction set, as [`ComplexFft::at`].
+    #[must_use]
+    pub fn at(mut self, level: Level) -> Self {
+        self.inner = self.inner.at(level);
+        self.kernels = arch::Bins::new(level);
+        self
+    }
+
+    /// The level of instruction set that the plan is for.
+    #[must_use]
+    pub fn level(&self) -> Level {
+        self.inner.level()
     }
 
     /// The length of the transform, n.
@@ -106,7 +128,7 @@ impl RealFft {
     /// [`inverse`](Self::inverse) holds at least.
     #[must_use]
     pub fn scratch_length(&self) -> usize {
-        2 * self.inner.length() + self.inner.scratch_length()
+        LINE - 1 + 2 * self.inner.length() + self.inner.scratch_length()
     }
 
     /// The bound of the error of [`forward`](Self::forward), against the input's 2-norm.
@@ -141,14 +163,20 @@ impl RealFft {
             return;
         }
         let half = self.length / 2;
-        for (&[even, odd], (re, im)) in input.as_chunks::<2>().0.iter().zip(re.iter_mut().zip(&mut *im)) {
-            (*re, *im) = (even, odd);
-        }
-        self.inner.forward(&mut re[..half], &mut im[..half], scratch);
+        self.inner
+            .forward_pairs(input, &mut re[..half], &mut im[..half], scratch);
         (re[half], im[half]) = (re[0] - im[0], 0.0);
         (re[0], im[0]) = (re[0] + im[0], 0.0);
         if half.is_multiple_of(2) {
             im[half / 2] = -im[half / 2];
+        }
+        if let Some(kernels) = self.kernels {
+            kernels.separate(
+                &mut re[..half],
+                &mut im[..half],
+                self.twiddles.each_ref().map(Vec::as_slice),
+            );
+            return;
         }
         let (re, re_mirrored) = re[1..half].split_at_mut(half / 2);
         let (im, im_mirrored) = im[1..half].split_at_mut(half / 2);
@@ -163,7 +191,9 @@ impl RealFft {
     /// than [`scratch_length`](Self::scratch_length).
     pub fn inverse(&self, re: &[f64], im: &[f64], output: &mut [f64], scratch: &mut [f64]) {
         self.check(output, [re, im], scratch);
-        let (work, scratch) = scratch.split_at_mut(2 * self.inner.length());
+        // From the start of a cache line, where the complex transform takes these places in turn with its own.
+        let start = aligned::offset(scratch);
+        let (work, scratch) = scratch[start..].split_at_mut(2 * self.inner.length());
         let (work_re, work_im) = work.split_at_mut(self.inner.length());
         if self.length % 2 == 1 {
             work_re[..re.len()].copy_from_slice(re);
@@ -184,22 +214,30 @@ impl RealFft {
         if half.is_multiple_of(2) {
             (work_re[half / 2], work_im[half / 2]) = (2.0 * re[half / 2], -2.0 * im[half / 2]);
         }
-        let (z_re, z_re_mirrored) = work_re[1..].split_at_mut(half / 2);
-        let (z_im, z_im_mirrored) = work_im[1..].split_at_mut(half / 2);
-        join(
-            [&re[1..half], &im[1..half]],
-            &self.twiddles,
-            z_re,
-            z_im,
-            z_re_mirrored,
-            z_im_mirrored,
-        );
+        if let Some(kernels) = self.kernels {
+            kernels.join([re, im], self.twiddles.each_ref().map(Vec::as_slice), work_re, work_im);
+        } else {
+            let (z_re, z_re_mirrored) = work_re[1..].split_at_mut(half / 2);
+            let (z_im, z_im_mirrored) = work_im[1..].split_at_mut(half / 2);
+            join(
+                [&re[1..half], &im[1..half]],
+                &self.twiddles,
+                z_re,
+                z_im,
+                z_re_mirrored,
+                z_im_mirrored,
+            );
+        }
         self.inner.inverse(work_re, work_im, scratch);
+        let made = self
+            .kernels
+            .map_or(0, |kernels| kernels.pairs(work_re, work_im, output));
         for ([even, odd], (&re, &im)) in output
             .as_chunks_mut::<2>()
             .0
             .iter_mut()
             .zip(work_re.iter().zip(&*work_im))
+            .skip(made)
         {
             (*even, *odd) = (re, im);
         }

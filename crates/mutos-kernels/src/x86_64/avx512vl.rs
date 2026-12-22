@@ -14,8 +14,24 @@
 use core::arch::naked_asm;
 
 use super::avx2::several;
-use super::several as signals;
+use super::{paths, several as signals, stages};
 use crate::iir::Structure;
+
+butterflies!(of_32_registers: ymm of 32);
+
+/// The kernels of the complex transform's stages.
+pub static STAGES: stages::Kernels = stages::Kernels {
+    firsts: &[FIRST],
+    later: of_32_registers::LATER,
+};
+
+/// The first of these stages, which also serves transforms too short for vectors of 512 bits.
+pub const FIRST: stages::First = of_32_registers::FIRST;
+
+allpasses!(two_signals: pairs_vl true);
+
+/// The kernels of the two paths of an elliptic halfband for two signals side by side.
+pub static PATHS: paths::Kernels = two_signals::KERNELS;
 
 /// The kernels of a structure's sections for two signals side by side, two sections a vector, or for four, one
 /// section a vector; none for more sections than go into four vectors.

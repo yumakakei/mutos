@@ -41,6 +41,23 @@ impl Flush {
         }
     }
 
+    /// Whether a rule has work to do on any of these states: [`Flush::takes`] of all of them, with no branch on the way, so
+    /// that vectors take them together. The bits of magnitudes are in the order of the magnitudes themselves, those of
+    /// what is not finite last.
+    pub(crate) fn takes_some(self, states: &[f64]) -> bool {
+        let below = if self.below > 0.0 { self.below.to_bits() } else { 0 };
+        let large = match self.nonfinite {
+            Nonfinite::Zero => f64::INFINITY.to_bits(),
+            Nonfinite::Keep => u64::MAX,
+        };
+        let taken = states.iter().fold(0, |taken, state| {
+            let size = state.abs().to_bits();
+            // Where the size is 0, one less is the greatest number of all.
+            taken | u64::from(size.wrapping_sub(1) < below.saturating_sub(1)) | u64::from(size >= large)
+        });
+        taken != 0
+    }
+
     /// Whether the rule for states that are not finite has work to do on states that ran without the
     /// rules and are now `states`: such a state stays so in every recursion here, as each state's next
     /// value takes a product with it, so that the last ones tell of all.

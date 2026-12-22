@@ -17,13 +17,13 @@ pub enum Wide {
     /// In units enough that are as wide, at a clock that hardly falls for them: most of AMD's Zen 5, in desktops, in
     /// servers and in Strix Halo, and Intel's processors from Sapphire Rapids on.
     Whole,
-    /// So that they do no more arithmetic in a cycle than vectors of 256 bits: in two halves, one after the other, as
-    /// AMD's Zen 4 does, and Zen 5 in Strix Point, Krackan Point and Gorgon Point; or in one unit where there
-    /// are two for 256 bits, as Intel's processors for clients before Sapphire Rapids do.
+    /// In two halves, one after the other, so that they do no more arithmetic in a cycle than vectors of 256 bits: AMD's
+    /// Zen 4, and Zen 5 in Strix Point, Krackan Point and Gorgon Point.
     Halves,
-    /// In two units as wide, at a clock that falls for them, by a fifth on Ice Lake, which also reads hardly more than
-    /// one of them in a cycle: Intel's processors for servers before Sapphire Rapids.
-    Slowed,
+    /// At a price: Intel's processors before Sapphire Rapids. Those for servers do it at a clock that falls, by a fifth on
+    /// Ice Lake, for all else that runs beside too, and those for clients have only one unit for it, where
+    /// there are two for 256 bits.
+    Dear,
 }
 
 /// The leaf of CPUID that tells how wide AMD's processors are inside, "Performance Optimization Identifiers".
@@ -33,13 +33,9 @@ const IDENTIFIERS: u32 = 0x8000_001A;
 /// processor can do does not tell them so well from those after them, as virtual machines hide some of it: some
 /// of those on Emerald Rapids have no AVX-VNNI.
 ///
-/// Those for servers, and the workstations of their kind, multiply two vectors of 512 bits in a cycle: Skylake-X with
-/// Cascade Lake and Cooper Lake, and Ice Lake twice.
-const SERVERS: [u32; 3] = [0x55, 0x6A, 0x6C];
-
-/// Those for clients multiply one: Cannon Lake, Ice Lake twice and once more for inference, Tiger Lake twice, and
-/// Rocket Lake.
-const CLIENTS: [u32; 7] = [0x66, 0x7D, 0x7E, 0x9D, 0x8C, 0x8D, 0xA7];
+/// Skylake-X with Cascade Lake and Cooper Lake, Cannon Lake, Ice Lake in servers, in clients and for inference, Tiger
+/// Lake twice, and Rocket Lake.
+const BEFORE: [u32; 10] = [0x55, 0x66, 0x6A, 0x6C, 0x7D, 0x7E, 0x9D, 0x8C, 0x8D, 0xA7];
 
 impl Wide {
     /// How this processor does.
@@ -64,10 +60,10 @@ impl Wide {
         let model = signature >> 12 & 0xF0 | signature >> 4 & 0xF;
         if identifiers & 1 << 3 != 0 {
             Self::Whole
-        } else if identifiers & 1 << 2 != 0 || family == 6 && CLIENTS.contains(&model) {
+        } else if identifiers & 1 << 2 != 0 {
             Self::Halves
-        } else if family == 6 && SERVERS.contains(&model) {
-            Self::Slowed
+        } else if family == 6 && BEFORE.contains(&model) {
+            Self::Dear
         } else {
             Self::Whole
         }
@@ -107,10 +103,10 @@ mod tests {
             ("Zen 5, Strix Halo", 0xA, 0x00B7_0F00, Wide::Whole),
             ("Zen 5, Granite Ridge", 0xA, 0x00B4_0F40, Wide::Whole),
             ("Zen 5, Turin", 0xA, 0x00B0_0F21, Wide::Whole),
-            ("Cascade Lake", 0, 0x0005_0657, Wide::Slowed),
-            ("Ice Lake in a server", 0, 0x0006_06A6, Wide::Slowed),
-            ("Tiger Lake", 0, 0x0008_06C1, Wide::Halves),
-            ("Rocket Lake", 0, 0x000A_0671, Wide::Halves),
+            ("Cascade Lake", 0, 0x0005_0657, Wide::Dear),
+            ("Ice Lake in a server", 0, 0x0006_06A6, Wide::Dear),
+            ("Tiger Lake", 0, 0x0008_06C1, Wide::Dear),
+            ("Rocket Lake", 0, 0x000A_0671, Wide::Dear),
             ("Sapphire Rapids", 0, 0x0008_06F8, Wide::Whole),
             ("Emerald Rapids", 0, 0x000C_06F2, Wide::Whole),
             ("Granite Rapids", 0, 0x000A_06D1, Wide::Whole),

@@ -199,9 +199,36 @@ pub enum Order {
 #[derive(Debug)]
 pub struct Plan {
     stages: Vec<Stage>,
-    /// Each stage's taps laid out for the level's kernels, where it is windowed and they take it.
-    windowed: Vec<Option<arch::Windowed>>,
+    /// Each stage's coefficients laid out for the level's kernels.
+    kernels: Vec<Laid>,
     level: Level,
+}
+
+/// What the kernels of a level go by for a stage.
+#[derive(Debug)]
+enum Laid {
+    /// None, as the portable form serves the stage.
+    Portable,
+    Windowed(arch::Windowed),
+    Elliptic(arch::Paths),
+}
+
+impl Laid {
+    /// The taps of a windowed stage, where the kernels take them.
+    const fn windowed(&self) -> Option<&arch::Windowed> {
+        match self {
+            Self::Windowed(windowed) => Some(windowed),
+            _ => None,
+        }
+    }
+
+    /// The coefficients of an elliptic stage, where the kernels take them.
+    const fn elliptic(&self) -> Option<&arch::Paths> {
+        match self {
+            Self::Elliptic(paths) => Some(paths),
+            _ => None,
+        }
+    }
 }
 
 impl Plan {
@@ -223,7 +250,7 @@ impl Plan {
         }
         let plan = Self {
             stages,
-            windowed: Vec::new(),
+            kernels: Vec::new(),
             level: Level::PORTABLE,
         };
         plan.at(Level::best())
@@ -235,16 +262,28 @@ impl Plan {
     ///
     /// [`Error::Memory`] where the plan's memory cannot be had.
     pub fn at(mut self, level: Level) -> Result<Self, Error> {
-        self.windowed.clear();
-        self.windowed.try_reserve_exact(self.stages.len())?;
+        self.kernels.clear();
+        self.kernels.try_reserve_exact(self.stages.len())?;
         for stage in &self.stages {
-            self.windowed.push(match stage {
-                Stage::Windowed(design) => arch::Windowed::new(level, &design.taps)?,
-                Stage::Elliptic(_) => None,
-            });
+            let laid = match stage {
+                Stage::Windowed(design) => arch::Windowed::new(level, &design.taps)?.map(Laid::Windowed),
+                Stage::Elliptic(design) => arch::Paths::new(level, &design.coefficients)?.map(Laid::Elliptic),
+            };
+            self.kernels.push(laid.unwrap_or(Laid::Portable));
         }
         self.level = level;
         Ok(self)
+    }
+
+    /// How many of so many signals, at least one, go through the plan together: as many as an elliptic stage has kernels
+    /// for side by side.
+    fn side_by_side(&self, signals: usize) -> usize {
+        let mut each = self.kernels.iter().filter_map(Laid::elliptic);
+        let most = each.next().map_or(1, arch::Paths::most);
+        [4, 2]
+            .into_iter()
+            .find(|&width| width <= signals.min(most))
+            .unwrap_or(1)
     }
 
     /// The level of instruction set that the plan is for.
@@ -257,8 +296,8 @@ impl Plan {
     /// plan's level.
     #[must_use]
     pub fn order(&self, stage: usize) -> Order {
-        match self.windowed.get(stage) {
-            Some(Some(_)) => Order::Inputs,
+        match self.kernels.get(stage) {
+            Some(Laid::Windowed(_)) => Order::Inputs,
             _ => Order::Pairs,
         }
     }

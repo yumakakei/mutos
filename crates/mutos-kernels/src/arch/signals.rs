@@ -16,7 +16,8 @@ use std::ops::Range;
 
 use super::Small;
 use super::cascade::{Rows, numbers, rests};
-use super::set::Kernel as Function;
+use super::paths::beside;
+use super::set::{Kernel as Function, run};
 use crate::aligned::Table;
 use crate::cascade::silent;
 use crate::flush::Flush;
@@ -113,7 +114,9 @@ impl Signals {
     pub const SIGNALS: usize = 4;
 
     /// The layout of sections of these coefficients in `structure` for so many signals at `level`; none where the
-    /// level has no kernel for them. The sections go in as few groups as may be, evenly.
+    /// level has no kernel for them. The sections go in as few groups as may be, evenly, of at most `most`
+    /// each: the last section of a group waits for all those before it, so that only a block long enough
+    /// is worth it, and fewer in a group serve shorter ones.
     ///
     /// # Errors
     ///
@@ -122,6 +125,7 @@ impl Signals {
         level: Level,
         structure: Structure,
         width: usize,
+        most: usize,
         coefficients: &[[f64; COEFFICIENTS]],
     ) -> Result<Option<Self>, TryReserveError> {
         let Some(kernels) = level.set().signals(structure, width, coefficients.len()) else {
@@ -130,7 +134,11 @@ impl Signals {
         // What tells of all sections at once would tell of a state that stays 0.
         let resting = coefficients.iter().any(|coefficients| rests(structure, coefficients));
         let kernels = kernels.map(|kernel| kernel.filter(|kernel| !(kernel.merged && resting)));
-        let most = kernels.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+        let most = kernels
+            .iter()
+            .take(most)
+            .rposition(Option::is_some)
+            .map_or(0, |last| last + 1);
         if most == 0 || coefficients.is_empty() {
             return Ok(None);
         }
@@ -271,7 +279,7 @@ impl Signals {
         // reads as many inputs, and writes as many outputs, of each signal as there are steps, those of the
         // others as far from the first's as the call says; the rows of its coefficients are in the table; the
         // call holds rows of states for each section; and the kernel writes to it through a pointer that may.
-        unsafe { (kernel.run)((&raw mut call).cast_const()) };
+        unsafe { run(kernel.run, (&raw mut call).cast_const()) };
         let kept = Kept::<W> {
             call: &call,
             kernel,
@@ -374,13 +382,4 @@ impl<const W: usize> Kept<'_, W> {
             || all.any(|number| half(self.call.all[number]))
             || (0..self.own.len()).any(|section| self.flush.takes_any(now(section).into_iter().take(self.ruled)))
     }
-}
-
-/// How many bytes the second, the third and the fourth of these places lie from the first; 0 where there is none.
-fn beside<const W: usize>(places: [usize; W]) -> [isize; 3] {
-    [1, 2, 3].map(|w| {
-        places
-            .get(w)
-            .map_or(0, |place| place.wrapping_sub(places[0]).cast_signed())
-    })
 }

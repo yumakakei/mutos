@@ -16,7 +16,8 @@ use std::mem::MaybeUninit;
 use std::ops::Range;
 
 use super::Small;
-use super::set::Kernel as Function;
+use super::paths::divided;
+use super::set::{Kernel as Function, run};
 use crate::aligned::Table;
 use crate::cascade::silent;
 use crate::flush::Flush;
@@ -169,9 +170,10 @@ pub fn states(rows: Rows, place: usize, state: usize) -> (usize, u32) {
 struct Place {
     /// The section's two states.
     states: [usize; 2],
-    /// What tells whether the state was small, and by how many bits to shift it, for each state that the
-    /// rules concern and that the section does not keep at 0.
-    told: [Option<(usize, u32)>; 2],
+    /// What tells whether each state was small, and by how many bits to shift it.
+    told: [(usize, u32); 2],
+    /// Whether the rules concern the state and the section does not keep it at 0: all bits of a mask, or none.
+    own: [u64; 2],
 }
 
 /// Whether a section keeps its second state at 0, as one of the first order does.
@@ -195,7 +197,9 @@ impl Place {
         };
         Self {
             states: [at, width + at],
-            told: [Some(told(0)), second.then(|| told(1))],
+            // The rules concern the first state of every section.
+            told: [told(0), if second { told(1) } else { told(0) }],
+            own: [u64::MAX, if second { u64::MAX } else { 0 }],
         }
     }
 }
@@ -324,20 +328,21 @@ impl Cascade {
         );
         let count = sections.len();
         let ramp = kernel.lag * (count - 1);
-        // The states that the rules concern, among a section's four.
-        let ruled = if self.structure == Structure::DirectI {
-            2..3
-        } else {
-            0..2
-        };
+        let direct = self.structure == Structure::DirectI;
         let Some(small) = Small::of(flush.below) else {
             return false;
         };
-        let takes = |state: &[f64; 4]| state[ruled.clone()].iter().any(|&state| flush.takes(state));
-        if states.iter().any(takes) {
+        // Of direct form I the rules concern the last output, and of the others all of a section's numbers, of which those that
+        // are no states are 0.
+        let taken = if direct {
+            states.iter().any(|state| flush.takes(state[2]))
+        } else {
+            flush.takes_some(states.as_flattened())
+        };
+        if taken {
             return false;
         }
-        let both = inputs.len() - ramp;
+        let (ones, periods) = divided(inputs.len() - ramp, kernel.period);
         let mut kept = [const { MaybeUninit::<f64>::uninit() }; KEPT * WIDEST];
         let call = Call {
             inputs: inputs.as_ptr(),
@@ -347,8 +352,8 @@ impl Cascade {
             kept: kept.as_mut_ptr().cast(),
             masks: kernel.masks.as_ptr(),
             others: count - 1,
-            ones: both % kernel.period,
-            periods: both / kernel.period,
+            ones,
+            periods,
             last: kernel.last,
             bias: [if kernel.least {
                 f64::INFINITY.to_bits()
@@ -360,35 +365,36 @@ impl Cascade {
         // reads as many inputs, and writes as many outputs, as there are, `both` and `ramp` of them; the
         // rows of its coefficients are in the table; there is a state and a mask for each section; and it
         // keeps at most KEPT numbers for each of at most WIDEST sections.
-        unsafe { (kernel.run)(&raw const call) };
+        unsafe { run(kernel.run, &raw const call) };
+        // SAFETY: the kernel has written every number that it keeps of every section.
+        let kept = unsafe { kept[..count * kernel.kept].assume_init_ref() };
         let mut now = [[0.0; 4]; WIDEST];
-        let mut concerned = false;
-        for (section, place) in places[..count].iter().enumerate() {
-            let kept = |place: usize| {
-                // SAFETY: the kernel has written every number that it keeps of every section.
-                unsafe { kept[section * kernel.kept + place].assume_init() }
-            };
-            now[section] = if self.structure == Structure::DirectI {
-                // A section's last inputs are the last outputs of the one before it.
-                let [x1, x2] = match section.checked_sub(1) {
-                    Some(before) => [now[before][2], now[before][3]],
-                    None => [inputs[inputs.len() - 1], inputs[inputs.len() - 2]],
-                };
-                [x1, x2, kept(place.states[0]), kept(place.states[1])]
+        let (mut told, mut least) = (0, false);
+        // A section's last inputs are the last outputs of the one before it, and the first one's those of all.
+        let mut before = [inputs[inputs.len() - 1], inputs[inputs.len() - 2]];
+        for ((kept, place), now) in kept.chunks_exact(kernel.kept).zip(places).zip(&mut now) {
+            let [first, second] = place.states.map(|place| kept[place]);
+            *now = if direct {
+                [before[0], before[1], first, second]
             } else {
-                [kept(place.states[0]), kept(place.states[1]), 0.0, 0.0]
+                [first, second, 0.0, 0.0]
             };
-            for (at, shift) in place.told.into_iter().flatten() {
-                let told = kept(at);
-                concerned |= if kernel.least {
-                    told < flush.below
+            before = [first, second];
+            for ((at, shift), own) in place.told.into_iter().zip(place.own) {
+                if kernel.least {
+                    least |= own != 0 && kept[at] < flush.below;
                 } else {
-                    small.tells(told.to_bits() >> shift)
-                };
+                    told |= kept[at].to_bits() >> shift & own;
+                }
             }
         }
         let now = &now[..count];
-        concerned |= flush.takes_any(now.iter().flat_map(|state| state[ruled.clone()].iter().copied()));
+        let large = if direct {
+            flush.takes_any(now.iter().map(|state| state[2]))
+        } else {
+            flush.takes_any(now.as_flattened().iter().copied())
+        };
+        let concerned = least || large || small.tells(told);
         if concerned && !silent(states, inputs) {
             return false;
         }

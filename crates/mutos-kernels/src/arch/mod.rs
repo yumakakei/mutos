@@ -18,9 +18,11 @@
     not(any(all(target_arch = "aarch64", target_endian = "little"), target_arch = "x86_64")),
     allow(dead_code, reason = "what only the kernels take, where there are none")
 )]
+mod bins;
 mod cascade;
 mod paths;
 mod signals;
+mod stages;
 #[cfg(test)]
 mod tests;
 mod windowed;
@@ -35,10 +37,12 @@ mod set;
 #[path = "../x86_64/mod.rs"]
 mod set;
 
+pub use bins::Bins;
 pub use cascade::Cascade;
-pub use paths::paths;
+pub use paths::{Paths, Rows, halves};
 pub use set::Set;
 pub use signals::Signals;
+pub use stages::{Inputs, Stage, Stages};
 pub use windowed::Windowed;
 
 /// By what the kernels tell of the states that a threshold makes small: they add [`Small::bias`] to the

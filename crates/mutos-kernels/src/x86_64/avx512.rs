@@ -13,15 +13,76 @@ use core::arch::naked_asm;
 use super::cascade::{self, Rows};
 use super::halfbands::joined;
 use super::side_by_side::side_by_side;
-use super::{avx2, several as signals, windowed};
+use super::{avx2, avx512vl, bins, paths, several as signals, stages, windowed};
 use crate::iir::Structure;
+
+butterflies!(whole_blocks: zmm);
+
+/// The kernels of the complex transform's stages.
+pub static STAGES: stages::Kernels = stages::Kernels {
+    firsts: &[whole_blocks::FIRST, avx512vl::FIRST],
+    later: whole_blocks::LATER,
+};
+
+/// Those for processors that run vectors of 512 bits in halves, and gain nothing by them in the first stage, half of whose
+/// instructions are shuffles.
+pub static STAGES_IN_HALVES: stages::Kernels = stages::Kernels {
+    firsts: &[avx512vl::FIRST],
+    later: whole_blocks::LATER,
+};
+
+bins!(separate: 0x3fe0000000000000, separated!());
+bins!(join: 0x4000000000000000, joined_bins!());
+
+/// The numbers of two arrays in turn, eight of each at a time.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn pairs(call: *const bins::Pairs) {
+    naked_asm!(
+        "mov rsi, [rdi]",
+        "mov r8, [rdi + 8]",
+        "mov rdx, [rdi + 16]",
+        "mov rcx, [rdi + 24]",
+        "vmovdqu64 zmm30, [rdi + 32]",
+        "vmovdqu64 zmm31, [rdi + 96]",
+        ".p2align 5",
+        "2:",
+        "vmovupd zmm0, [rsi]",
+        "vmovupd zmm1, [r8]",
+        "vmovapd zmm2, zmm30",
+        "vmovapd zmm3, zmm31",
+        "vpermi2pd zmm2, zmm0, zmm1",
+        "vpermi2pd zmm3, zmm0, zmm1",
+        "vmovupd [rdx], zmm2",
+        "vmovupd [rdx + 64], zmm3",
+        "add rsi, 64",
+        "add r8, 64",
+        "add rdx, 128",
+        "dec rcx",
+        "jnz 2b",
+        "vzeroupper",
+        "ret",
+    )
+}
+
+/// The kernels of the real transform's own steps.
+pub static BINS: bins::Kernels = bins::Kernels {
+    separate,
+    join,
+    pairs: Some(pairs),
+};
+
+/// Those for processors that run vectors of 512 bits in halves, to which the exchange of whole ones costs more than two of
+/// 256 bits.
+pub static BINS_IN_HALVES: bins::Kernels = bins::Kernels {
+    separate,
+    join,
+    pairs: None,
+};
 
 halfbands!(one_group: halfband_8 1);
 halfbands!(two_groups: halfband_8 2);
-halfbands!(three_groups: halfband_8 3);
-halfbands!(four_groups: halfband_8 4);
 
-/// The kernels on vectors of 8 numbers, for processors that read as many of them in a cycle as they multiply.
+/// The kernels on vectors of 8 numbers for a stage of this many taps besides the middle one.
 pub fn windowed(taps: usize) -> Option<windowed::Kernels> {
     const ALONE: windowed::Kernels = windowed::Kernels {
         lanes: 8,
@@ -41,29 +102,6 @@ pub fn windowed(taps: usize) -> Option<windowed::Kernels> {
     }
 }
 
-/// Those for processors that read hardly more than one of them in a cycle, but multiply two: as many groups as the
-/// vectors fill, and vectors of 4 numbers for fewer rows.
-pub fn windowed_by_few_reads(taps: usize) -> Option<windowed::Kernels> {
-    const GROUPED: windowed::Kernels = windowed::Kernels {
-        lanes: 8,
-        down: &joined(
-            joined(joined(one_group::DOWN, two_groups::DOWN, 4), three_groups::DOWN, 9),
-            four_groups::DOWN,
-            16,
-        ),
-        up: &joined(
-            joined(joined(one_group::UP, two_groups::UP, 4), three_groups::UP, 9),
-            four_groups::UP,
-            16,
-        ),
-        others: &PLACES,
-    };
-    match taps {
-        0..32 => avx2::windowed(taps),
-        32.. => Some(GROUPED),
-    }
-}
-
 /// The permutations of the numbers of two vectors: every second of them, and the numbers of the two in turn, the
 /// first eight and the last.
 static PLACES: [u64; 24] = [
@@ -71,6 +109,11 @@ static PLACES: [u64; 24] = [
     0, 8, 1, 9, 2, 10, 3, 11, //
     4, 12, 5, 13, 6, 14, 7, 15,
 ];
+
+allpasses!(four_signals: pairs_512 true);
+
+/// The kernels of the two paths of an elliptic halfband for four signals side by side.
+pub static PATHS: paths::Kernels = four_signals::KERNELS;
 
 /// Where a kernel keeps the least magnitude of a state: in a row for each state.
 fn least(rows: Rows, place: usize, state: usize) -> (usize, u32) {

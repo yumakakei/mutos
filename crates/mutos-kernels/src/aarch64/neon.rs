@@ -305,12 +305,13 @@ macro_rules! paths {
         #[unsafe(naked)]
         unsafe extern "C" fn $name(call: *const paths::Call) {
             naked_asm!(
-                "ldr q22, [x0, #48]",
-                "ldp x4, x5, [x0, #32]",
-                "ldp x2, x3, [x0, #16]",
-                "ldp x0, x1, [x0]",
+                "ldr q22, [x0, #128]",
+                "movi v23.2d, #0",
+                "ldp x4, x5, [x0, #24]",
+                "add x2, x0, #320",
+                "add x3, x0, #192",
+                "ldp x0, x1, [x0, #8]",
                 $load,
-                "ldr q23, [x3]",
                 "cbz x4, 3f",
                 "2:",
                 $one,
@@ -339,7 +340,7 @@ macro_rules! paths_each {
             paths!(
                 $one,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #16]
+                 ldr q1, [x2, #64]
                  ldr q16, [x1, #0]",
                 concat!(
                     pair!($lone, "0" "1" "2"),
@@ -354,15 +355,15 @@ macro_rules! paths_each {
                     pair!($lone, "1" "2" "0")
                 ),
                 "str q0, [x2, #0]
-                 str q1, [x2, #16]"
+                 str q1, [x2, #64]"
             );
             paths!(
                 $two,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #16]
-                 ldr q2, [x2, #32]
+                 ldr q1, [x2, #64]
+                 ldr q2, [x2, #128]
                  ldr q16, [x1, #0]
-                 ldr q17, [x1, #16]",
+                 ldr q17, [x1, #64]",
                 concat!(
                     pair!($lone, "0" "1" "2" "3"),
                     "mov v24.16b, v3.16b
@@ -378,18 +379,18 @@ macro_rules! paths_each {
                     pair!($lone, "1" "2" "3" "0")
                 ),
                 "str q0, [x2, #0]
-                 str q1, [x2, #16]
-                 str q2, [x2, #32]"
+                 str q1, [x2, #64]
+                 str q2, [x2, #128]"
             );
             paths!(
                 $three,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #16]
-                 ldr q2, [x2, #32]
-                 ldr q3, [x2, #48]
+                 ldr q1, [x2, #64]
+                 ldr q2, [x2, #128]
+                 ldr q3, [x2, #192]
                  ldr q16, [x1, #0]
-                 ldr q17, [x1, #16]
-                 ldr q18, [x1, #32]",
+                 ldr q17, [x1, #64]
+                 ldr q18, [x1, #128]",
                 concat!(
                     pair!($lone, "0" "1" "2" "3" "4"),
                     "mov v24.16b, v4.16b
@@ -407,21 +408,21 @@ macro_rules! paths_each {
                     pair!($lone, "1" "2" "3" "4" "0")
                 ),
                 "str q0, [x2, #0]
-                 str q1, [x2, #16]
-                 str q2, [x2, #32]
-                 str q3, [x2, #48]"
+                 str q1, [x2, #64]
+                 str q2, [x2, #128]
+                 str q3, [x2, #192]"
             );
             paths!(
                 $four,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #16]
-                 ldr q2, [x2, #32]
-                 ldr q3, [x2, #48]
-                 ldr q4, [x2, #64]
+                 ldr q1, [x2, #64]
+                 ldr q2, [x2, #128]
+                 ldr q3, [x2, #192]
+                 ldr q4, [x2, #256]
                  ldr q16, [x1, #0]
-                 ldr q17, [x1, #16]
-                 ldr q18, [x1, #32]
-                 ldr q19, [x1, #48]",
+                 ldr q17, [x1, #64]
+                 ldr q18, [x1, #128]
+                 ldr q19, [x1, #192]",
                 concat!(
                     pair!($lone, "0" "1" "2" "3" "4" "5"),
                     "mov v24.16b, v5.16b
@@ -441,24 +442,24 @@ macro_rules! paths_each {
                     pair!($lone, "1" "2" "3" "4" "5" "0")
                 ),
                 "str q0, [x2, #0]
-                 str q1, [x2, #16]
-                 str q2, [x2, #32]
-                 str q3, [x2, #48]
-                 str q4, [x2, #64]"
+                 str q1, [x2, #64]
+                 str q2, [x2, #128]
+                 str q3, [x2, #192]
+                 str q4, [x2, #256]"
             );
             paths!(
                 $five,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #16]
-                 ldr q2, [x2, #32]
-                 ldr q3, [x2, #48]
-                 ldr q4, [x2, #64]
-                 ldr q5, [x2, #80]
+                 ldr q1, [x2, #64]
+                 ldr q2, [x2, #128]
+                 ldr q3, [x2, #192]
+                 ldr q4, [x2, #256]
+                 ldr q5, [x2, #320]
                  ldr q16, [x1, #0]
-                 ldr q17, [x1, #16]
-                 ldr q18, [x1, #32]
-                 ldr q19, [x1, #48]
-                 ldr q20, [x1, #64]",
+                 ldr q17, [x1, #64]
+                 ldr q18, [x1, #128]
+                 ldr q19, [x1, #192]
+                 ldr q20, [x1, #256]",
                 concat!(
                     pair!($lone, "0" "1" "2" "3" "4" "5" "6"),
                     "mov v24.16b, v6.16b
@@ -480,27 +481,27 @@ macro_rules! paths_each {
                     pair!($lone, "1" "2" "3" "4" "5" "6" "0")
                 ),
                 "str q0, [x2, #0]
-                 str q1, [x2, #16]
-                 str q2, [x2, #32]
-                 str q3, [x2, #48]
-                 str q4, [x2, #64]
-                 str q5, [x2, #80]"
+                 str q1, [x2, #64]
+                 str q2, [x2, #128]
+                 str q3, [x2, #192]
+                 str q4, [x2, #256]
+                 str q5, [x2, #320]"
             );
             paths!(
                 $six,
                 "ldr q0, [x2, #0]
-                 ldr q1, [x2, #16]
-                 ldr q2, [x2, #32]
-                 ldr q3, [x2, #48]
-                 ldr q4, [x2, #64]
-                 ldr q5, [x2, #80]
-                 ldr q6, [x2, #96]
+                 ldr q1, [x2, #64]
+                 ldr q2, [x2, #128]
+                 ldr q3, [x2, #192]
+                 ldr q4, [x2, #256]
+                 ldr q5, [x2, #320]
+                 ldr q6, [x2, #384]
                  ldr q16, [x1, #0]
-                 ldr q17, [x1, #16]
-                 ldr q18, [x1, #32]
-                 ldr q19, [x1, #48]
-                 ldr q20, [x1, #64]
-                 ldr q21, [x1, #80]",
+                 ldr q17, [x1, #64]
+                 ldr q18, [x1, #128]
+                 ldr q19, [x1, #192]
+                 ldr q20, [x1, #256]
+                 ldr q21, [x1, #320]",
                 concat!(
                     pair!($lone, "0" "1" "2" "3" "4" "5" "6" "7"),
                     "mov v24.16b, v7.16b
@@ -524,18 +525,23 @@ macro_rules! paths_each {
                     pair!($lone, "1" "2" "3" "4" "5" "6" "7" "0")
                 ),
                 "str q0, [x2, #0]
-                 str q1, [x2, #16]
-                 str q2, [x2, #32]
-                 str q3, [x2, #48]
-                 str q4, [x2, #64]
-                 str q5, [x2, #80]
-                 str q6, [x2, #96]"
+                 str q1, [x2, #64]
+                 str q2, [x2, #128]
+                 str q3, [x2, #192]
+                 str q4, [x2, #256]
+                 str q5, [x2, #320]
+                 str q6, [x2, #384]"
             );
         )+
 
         /// The kernels of the allpass paths, by which path lacks a section in the last level, neither, that of
         /// lane 0 or that of lane 1, and by the levels less 1.
-        pub static PATHS: paths::Kernels = [$([$one, $two, $three, $four, $five, $six]),+];
+        pub static PATHS: paths::Kernels = paths::Kernels {
+            pairs: [$([$one, $two, $three, $four, $five, $six]),+],
+            singles: None,
+            lags: false,
+            least: false,
+        };
     };
 }
 paths_each! {

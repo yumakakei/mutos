@@ -12,10 +12,17 @@
 
 #[macro_use]
 mod neon;
+#[cfg(not(test))]
+mod run;
+#[cfg(test)]
+#[path = "run_checked.rs"]
+mod run;
 mod signals;
 
-use super::{cascade, paths, signals as several, windowed};
+use super::{bins, cascade, paths, signals as several, stages, windowed};
 use crate::iir::Structure;
+
+pub use run::run;
 
 /// A kernel, which takes what it goes by from memory.
 pub type Kernel<C> = unsafe extern "C" fn(call: *const C);
@@ -47,9 +54,31 @@ impl Set {
         (self == Self::Neon).then_some(neon::WINDOWED)
     }
 
-    /// The kernels of the two paths of an elliptic halfband stage.
-    pub fn paths(self) -> Option<&'static paths::Kernels> {
-        (self == Self::Neon).then_some(&neon::PATHS)
+    /// The kernels of the complex transform's stages: none, as the compiler has registers enough for them here.
+    pub fn stages(self) -> Option<&'static stages::Kernels> {
+        match self {
+            Self::Portable | Self::Neon => None,
+        }
+    }
+
+    /// The kernels of the real transform's own steps: none.
+    pub fn bins(self) -> Option<&'static bins::Kernels> {
+        match self {
+            Self::Portable | Self::Neon => None,
+        }
+    }
+
+    /// The kernels of the two paths of an elliptic halfband stage for this many signals side by side.
+    pub fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
+        (self == Self::Neon && signals == 1).then_some(&neon::PATHS)
+    }
+
+    /// The kernel of the outputs of a decimating elliptic stage from the pairs of its paths' outputs: none, as the portable
+    /// form reads them one by one.
+    pub fn halves(self) -> Option<Kernel<paths::Halves>> {
+        match self {
+            Self::Portable | Self::Neon => None,
+        }
     }
 
     /// The kernels of the sections of a cascade.

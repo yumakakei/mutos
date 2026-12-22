@@ -108,6 +108,8 @@ pub fn halfband_input(flags: u8, stages: &[(u8, u64, u64)], below: f64, seed: u6
 ///
 /// - the output of the input in one call is that of the input divided at points that the seed
 ///   chooses, and that of a snapshot taken at one of them and restored ([`same`]);
+/// - several signals at once, two to five of them, each have the output that they have alone, however their input is
+///   divided;
 /// - the output is that of [`mirror`]'s plain implementation, bit for bit but NaN;
 /// - with no rule for the states, where the numbers are finite and below 2⁵⁰⁰ in size, each stage's
 ///   output lies within [`check`]'s bound of the same stage in double-double on the same input.
@@ -172,6 +174,60 @@ pub fn halfband(bytes: &[u8]) {
         plan = plan.at(level).expect("a plan at the level");
         decimating(&plan, &numbers, flush, seed);
         interpolating(&plan, &numbers, flush, seed);
+        beside(&plan, &numbers, flush, seed);
+    }
+}
+
+/// The promises of several signals at once: the numbers from other places on, some of them negated, so that what the rules
+/// concern comes to each signal at another time.
+fn beside(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64) {
+    let count = 2 + usize::try_from(seed >> 8 & 3).expect("a count");
+    let signals: Vec<Vec<f64>> = (0..count)
+        .map(|w| {
+            let mut signal = numbers.to_vec();
+            signal.rotate_left(7 * w % numbers.len().max(1));
+            if w % 2 == 1 {
+                for x in &mut signal {
+                    *x = -*x;
+                }
+            }
+            signal
+        })
+        .collect();
+    let points = cuts(seed, numbers.len());
+    let factor = 1_usize << plan.stages().len();
+    let new = |_| Decimator::new(plan).expect("a decimator");
+    let mut decimators: Vec<Decimator> = (0..count).map(new).collect();
+    let mut interpolators: Vec<Interpolator> = (0..count)
+        .map(|_| Interpolator::new(plan).expect("an interpolator"))
+        .collect();
+    let (mut down, mut up) = (vec![Vec::new(); count], vec![Vec::new(); count]);
+    for pair in points.windows(2) {
+        let inputs: Vec<&[f64]> = signals.iter().map(|signal| &signal[pair[0]..pair[1]]).collect();
+        let given = decimators[0].outputs(pair[1] - pair[0]);
+        let mut out = vec![vec![0.0; given]; count];
+        let mut outputs: Vec<&mut [f64]> = out.iter_mut().map(Vec::as_mut_slice).collect();
+        let written = Decimator::run_all(&mut decimators, plan, &inputs, &mut outputs, flush);
+        assert_eq!(written, given, "the outputs of several signals counted beforehand");
+        down.iter_mut()
+            .zip(&out)
+            .for_each(|(all, out)| all.extend_from_slice(out));
+        let mut out = vec![vec![0.0; (pair[1] - pair[0]) * factor]; count];
+        let mut outputs: Vec<&mut [f64]> = out.iter_mut().map(Vec::as_mut_slice).collect();
+        Interpolator::run_all(&mut interpolators, plan, &inputs, &mut outputs, flush);
+        up.iter_mut()
+            .zip(&out)
+            .for_each(|(all, out)| all.extend_from_slice(out));
+    }
+    for (signal, (down, up)) in signals.iter().zip(down.iter().zip(&up)) {
+        let mut decimator = Decimator::new(plan).expect("a decimator");
+        let mut alone = vec![0.0; decimator.outputs(signal.len())];
+        decimator.run(plan, signal, &mut alone, flush);
+        agree("decimation beside others", &alone, down);
+        let mut interpolator = Interpolator::new(plan).expect("an interpolator");
+        let mut alone = vec![0.0; signal.len() * factor];
+        interpolator.run(plan, signal, &mut alone, flush);
+        agree("interpolation beside others", &alone, up);
     }
 }
 

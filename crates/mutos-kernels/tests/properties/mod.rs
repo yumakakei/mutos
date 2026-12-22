@@ -20,6 +20,7 @@ pub mod reference;
 pub mod resample;
 
 use mutos_kernels::fft::{Complex, ComplexFft, PlanError, RealFft};
+use mutos_kernels::level::Level;
 use mutos_kernels::sum;
 
 use exact::Exact;
@@ -199,29 +200,31 @@ pub fn fft(bytes: &[u8]) {
 
 /// The complex transform of `data`, forward or inverse, held to its promises.
 fn complex_fft(data: &[Complex], inverse: bool, tame: bool) {
-    let plan = match ComplexFft::new(data.len()) {
+    let mut plan = match ComplexFft::new(data.len()) {
         Ok(plan) => plan,
         Err(PlanError::ZeroLength) if data.is_empty() => return,
         Err(error) => panic!("a plan of length {} refused: {error}", data.len()),
     };
-    let runs = [0, 1].map(|start| {
-        let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
-        let [mut re, mut im] = parts(data);
-        if inverse {
-            plan.inverse(&mut re, &mut im, &mut scratch[start..]);
-        } else {
-            plan.forward(&mut re, &mut im, &mut scratch[start..]);
+    let mut runs = Vec::new();
+    for level in Level::available() {
+        plan = plan.at(level);
+        for start in [0, 1] {
+            let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
+            let [mut re, mut im] = parts(data);
+            if inverse {
+                plan.inverse(&mut re, &mut im, &mut scratch[start..]);
+            } else {
+                plan.forward(&mut re, &mut im, &mut scratch[start..]);
+            }
+            runs.push(numbers(&re, &im));
+            assert!(
+                alike(&runs[0], &runs[runs.len() - 1]),
+                "a transform of length {} taken again, by {}, gives other numbers",
+                data.len(),
+                level.name()
+            );
         }
-        numbers(&re, &im)
-    });
-    assert!(
-        runs[0]
-            .iter()
-            .zip(&runs[1])
-            .all(|(a, b)| same(a.re, b.re) && same(a.im, b.im)),
-        "a transform of length {} taken twice gives other numbers",
-        data.len()
-    );
+    }
     if tame {
         let expected = reference::transform(data, inverse);
         let bound = plan.error_bound();
@@ -231,25 +234,27 @@ fn complex_fft(data: &[Complex], inverse: bool, tame: bool) {
 
 /// The real forward transform of `data`, held to its promises.
 fn real_forward(data: &[f64], tame: bool) {
-    let plan = match RealFft::new(data.len()) {
+    let mut plan = match RealFft::new(data.len()) {
         Ok(plan) => plan,
         Err(PlanError::ZeroLength) if data.is_empty() => return,
         Err(error) => panic!("a plan of length {} refused: {error}", data.len()),
     };
-    let runs = [0, 1].map(|start| {
-        let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
-        let [mut re, mut im] = [vec![f64::NAN; plan.bins()], vec![f64::NAN; plan.bins()]];
-        plan.forward(data, &mut re, &mut im, &mut scratch[start..]);
-        numbers(&re, &im)
-    });
-    assert!(
-        runs[0]
-            .iter()
-            .zip(&runs[1])
-            .all(|(a, b)| same(a.re, b.re) && same(a.im, b.im)),
-        "a real transform of length {} taken twice gives other numbers",
-        data.len()
-    );
+    let mut runs = Vec::new();
+    for level in Level::available() {
+        plan = plan.at(level);
+        for start in [0, 1] {
+            let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
+            let [mut re, mut im] = [vec![f64::NAN; plan.bins()], vec![f64::NAN; plan.bins()]];
+            plan.forward(data, &mut re, &mut im, &mut scratch[start..]);
+            runs.push(numbers(&re, &im));
+            assert!(
+                alike(&runs[0], &runs[runs.len() - 1]),
+                "a real transform of length {} taken again, by {}, gives other numbers",
+                data.len(),
+                level.name()
+            );
+        }
+    }
     if tame {
         let complex: Vec<Complex> = data.iter().map(|&x| Complex::new(x, 0.0)).collect();
         let expected = reference::transform(&complex, false);
@@ -265,22 +270,27 @@ fn real_forward(data: &[f64], tame: bool) {
 
 /// The real inverse transform of the bins `bins` to `length` numbers, held to its promises.
 fn real_inverse(bins: &[Complex], length: usize, tame: bool) {
-    let plan = match RealFft::new(length) {
+    let mut plan = match RealFft::new(length) {
         Ok(plan) => plan,
         Err(PlanError::ZeroLength) if length == 0 => return,
         Err(error) => panic!("a plan of length {length} refused: {error}"),
     };
     let [re, im] = parts(bins);
-    let runs = [0, 1].map(|start| {
-        let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
-        let mut output = vec![f64::NAN; length];
-        plan.inverse(&re, &im, &mut output, &mut scratch[start..]);
-        output
-    });
-    assert!(
-        runs[0].iter().zip(&runs[1]).all(|(&a, &b)| same(a, b)),
-        "a real inverse transform of length {length} taken twice gives other numbers"
-    );
+    let mut runs: Vec<Vec<f64>> = Vec::new();
+    for level in Level::available() {
+        plan = plan.at(level);
+        for start in [0, 1] {
+            let mut scratch = vec![f64::NAN; start + plan.scratch_length()];
+            let mut output = vec![f64::NAN; length];
+            plan.inverse(&re, &im, &mut output, &mut scratch[start..]);
+            runs.push(output);
+            assert!(
+                runs[0].iter().zip(&runs[runs.len() - 1]).all(|(&a, &b)| same(a, b)),
+                "a real inverse transform of length {length} taken again, by {}, gives other numbers",
+                level.name()
+            );
+        }
+    }
     if tame {
         // The spectrum that the bins stand for, the imaginary parts of bin 0 and of bin n/2 left out.
         let mut taken = bins.to_vec();
@@ -306,6 +316,12 @@ fn real_inverse(bins: &[Complex], length: usize, tame: bool) {
         let bound = plan.inverse_error_bound();
         within(&computed, &expected, bound.scale * norm(&taken) + bound.floor, length);
     }
+}
+
+/// Whether these are the same numbers, bit for bit but for what is not a number.
+#[must_use]
+pub fn alike(a: &[Complex], b: &[Complex]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a.re, b.re) && same(a.im, b.im))
 }
 
 /// Panics unless `computed` lies within `bound` of `expected`, raised by 2⁻²⁰ of itself.

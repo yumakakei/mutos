@@ -18,11 +18,13 @@ mod common;
 mod properties;
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use common::Random;
 use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::fft::turns::{cos_sin_turns, cos_sin_turns_dd, twiddles};
 use mutos_kernels::fft::{Complex, ComplexFft, PlanError, RealFft};
+use mutos_kernels::level::Level;
 use properties::reference;
 
 /// The references of the twiddles, as tests/data/twiddles.txt holds them.
@@ -173,45 +175,76 @@ fn longer_lengths() -> Vec<usize> {
     lengths
 }
 
+/// A length's plan, its reference and the inputs that it takes.
+struct Case<P> {
+    plan: P,
+    reference: reference::Reference,
+    inputs: Vec<Vec<Complex>>,
+}
+
+/// Runs `check` on each input of every length up to 300 and of the longer ones, once forward and once inverse, on all threads,
+/// one of these at a time, as one length's inputs take most of the time where its reference goes through Bluestein's
+/// algorithm. The first thread that takes an input of a length makes its case, from numbers of its own, with `plan`; the
+/// longest come first, so that the threads end at about one time.
+fn each_input<P: Send + Sync>(
+    seed: u64,
+    plan: impl Fn(usize) -> P + Sync,
+    check: impl Fn(usize, &Case<P>, &[Complex], bool) + Sync,
+) {
+    let mut lengths: Vec<usize> = (1..=300).chain(longer_lengths()).collect();
+    lengths.sort_unstable_by(|a, b| b.cmp(a));
+    let cases: Vec<OnceLock<Case<P>>> = lengths.iter().map(|_| OnceLock::new()).collect();
+    // As many inputs as `inputs` makes at most.
+    let jobs: Vec<(usize, usize, bool)> = (0..lengths.len())
+        .flat_map(|at| (0..7).flat_map(move |kind| [(at, kind, false), (at, kind, true)]))
+        .collect();
+    common::in_parallel(&jobs, |&(at, kind, inverse)| {
+        let n = lengths[at];
+        let case = cases[at].get_or_init(|| {
+            let mut random = Random::new(seed << 32 | u64::try_from(n).expect("a length"));
+            Case {
+                plan: plan(n),
+                reference: reference::Reference::new(n),
+                inputs: inputs(&mut random, n),
+            }
+        });
+        if let Some(x) = case.inputs.get(kind) {
+            check(n, case, x, inverse);
+        }
+    });
+}
+
 #[test]
 fn complex_transforms_are_within_their_bounds() {
-    let mut random = Random::new(11);
-    for n in (1..=300).chain(longer_lengths()) {
-        let plan = ComplexFft::new(n).expect("a plan");
-        let reference = reference::Reference::new(n);
+    let plan = |n| ComplexFft::new(n).expect("a plan");
+    each_input(11, plan, |n, Case { plan, reference, .. }, x, inverse| {
         let mut scratch = vec![f64::NAN; plan.scratch_length()];
-        for x in inputs(&mut random, n) {
-            for inverse in [false, true] {
-                let [mut re, mut im] = properties::parts(&x);
-                if inverse {
-                    plan.inverse(&mut re, &mut im, &mut scratch);
-                } else {
-                    plan.forward(&mut re, &mut im, &mut scratch);
-                }
-                let expected = reference.transform(&x, inverse);
-                let bound = plan.error_bound();
-                within(
-                    &properties::numbers(&re, &im),
-                    &expected,
-                    bound.scale * properties::norm(&x) + bound.floor,
-                    n,
-                );
-            }
+        let [mut re, mut im] = properties::parts(x);
+        if inverse {
+            plan.inverse(&mut re, &mut im, &mut scratch);
+        } else {
+            plan.forward(&mut re, &mut im, &mut scratch);
         }
-    }
+        let expected = reference.transform(x, inverse);
+        let bound = plan.error_bound();
+        within(
+            &properties::numbers(&re, &im),
+            &expected,
+            bound.scale * properties::norm(x) + bound.floor,
+            n,
+        );
+    });
 }
 
 #[test]
 fn real_transforms_are_within_their_bounds() {
-    let mut random = Random::new(12);
-    for n in (1..=300).chain(longer_lengths()) {
-        let plan = RealFft::new(n).expect("a plan");
-        let reference = reference::Reference::new(n);
+    let plan = |n| RealFft::new(n).expect("a plan");
+    each_input(12, plan, |n, Case { plan, reference, .. }, x, inverse| {
         let mut scratch = vec![f64::NAN; plan.scratch_length()];
         let bins = plan.bins();
-        for x in inputs(&mut random, n) {
-            // Forward, of the real parts.
-            let [real, _] = properties::parts(&x);
+        if !inverse {
+            // Of the real parts.
+            let [real, _] = properties::parts(x);
             let [mut re, mut im] = [vec![f64::NAN; bins], vec![f64::NAN; bins]];
             plan.forward(&real, &mut re, &mut im, &mut scratch);
             let complex = properties::numbers(&real, &vec![0.0; n]);
@@ -223,41 +256,136 @@ fn real_transforms_are_within_their_bounds() {
                 bound.scale * properties::norm(&complex) + bound.floor,
                 n,
             );
-
-            // Inverse, of the first bins, those of bin 0 and of bin n/2 taken as real.
-            let mut taken = x[..bins].to_vec();
-            taken[0].im = 0.0;
-            if n % 2 == 0 {
-                taken[n / 2].im = 0.0;
-            }
-            let mut spectrum = vec![Complex::ZERO; n];
-            for (k, &bin) in taken.iter().enumerate() {
-                spectrum[k] = bin;
-                if k > 0 && k < n - k {
-                    spectrum[n - k] = Complex::new(bin.re, -bin.im);
-                }
-            }
-            let mut back = vec![f64::NAN; n];
-            let [re, im] = properties::parts(&x[..bins]);
-            plan.inverse(&re, &im, &mut back, &mut scratch);
-            let computed = properties::numbers(&back, &vec![0.0; n]);
-            let expected: Vec<reference::Wide> = reference
-                .transform(&spectrum, true)
-                .into_iter()
-                .map(|w| reference::Wide {
-                    re: w.re,
-                    im: DoubleDouble::from_f64(0.0),
-                })
-                .collect();
-            let bound = plan.inverse_error_bound();
-            within(
-                &computed,
-                &expected,
-                bound.scale * properties::norm(&taken) + bound.floor,
-                n,
-            );
+            return;
         }
-    }
+        // Of the first bins, those of bin 0 and of bin n/2 taken as real.
+        let mut taken = x[..bins].to_vec();
+        taken[0].im = 0.0;
+        if n % 2 == 0 {
+            taken[n / 2].im = 0.0;
+        }
+        let mut spectrum = vec![Complex::ZERO; n];
+        for (k, &bin) in taken.iter().enumerate() {
+            spectrum[k] = bin;
+            if k > 0 && k < n - k {
+                spectrum[n - k] = Complex::new(bin.re, -bin.im);
+            }
+        }
+        let mut back = vec![f64::NAN; n];
+        let [re, im] = properties::parts(&x[..bins]);
+        plan.inverse(&re, &im, &mut back, &mut scratch);
+        let computed = properties::numbers(&back, &vec![0.0; n]);
+        let expected: Vec<reference::Wide> = reference
+            .transform(&spectrum, true)
+            .into_iter()
+            .map(|w| reference::Wide {
+                re: w.re,
+                im: DoubleDouble::from_f64(0.0),
+            })
+            .collect();
+        let bound = plan.inverse_error_bound();
+        within(
+            &computed,
+            &expected,
+            bound.scale * properties::norm(&taken) + bound.floor,
+            n,
+        );
+    });
+}
+
+/// Every length up to one that all radices of the kernels share, and longer ones by each.
+fn lengths_by_every_kernel() -> impl Iterator<Item = usize> {
+    let longer = [1152, 1280, 1344, 1536, 1792, 1920, 2048, 3584, 4096, 5120, 6144, 8192];
+    (1..=1100).chain(longer)
+}
+
+/// Numbers with room around them, from the start of a cache line or `beyond` numbers after one, and where they start.
+fn with_room(numbers: &[f64], beyond: usize) -> (usize, Vec<f64>) {
+    let mut room = vec![7.0; numbers.len() + 24];
+    let start = room.as_ptr().align_offset(64) + beyond;
+    room[start..start + numbers.len()].copy_from_slice(numbers);
+    (start, room)
+}
+
+/// The numbers, once nothing has been written around them.
+fn out_of_room((start, room): &(usize, Vec<f64>), length: usize) -> &[f64] {
+    let around = room[..*start].iter().chain(&room[start + length..]);
+    assert!(
+        around.into_iter().all(|other| other.to_bits() == 7.0f64.to_bits()),
+        "written beyond the {length} numbers"
+    );
+    &room[*start..*start + length]
+}
+
+#[test]
+fn every_level_gives_the_same_bits() {
+    let lengths: Vec<usize> = lengths_by_every_kernel().collect();
+    common::in_parallel(&lengths, |&n| {
+        let mut random = Random::new(15 << 32 | u64::try_from(n).expect("a length"));
+        let mut plan = ComplexFft::new(n).expect("a plan");
+        let input: Vec<Complex> = (0..n).map(|_| Complex::new(random.signed(), random.signed())).collect();
+        let mut first = None;
+        for level in Level::available() {
+            plan = plan.at(level);
+            assert_eq!(plan.level(), level);
+            // From the start of a cache line, which lets the stages take the numbers' own places in turn with the scratch
+            // buffer, and from others.
+            for beyond in [0, 3] {
+                let mut scratch = vec![f64::NAN; beyond + plan.scratch_length()];
+                let mut parts = properties::parts(&input).map(|part| with_room(&part, beyond));
+                let [re, im] = parts.each_mut().map(|(start, room)| &mut room[*start..*start + n]);
+                plan.forward(re, im, &mut scratch[beyond..]);
+                let [re, im] = parts.each_ref().map(|part| out_of_room(part, n));
+                let output = properties::numbers(re, im);
+                let first = first.get_or_insert_with(|| output.clone());
+                assert!(properties::alike(&output, first), "length {n} by {}", level.name());
+            }
+        }
+    });
+}
+
+#[test]
+fn every_level_gives_the_same_bits_of_real_numbers() {
+    let lengths: Vec<usize> = lengths_by_every_kernel().map(|half| 2 * half).collect();
+    common::in_parallel(&lengths, |&n| {
+        let mut random = Random::new(16 << 32 | u64::try_from(n).expect("a length"));
+        let mut plan = RealFft::new(n).expect("a plan");
+        let bins = plan.bins();
+        let mut noise = |length: usize| -> Vec<f64> { (0..length).map(|_| random.signed()).collect() };
+        let (input, spectrum) = (noise(n), [noise(bins), noise(bins)]);
+        let mut first = None;
+        for level in Level::available() {
+            plan = plan.at(level);
+            assert_eq!(plan.level(), level);
+            for beyond in [0, 3] {
+                let mut scratch = vec![f64::NAN; beyond + plan.scratch_length()];
+                let (from, input) = with_room(&input, beyond);
+                let mut parts = [0, 1].map(|_| with_room(&vec![f64::NAN; bins], beyond));
+                let [re, im] = parts.each_mut().map(|(start, room)| &mut room[*start..*start + bins]);
+                plan.forward(&input[from..from + n], re, im, &mut scratch[beyond..]);
+                let mut output = with_room(&vec![f64::NAN; n], beyond);
+                let [re, im] = spectrum.each_ref().map(|part| with_room(part, beyond));
+                plan.inverse(
+                    &re.1[re.0..re.0 + bins],
+                    &im.1[im.0..im.0 + bins],
+                    &mut output.1[output.0..output.0 + n],
+                    &mut scratch[beyond..],
+                );
+                let made = [
+                    out_of_room(&parts[0], bins),
+                    out_of_room(&parts[1], bins),
+                    out_of_room(&output, n),
+                ]
+                .concat();
+                let first = first.get_or_insert_with(|| made.clone());
+                assert!(
+                    made.iter().zip(&*first).all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "length {n} by {}",
+                    level.name()
+                );
+            }
+        }
+    });
 }
 
 /// Panics unless `computed` lies within `bound` of `expected`, raised by 2⁻²⁰ of itself for the

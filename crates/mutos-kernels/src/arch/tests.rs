@@ -9,12 +9,17 @@
 //! That the kernels take what they are for: where they leave the samples to the portable form for nothing, the
 //! results are the same and the time alone tells, so that the tests of the results do not. And that they
 //! leave them where a rule for the states has work to do. The kernels of the windowed halfbands, of which there
-//! is one for each number of vectors, are compared with the plain sums for every one of them.
+//! is one for each number of vectors, are compared with the plain sums for every one of them. The kernels of the
+//! transforms give the bits of the portable form.
+//!
+//! Every kernel that runs here has to give its caller's registers back (`set::run`).
 
-use super::{Cascade, Signals, Windowed, paths};
+use super::{Cascade, Paths, Rows, Signals, Windowed};
+use crate::fft::{ComplexFft, RealFft};
 use crate::flush::{Flush, Nonfinite};
 use crate::iir::{Section, Structure};
 use crate::level::Level;
+use crate::scratch::Scratch;
 
 const USUAL: Flush = Flush {
     below: f64::from_bits((1023 - 500) << 52),
@@ -138,17 +143,30 @@ fn several<const W: usize>(kernels: &Signals, states: &mut [Vec<[f64; 4]>], inpu
     stands
 }
 
-/// Checks the kernels for W signals of cascades of every number of sections, in a structure at a level that has them.
-fn take_several<const W: usize>(level: Level, structure: Structure) {
+/// Checks the kernels for W signals of cascades of every number of sections, at most `most` of them side by side, in a
+/// structure at a level that has them.
+fn take_several<const W: usize>(level: Level, structure: Structure, most: usize) {
     // All sections of the second order, and some of the first, whose second state stays 0.
     for (count, some) in (1..=17).flat_map(|count| [(count, false), (count, true)]) {
         let sections = (0..count).map(|index| section(if some { index } else { 3 * index }));
         let coefficients: Vec<_> = sections.map(|section| structure.coefficients(&section)).collect();
-        let what = format!("{structure:?} of {count} sections for {W} signals at {}", level.name());
-        let Some(kernels) = Signals::new(level, structure, W, &coefficients).expect("a layout") else {
+        let what = format!(
+            "{structure:?} of {count} sections, at most {most} side by side, for {W} signals at {}",
+            level.name()
+        );
+        let Some(kernels) = Signals::new(level, structure, W, most, &coefficients).expect("a layout") else {
             assert!(level.set().signals(structure, W, count).is_none(), "{what}: no kernels");
             continue;
         };
+        assert!(
+            (0..kernels.groups()).all(|group| kernels.sections(group).len() <= most),
+            "{what}"
+        );
+        // One section of two signals takes less time one after another in blocks of so few samples.
+        assert!(
+            most > 4 || count == 1 || kernels.serves(16),
+            "{what}: blocks of 16 samples"
+        );
         let all = vec![[true; W]; kernels.groups()];
         let noise: Vec<Vec<f64>> = (0..W).map(|w| noise(600)[w..].to_vec()).collect();
         let first = |length: usize| noise.iter().map(|noise| noise[..length].to_vec()).collect::<Vec<_>>();
@@ -207,10 +225,12 @@ fn the_kernels_of_several_signals_take_noise_and_silence() {
                 let there = level.set().signals(structure, signals, 1).is_some();
                 let wanted = level != Level::PORTABLE && signals <= widest(level);
                 assert_eq!(there, wanted, "{signals} signals at {}", level.name());
-                match signals {
-                    _ if !there => {}
-                    2 => take_several::<2>(level, structure),
-                    _ => take_several::<4>(level, structure),
+                for most in [Signals::SECTIONS, 4] {
+                    match signals {
+                        _ if !there => {}
+                        2 => take_several::<2>(level, structure, most),
+                        _ => take_several::<4>(level, structure, most),
+                    }
                 }
             }
         }
@@ -220,7 +240,7 @@ fn the_kernels_of_several_signals_take_noise_and_silence() {
 /// The most signals that this level's kernels run side by side.
 fn widest(level: Level) -> usize {
     match level.name() {
-        "avx512" | "avx512-halves" | "avx512-slowed" | "avx2" => 4,
+        "avx512" | "avx512-halves" | "avx512vl" | "avx2" => 4,
         _ => 2,
     }
 }
@@ -236,53 +256,159 @@ fn plain(coefficients: &[f64], first: usize, states: &mut [[f64; 2]], pairs: &mu
     }
 }
 
+/// The outputs of each signal that stand, and its next states.
+type Made = Vec<Option<(Vec<f64>, Vec<[f64; 2]>)>>;
+
+/// W signals through both paths of a stage, decimating or interpolating, from these states, of a signal that has any. The
+/// first input of each two of a decimating stage is `pending` or not.
+fn through<const W: usize>(
+    kernels: &Paths,
+    down: Option<bool>,
+    states: &[Option<Vec<[f64; 2]>>],
+    pairs: &[Vec<[f64; 2]>],
+) -> Option<Made> {
+    let mut nexts: Vec<Vec<[f64; 2]>> = states
+        .iter()
+        .map(|now| vec![[1.0; 2]; now.as_ref().map_or(0, Vec::len)])
+        .collect();
+    let mut held = states.iter().zip(&mut nexts);
+    let mut rows: [Option<Rows<'_>>; W] = core::array::from_fn(|_| {
+        let (now, next) = held.next().expect("the states of a signal");
+        now.as_deref().map(|now| Rows { now, next })
+    });
+    let count = pairs[0].len();
+    let mut out = vec![vec![1.0; if down.is_some() { count } else { 2 * count }]; W];
+    let mut given = out.iter_mut().map(Vec::as_mut_slice);
+    let mut outputs: [&mut [f64]; W] = core::array::from_fn(|_| given.next().expect("the outputs of a signal"));
+    let stands = if let Some(pending) = down {
+        let from = usize::from(pending);
+        let inputs: [&[f64]; W] = core::array::from_fn(|w| &pairs[w].as_flattened()[from..]);
+        let pending = pending.then(|| core::array::from_fn(|w| pairs[w][0][0]));
+        let mut rooms = [const { Scratch::<600>::new() }; W];
+        let rooms = rooms.each_mut().map(Scratch::room);
+        kernels.down(&mut rows, pending, &inputs, rooms, &mut outputs, USUAL)?
+    } else {
+        // Both paths take each input.
+        let single = |pairs: &Vec<[f64; 2]>| pairs.iter().map(|pair| pair[0]).collect::<Vec<_>>();
+        let singles: Vec<Vec<f64>> = pairs.iter().map(single).collect();
+        let inputs: [&[f64]; W] = core::array::from_fn(|w| singles[w].as_slice());
+        let mut outputs = outputs.map(|outputs| outputs.as_chunks_mut().0);
+        kernels.up(&mut rows, &inputs, &mut outputs, USUAL)?
+    };
+    let each = out.into_iter().zip(nexts).zip(stands);
+    Some(each.map(|(made, stands)| stands.then_some(made)).collect())
+}
+
+/// Checks the kernels of the paths for W signals at a level that has them, for as many sections as three passes take.
+fn take_paths<const W: usize>(level: Level) {
+    let ways = [Some(true), Some(false), None];
+    for (count, down) in (1..=26_u32).flat_map(|count| ways.map(|down| (count, down))) {
+        let coefficients: Vec<f64> = (1..=count).map(|c| f64::from(c) / f64::from(count + 1)).collect();
+        let what = format!("{count} sections of {W} signals, down {down:?}, at {}", level.name());
+        let kernels = Paths::new(level, &coefficients).expect("a layout").expect("kernels");
+        let first = usize::from(down.is_some());
+        let rest = vec![[0.0; 2]; coefficients.len().div_ceil(2) + 1];
+        let mut rows = vec![Some(rest.clone()); W];
+        let mut states = vec![vec![[0.0; 2]; coefficients.len()]; W];
+        // The plain states of the sections in turn, those of path 0 in even places, as rows.
+        let as_rows = |states: &[[f64; 2]]| {
+            let mut rows = rest.clone();
+            for (index, &[x1, y1]) in states.iter().enumerate() {
+                let (level, lane) = (index / 2, (index % 2) ^ first);
+                (rows[level][lane], rows[level + 1][lane]) = (x1, y1);
+            }
+            rows
+        };
+        let input = |length: usize| -> Vec<Vec<[f64; 2]>> {
+            let noise = noise(2 * length + 10 * W);
+            let signal = |w: usize| {
+                let mut pairs = noise[10 * w..][..2 * length].as_chunks::<2>().0.to_vec();
+                if down.is_none() {
+                    for pair in &mut pairs {
+                        pair[1] = pair[0];
+                    }
+                }
+                pairs
+            };
+            (0..W).map(signal).collect()
+        };
+        for length in [6, 7, 25, 63, 256] {
+            let pairs = input(length);
+            let made = through::<W>(&kernels, down, &rows, &pairs).expect("a kernel");
+            for (w, (made, mut wanted)) in made.into_iter().zip(pairs).enumerate() {
+                plain(&coefficients, first, &mut states[w], &mut wanted);
+                let (made, next) = made.expect("outputs");
+                let wanted: Vec<f64> = if down.is_some() {
+                    wanted.iter().map(|&[a, b]| 0.5_f64.mul_add(b, 0.5 * a)).collect()
+                } else {
+                    wanted.into_flattened()
+                };
+                assert!(made == wanted, "{what}: signal {w} over {length} pairs");
+                assert!(
+                    next == as_rows(&states[w]),
+                    "{what}: the states of signal {w} after {length}"
+                );
+                rows[w] = Some(next);
+            }
+        }
+        // Silence from rest, beside noise.
+        let mut pairs = input(100);
+        pairs[W - 1].fill([0.0; 2]);
+        let made = through::<W>(&kernels, down, &vec![Some(rest.clone()); W], &pairs).expect("a kernel");
+        assert!(made.iter().all(Option::is_some), "{what} beside silence");
+        let (silence, next) = made[W - 1].as_ref().expect("outputs");
+        assert!(
+            silence.iter().chain(next.as_flattened()).all(|&x| x == 0.0),
+            "{what}: silence"
+        );
+        // A state below the threshold, one that is no number, and a signal that has no states for the kernels, beside others,
+        // which go on.
+        let pairs = input(100);
+        for value in [Some(1e-200), Some(f64::NAN), None] {
+            let mut held = rows.clone();
+            if let (Some(value), Some(rows)) = (value, &mut held[W - 1]) {
+                rows[1][first] = value;
+            } else {
+                held[W - 1] = None;
+            }
+            let made = through::<W>(&kernels, down, &held, &pairs).expect("a kernel");
+            let stands = made.iter().map(Option::is_some);
+            assert!(
+                stands.eq((0..W).map(|w| w != W - 1)),
+                "{what} from a state of {value:?}"
+            );
+        }
+        // Fewer pairs than the levels that lie a pair apart, or as many as go one after another.
+        let made = through::<W>(&kernels, down, &rows, &input(1));
+        assert!(count > 2 || made.is_some(), "{what} over one pair");
+    }
+}
+
 #[test]
 fn the_kernels_of_the_paths_take_noise_and_silence() {
     for level in Level::available() {
-        for count in 1..=17_u32 {
-            let coefficients: Vec<f64> = (1..=count).map(|c| f64::from(c) / f64::from(count + 1)).collect();
-            for first in 0..2 {
-                let what = format!("{count} sections, path {first} first, at {}", level.name());
-                let mut sections = vec![[0.0; 4]; coefficients.len()];
-                let mut states = vec![[0.0; 2]; coefficients.len()];
-                let kernels = level != Level::PORTABLE;
-                for length in [2, 63, 256] {
-                    let mut pairs = noise(2 * length);
-                    let pairs = pairs.as_chunks_mut::<2>().0;
-                    let mut wanted = pairs.to_vec();
-                    plain(&coefficients, first, &mut states, &mut wanted);
-                    let taken = paths(level, &coefficients, first, &mut sections, pairs, USUAL);
-                    assert_eq!(taken, kernels, "{what} on {length} pairs");
-                    assert!(
-                        !taken || pairs == wanted,
-                        "{what} on {length} pairs is the plain recursion"
-                    );
-                    if taken {
-                        // The sections are path 0's, those of even place, and then path 1's.
-                        let order = (0..sections.len()).step_by(2).chain((1..sections.len()).step_by(2));
-                        let held = sections.iter().map(|&[x1, y1, ..]| [x1, y1]);
-                        assert!(held.eq(order.map(|index| states[index])), "{what}: the states");
-                    }
-                }
-                let mut silence = [[0.0; 2]; 100];
-                sections.fill([0.0; 4]);
-                let taken = paths(level, &coefficients, first, &mut sections, &mut silence, USUAL);
-                assert_eq!(taken, kernels, "{what} on silence");
-                assert!(silence.as_flattened().iter().all(|&x| x == 0.0), "{what} on silence");
-                // A state below the threshold.
-                sections[0][1] = 1e-200;
-                let before = sections.clone();
-                let mut pairs = noise(128);
-                let taken = paths(
-                    level,
-                    &coefficients,
-                    first,
-                    &mut sections,
-                    pairs.as_chunks_mut().0,
-                    USUAL,
-                );
-                assert!(!taken && sections == before, "{what} from a small state");
-            }
+        let there = [1, 2, 4].map(|signals| level.set().paths(signals).is_some());
+        let wanted = match level.name() {
+            "portable" => [false; 3],
+            "avx2" | "avx512vl" | "avx512-halves" => [true, true, false],
+            "avx512" => [true; 3],
+            _ => [true, false, false],
+        };
+        assert_eq!(there, wanted, "one signal, two and four at {}", level.name());
+        assert_eq!(
+            Paths::new(level, &[0.5]).expect("a layout").is_some(),
+            there[0],
+            "a layout at {}",
+            level.name()
+        );
+        if there[0] {
+            take_paths::<1>(level);
+        }
+        if there[1] {
+            take_paths::<2>(level);
+        }
+        if there[2] {
+            take_paths::<4>(level);
         }
     }
 }
@@ -351,6 +477,34 @@ fn the_kernels_of_the_windowed_stages_give_the_plain_sums() {
                     .collect();
                 assert!(same(&out, &plain), "up by {what}");
             }
+        }
+    }
+}
+
+#[test]
+fn the_kernels_of_the_transforms_give_the_portable_bits() {
+    // Through every radix that a kernel is for, and few enough butterflies that some run twice.
+    for n in [
+        16, 24, 32, 40, 48, 64, 72, 88, 96, 120, 128, 160, 240, 256, 480, 512, 1024, 1920,
+    ] {
+        let (mut complex, mut real) = (
+            ComplexFft::new(n).expect("a plan"),
+            RealFft::new(2 * n).expect("a plan"),
+        );
+        let input = noise(2 * n);
+        let mut first = None;
+        for level in Level::available() {
+            (complex, real) = (complex.at(level), real.at(level));
+            let mut scratch = vec![0.0; complex.scratch_length().max(real.scratch_length())];
+            let mut made = input.clone();
+            let (re, im) = made.split_at_mut(n);
+            complex.forward(re, im, &mut scratch);
+            let (mut re, mut im, mut back) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; 2 * n]);
+            real.forward(&input, &mut re, &mut im, &mut scratch);
+            real.inverse(&re, &im, &mut back, &mut scratch);
+            let made = [made, re, im, back].concat();
+            let first = first.get_or_insert_with(|| made.clone());
+            assert!(same(&made, first), "length {n} by {}", level.name());
         }
     }
 }

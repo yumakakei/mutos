@@ -36,6 +36,8 @@ use std::fmt;
 
 pub use real::RealFft;
 
+use crate::level::Level;
+
 /// The unit of rounding of binary64, u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
 
@@ -116,6 +118,7 @@ pub struct ComplexFft {
     form: Form,
     /// The bound of its error.
     bound: ErrorBound,
+    level: Level,
 }
 
 /// How a complex transform is computed.
@@ -151,7 +154,30 @@ impl ComplexFft {
             Form::Mixed(plan) => plan.bound(),
             Form::Bluestein(plan) => plan.bound(),
         };
-        Ok(Self { form, bound })
+        let plan = Self {
+            form,
+            bound,
+            level: Level::PORTABLE,
+        };
+        Ok(plan.at(Level::best()))
+    }
+
+    /// The plan of the same transform for another level of instruction set, which gives the same bits, as every level takes
+    /// the same operations.
+    #[must_use]
+    pub fn at(mut self, level: Level) -> Self {
+        match &mut self.form {
+            Form::Mixed(plan) => plan.set(level),
+            Form::Bluestein(plan) => plan.set(level),
+        }
+        self.level = level;
+        self
+    }
+
+    /// The level of instruction set that the plan is for.
+    #[must_use]
+    pub fn level(&self) -> Level {
+        self.level
     }
 
     /// The length of the transform.
@@ -211,6 +237,20 @@ impl ComplexFft {
             Form::Mixed(plan) => plan.run(re, im, scratch),
             Form::Bluestein(plan) => plan.run(re, im, scratch),
         }
+    }
+
+    /// The forward transform of the numbers whose real and imaginary parts are the `pairs`, in turn, into re + i·im, of the
+    /// plan's length each.
+    fn forward_pairs(&self, pairs: &[f64], re: &mut [f64], im: &mut [f64], scratch: &mut [f64]) {
+        if let Form::Mixed(plan) = &self.form
+            && plan.run_pairs(pairs, re, im, scratch)
+        {
+            return;
+        }
+        for (&[real, imaginary], (re, im)) in pairs.as_chunks::<2>().0.iter().zip(re.iter_mut().zip(&mut *im)) {
+            (*re, *im) = (real, imaginary);
+        }
+        self.forward(re, im, scratch);
     }
 
     /// The inverse transform of the numbers re + i·im, in place, not normalized: the forward one

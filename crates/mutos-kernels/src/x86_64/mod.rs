@@ -9,17 +9,31 @@
 //! The kernels for x86-64: functions of `extern "sysv64"`, the same on every system.
 
 #[macro_use]
+mod allpasses;
+#[macro_use]
+mod butterflies;
+// After the macro of the instructions on vectors, which it takes.
+#[macro_use]
+#[path = "bins.rs"]
+mod real_bins;
+#[macro_use]
 mod halfbands;
 #[macro_use]
 mod signals;
 mod avx2;
 mod avx512;
 mod avx512vl;
+#[cfg(not(test))]
+mod run;
+#[cfg(test)]
+#[path = "run_checked.rs"]
+mod run;
 mod side_by_side;
 mod wide;
 
-use super::{cascade, paths, signals as several, windowed};
+use super::{bins, cascade, paths, signals as several, stages, windowed};
 use crate::iir::Structure;
+pub use run::run;
 use wide::Wide;
 
 /// A kernel, which takes what it goes by from memory.
@@ -33,12 +47,12 @@ pub enum Set {
     Avx2,
     /// x86-64-v4's AVX-512 F, BW, CD, DQ and VL besides, for processors that gain by vectors of 512 bits.
     Avx512,
-    /// The same instructions, for processors on which such vectors do no more arithmetic in a cycle than those of 256
-    /// bits ([`Wide::Halves`]): vectors of 256 bits for the recursive filters, as far as the registers go.
+    /// The same instructions, for processors that run such vectors in halves ([`Wide::Halves`]): vectors of 256 bits for
+    /// the recursive filters, as far as the registers go.
     Avx512Halves,
-    /// The same instructions, for processors whose clock falls for vectors of 512 bits ([`Wide::Slowed`]): such vectors
-    /// where most of what a kernel works on stays in registers, and AVX2's kernels elsewhere.
-    Avx512Slowed,
+    /// The same instructions and their 32 registers on vectors of 256 bits alone, for processors on which those of 512
+    /// have a price ([`Wide::Dear`]).
+    Avx512Vl,
 }
 
 impl Set {
@@ -65,23 +79,23 @@ impl Set {
             Some(Wide::Whole) => &[
                 Self::Portable,
                 Self::Avx2,
+                Self::Avx512Vl,
                 Self::Avx512Halves,
-                Self::Avx512Slowed,
                 Self::Avx512,
             ],
             Some(Wide::Halves) => &[
                 Self::Portable,
                 Self::Avx2,
-                Self::Avx512Slowed,
+                Self::Avx512Vl,
                 Self::Avx512,
                 Self::Avx512Halves,
             ],
-            Some(Wide::Slowed) => &[
+            Some(Wide::Dear) => &[
                 Self::Portable,
                 Self::Avx2,
                 Self::Avx512Halves,
                 Self::Avx512,
-                Self::Avx512Slowed,
+                Self::Avx512Vl,
             ],
         }
     }
@@ -93,7 +107,27 @@ impl Set {
             Self::Avx2 => "avx2",
             Self::Avx512 => "avx512",
             Self::Avx512Halves => "avx512-halves",
-            Self::Avx512Slowed => "avx512-slowed",
+            Self::Avx512Vl => "avx512vl",
+        }
+    }
+
+    /// The kernels of the complex transform's stages.
+    pub fn stages(self) -> Option<&'static stages::Kernels> {
+        match self {
+            Self::Portable => None,
+            Self::Avx2 => Some(&avx2::STAGES),
+            Self::Avx512Vl => Some(&avx512vl::STAGES),
+            Self::Avx512 => Some(&avx512::STAGES),
+            Self::Avx512Halves => Some(&avx512::STAGES_IN_HALVES),
+        }
+    }
+
+    /// The kernels of the real transform's own steps, where they take less time than the portable forms.
+    pub fn bins(self) -> Option<&'static bins::Kernels> {
+        match self {
+            Self::Portable | Self::Avx2 | Self::Avx512Vl => None,
+            Self::Avx512 => Some(&avx512::BINS),
+            Self::Avx512Halves => Some(&avx512::BINS_IN_HALVES),
         }
     }
 
@@ -101,23 +135,34 @@ impl Set {
     pub fn windowed(self, taps: usize) -> Option<windowed::Kernels> {
         match self {
             Self::Portable => None,
-            Self::Avx2 => avx2::windowed(taps),
+            Self::Avx2 | Self::Avx512Vl => avx2::windowed(taps),
             Self::Avx512 | Self::Avx512Halves => avx512::windowed(taps),
-            Self::Avx512Slowed => avx512::windowed_by_few_reads(taps),
         }
     }
 
-    /// The kernels of the two paths of an elliptic halfband stage, AVX2's for all: more lanes would not make
-    /// a section wait less for its own last output.
-    pub fn paths(self) -> Option<&'static paths::Kernels> {
-        (self != Self::Portable).then_some(&avx2::PATHS)
+    /// The kernels of the two paths of an elliptic halfband stage for this many signals side by side, where they take
+    /// less time than those for fewer.
+    pub fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
+        match (self, signals) {
+            (Self::Portable, _) => None,
+            (_, 1) => Some(&avx2::PATHS[0]),
+            (Self::Avx2, 2) => Some(&avx2::PATHS[1]),
+            (_, 2) => Some(&avx512vl::PATHS),
+            (Self::Avx512, 4) => Some(&avx512::PATHS),
+            _ => None,
+        }
+    }
+
+    /// The kernel of the outputs of a decimating elliptic stage from the pairs of its paths' outputs.
+    pub fn halves(self) -> Option<Kernel<paths::Halves>> {
+        (self != Self::Portable).then_some(avx2::halves)
     }
 
     /// The kernels of the sections of a cascade.
     pub fn cascade(self, structure: Structure) -> Option<cascade::Kernels> {
         match self {
             Self::Portable => None,
-            Self::Avx2 | Self::Avx512Halves | Self::Avx512Slowed => Some(avx2::cascade(structure)),
+            Self::Avx2 | Self::Avx512Halves | Self::Avx512Vl => Some(avx2::cascade(structure)),
             Self::Avx512 => Some(avx512::cascade(structure)),
         }
     }
@@ -125,12 +170,14 @@ impl Set {
     /// The kernels of the sections of a cascade of so many for this many signals side by side, where they take less
     /// time than those for fewer.
     pub fn signals(self, structure: Structure, signals: usize, sections: usize) -> Option<several::Kernels> {
-        // For AVX-512, vectors of 256 bits serve where one of them has room for all sections, or up to four of them
-        // where vectors of 512 bits do no more arithmetic.
+        // How many sections vectors of 256 bits serve before those of 512: as many as go into one of them, or into four
+        // where a vector of 512 bits does no more arithmetic; and as many as go into two where that takes less time.
         let narrow = match self {
             Self::Portable => return None,
             Self::Avx2 => return avx2::signals(structure, signals, sections),
-            Self::Avx512 | Self::Avx512Slowed => 4 / signals,
+            Self::Avx512Vl => return avx512vl::signals(structure, signals),
+            Self::Avx512 if structure == Structure::TransposedII => 2,
+            Self::Avx512 => 4 / signals,
             Self::Avx512Halves => 16 / signals,
         };
         let (narrower, wider) = (
@@ -158,7 +205,7 @@ mod tests {
             (true, None, Set::Avx2),
             (true, Some(Wide::Whole), Set::Avx512),
             (true, Some(Wide::Halves), Set::Avx512Halves),
-            (true, Some(Wide::Slowed), Set::Avx512Slowed),
+            (true, Some(Wide::Dear), Set::Avx512Vl),
         ] {
             let sets = Set::preferred(v3, v4);
             assert_eq!(sets.first(), Some(&Set::Portable), "the reference comes first");

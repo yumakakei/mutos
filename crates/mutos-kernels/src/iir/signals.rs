@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use super::run::{Filter, plain};
-use super::{Plan, SIDE_BY_SIDE};
+use super::{MOST, Plan, SIDE_BY_SIDE};
 use crate::arch;
 use crate::cascade::{CHUNK, Rules};
 use crate::flush::Flush;
@@ -77,26 +77,34 @@ impl Plan {
     /// The kernels for the next signals of this length where so many are left, and how many these take: the fewest
     /// that take them all, or else the most, but none of which half the lanes or more would hold no signal; none
     /// where one signal at a time takes less time.
-    fn side_by_side(&self, left: usize, length: usize) -> Option<(usize, &arch::Signals)> {
-        let mut taken: Option<(usize, &arch::Signals)> = None;
-        for (width, kernels) in SIDE_BY_SIDE.into_iter().zip(&self.several) {
+    fn side_by_side(&self, left: usize, length: usize) -> Option<(usize, &Layouts)> {
+        let mut taken: Option<(usize, &Layouts)> = None;
+        for (width, layouts) in SIDE_BY_SIDE.into_iter().zip(&self.several) {
             if width < 2 * left
                 && taken.is_none_or(|(width, _)| width < left)
-                && let Some(kernels) = kernels.as_ref().filter(|kernels| kernels.serves(length.min(CHUNK)))
+                && serving(layouts, length.min(CHUNK)).is_some()
             {
-                taken = Some((width, kernels));
+                taken = Some((width, layouts));
             }
         }
         taken
     }
 }
 
-/// At most W signals through the plan's sections by the kernels for W, which serve the first [`CHUNK`] samples, or
-/// all where there are fewer.
+/// The kernels for one number of signals, with as many sections side by side as [`MOST`] has.
+type Layouts = [Option<arch::Signals>; MOST.len()];
+
+/// The first of these that serves blocks of so many samples.
+fn serving(layouts: &Layouts, samples: usize) -> Option<&arch::Signals> {
+    layouts.iter().flatten().find(|kernels| kernels.serves(samples))
+}
+
+/// At most W signals through the plan's sections by the kernels for W, some of which serve the first [`CHUNK`] samples,
+/// or all where there are fewer.
 fn beside<const W: usize>(
     filters: &mut [Filter],
     plan: &Plan,
-    kernels: &arch::Signals,
+    layouts: &Layouts,
     inputs: &[&[f64]],
     outputs: &mut [&mut [f64]],
     flush: Flush,
@@ -107,12 +115,14 @@ fn beside<const W: usize>(
     let length = inputs[0].len();
     for from in (0..length).step_by(CHUNK) {
         let chunk = from..length.min(from + CHUNK);
-        if !kernels.serves(chunk.len()) {
+        let Some(kernels) = serving(layouts, chunk.len()) else {
             // The last samples, too few for the kernels to take less time.
             for ((filter, input), output) in filters.iter_mut().zip(inputs).zip(&mut *outputs) {
                 filter.run(plan, &input[chunk.clone()], &mut output[chunk.clone()], flush);
             }
-        } else if filters.len() == W && kernels.groups() == 1 {
+            continue;
+        };
+        if filters.len() == W && kernels.groups() == 1 {
             let inputs: [&[f64]; W] = core::array::from_fn(|w| &inputs[w][chunk.clone()]);
             let mut given = outputs.iter_mut().map(|output| &mut output[chunk.clone()]);
             let mut outputs: [&mut [f64]; W] = core::array::from_fn(|_| given.next().unwrap_or_default());

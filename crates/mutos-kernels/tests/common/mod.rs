@@ -15,6 +15,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// SplitMix64 (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA
 /// 2014): the same numbers from the same seed on every machine, so that a test that fails fails
@@ -64,6 +65,23 @@ impl Random {
         let size = (1.0 + self.uniform()) * 2.0f64.powi(low + offset);
         if self.next_u64() & 1 == 0 { size } else { -size }
     }
+}
+
+/// Runs `work` on each of the items, on as many threads as the machine has, each taking the next item that none has taken:
+/// the tests that go through many lengths or designs take a fraction of their time, under an emulator above all. A panic on
+/// one of the threads fails the test, its message written as it comes.
+pub fn in_parallel<T: Sync>(items: &[T], work: impl Fn(&T) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(items.len()) {
+            scope.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    work(item);
+                }
+            });
+        }
+    });
 }
 
 thread_local! {

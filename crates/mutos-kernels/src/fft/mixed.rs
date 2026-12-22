@@ -20,6 +20,11 @@
 //! radix of 8, 7 or 5, 4 for one of 4 or 3, 2 for 2, and 1 for a greater prime. Every operation runs
 //! in each lane of a block alike, so that the vectors change no result.
 //!
+//! Blocks of 8 go through the kernels in assembly (`arch::Stages`) where the plan's level has one for the radix, by
+//! the same operations. They may also lie in the caller's own arrays, half of them in each: where a stage of an even
+//! radix takes them from there, a transform goes back and forth between these and one buffer rather than two, and more
+//! of its numbers stay in the cache.
+//!
 //! Each stage errs by at most η of its output's 2-norm: the twiddles' products, which the first
 //! stage has none of, by 2u + μ(1 + 2u), μ = u·(1 + 2⁻⁴⁰) the error of a twiddle, and the butterfly
 //! by c(R)·u, c(R) = 1, 2 and 4.615715 for radices 2, 4 and 8, 4.163332, 5.774946 and 7.399778 for
@@ -32,7 +37,9 @@ use std::collections::TryReserveError;
 use super::stages::{self, Block, Eight, Four, Odd, Prime, Radix, Two};
 use super::{ErrorBound, MU, TINY, U, raised, turns};
 use crate::aligned::{self, LINE, Table};
+use crate::arch;
 use crate::dd::exact_f64;
+use crate::level::Level;
 
 /// How many numbers lie between the two buffers of the stages, nine cache lines: a processor that
 /// finds an earlier write by the last 12 bits of its address takes a write at the same place of a
@@ -142,6 +149,8 @@ pub struct Mixed {
     epsilon: f64,
     /// The bound of what underflow adds.
     floor: f64,
+    /// The kernels of the stages, for blocks of 8, where the plan's level has some.
+    kernels: Option<arch::Stages>,
 }
 
 /// One stage of radix R, taking the transforms of a span L to those of L·R.
@@ -149,6 +158,9 @@ pub struct Mixed {
 struct Stage {
     /// R.
     radix: usize,
+    /// How many blocks of each input a group takes, and how many groups there are.
+    span: usize,
+    groups: usize,
     /// e^(−2πi·sb/(L·R)) for b from 0 to L − 1, a block for as many of them as a block of the numbers
     /// holds, and s from 1 to R − 1, s the faster.
     twiddles: Table,
@@ -182,6 +194,8 @@ impl Mixed {
             });
             stages.push(Stage {
                 radix,
+                span: span / used,
+                groups,
                 twiddles: Table::new(2 * (radix - 1) * (span / used) * width, numbers)?,
                 roots: roots(radix)?,
             });
@@ -207,7 +221,13 @@ impl Mixed {
             scratch: LINE - 1 + buffers + 2 * width * spare,
             epsilon,
             floor,
+            kernels: None,
         })
+    }
+
+    /// The stages by the kernels of this level, or by the portable forms where it has none.
+    pub fn set(&mut self, level: Level) {
+        self.kernels = arch::Stages::new(level);
     }
 
     /// The length of the transform.
@@ -265,6 +285,23 @@ impl Mixed {
         }
     }
 
+    /// The transform of the numbers whose real and imaginary parts are the `pairs`, in turn, into re + i·im. The result is
+    /// `false`, and nothing is written, where the plan has no kernel that takes them so.
+    pub fn run_pairs(&self, pairs: &[f64], re: &mut [f64], im: &mut [f64], scratch: &mut [f64]) -> bool {
+        if self.used != 8 {
+            return false;
+        }
+        let Some(kernels) = self.kernels else {
+            return false;
+        };
+        let buffers = self.buffers::<8>(scratch);
+        let made = kernels.first(arch::Inputs::Pairs(pairs), numbers_of_mut(buffers[0]));
+        if made {
+            self.rest::<8, 8>(buffers, re, im);
+        }
+        made
+    }
+
     /// The transform whose first stage, of `radix`, makes the blocks of the others, L of them at a
     /// time.
     fn in_blocks<const W: usize, const L: usize, const R: usize, const M: usize>(
@@ -275,7 +312,12 @@ impl Mixed {
         scratch: &mut [f64],
     ) {
         let buffers = self.buffers::<W>(scratch);
-        stages::first::<W, L, R, M, _>(radix, re, im, buffers[0]);
+        let by_kernel = |kernels: arch::Stages| {
+            W == 8 && R == 8 && kernels.first(arch::Inputs::Apart(re, im), numbers_of_mut(buffers[0]))
+        };
+        if !self.kernels.is_some_and(by_kernel) {
+            stages::first::<W, L, R, M, _>(radix, re, im, buffers[0]);
+        }
         self.rest::<W, R>(buffers, re, im);
     }
 
@@ -302,15 +344,55 @@ impl Mixed {
             Some((last, between)) if R == W => (Some(last), between),
             _ => (None, &self.stages[..]),
         };
-        for stage in between {
-            stage.middle(from, to, spare);
-            std::mem::swap(&mut from, &mut to);
+        let kernels = self.kernels.filter(|_| W == 8);
+        // Full blocks take as many places as the numbers, and the vectors lie across no two lines there either.
+        let own = R == W && aligned::offset(re) == 0 && aligned::offset(im) == 0;
+        let mut stages_left = between.iter();
+        while let Some(stage) = stages_left.next() {
+            let Some((kernels, call)) = stage.by(kernels) else {
+                stage.middle(from, to, spare);
+                std::mem::swap(&mut from, &mut to);
+                continue;
+            };
+            let inputs = halves(stage.radix, numbers_of(from));
+            // By way of re and im, half of the blocks in each, where the next stage takes them from there: of an even radix,
+            // which makes the groups here an even number too.
+            let next = stages_left.as_slice().first().filter(|next| own && next.radix % 2 == 0);
+            if let Some((_, next_call)) = next.and_then(|next| next.by(Some(kernels))) {
+                kernels.middle(call, inputs, [&mut *re, &mut *im]);
+                kernels.middle(next_call, [re, im], [numbers_of_mut(from), &mut []]);
+                stages_left.next();
+            } else {
+                kernels.middle(call, inputs, [numbers_of_mut(to), &mut []]);
+                std::mem::swap(&mut from, &mut to);
+            }
         }
         match last {
-            Some(last) => last.last(from, re, im, spare),
+            Some(last) => match last.by(kernels) {
+                Some((kernels, call)) => kernels.last(call, halves(last.radix, numbers_of(from)), re, im),
+                None => last.last(from, re, im, spare),
+            },
             None => stages::unpack::<W, R>(from, re, im),
         }
     }
+}
+
+/// The numbers of these blocks.
+fn numbers_of<const W: usize>(blocks: &[Block<W>]) -> &[f64] {
+    blocks.as_flattened().as_flattened()
+}
+
+/// The numbers of these blocks, to write to.
+fn numbers_of_mut<const W: usize>(blocks: &mut [Block<W>]) -> &mut [f64] {
+    blocks.as_flattened_mut().as_flattened_mut()
+}
+
+/// The inputs of a stage of `radix`, as the kernels take them: the first half of them and the second, or, of an odd radix,
+/// all of them.
+fn halves(radix: usize, numbers: &[f64]) -> [&[f64]; 2] {
+    let parts = if radix.is_multiple_of(2) { 2 } else { 1 };
+    let (near, far) = numbers.split_at(numbers.len() / parts);
+    [near, far]
 }
 
 /// The constants of the butterfly of `radix` out of its `roots` ([`Stage::roots`]).
@@ -388,6 +470,19 @@ impl Stage {
     /// The twiddles, in blocks.
     fn blocks<const W: usize>(&self) -> &[Block<W>] {
         self.twiddles.numbers().as_chunks::<W>().0.as_chunks::<2>().0
+    }
+
+    /// These kernels with what they go by, where they have one for the radix.
+    fn by(&self, kernels: Option<arch::Stages>) -> Option<(arch::Stages, arch::Stage<'_>)> {
+        let kernels = kernels.filter(|kernels| kernels.has(self.radix))?;
+        let stage = arch::Stage {
+            radix: self.radix,
+            span: self.span,
+            groups: self.groups,
+            twiddles: self.twiddles.numbers(),
+            roots: &self.roots,
+        };
+        Some((kernels, stage))
     }
 
     /// The butterfly's constants.

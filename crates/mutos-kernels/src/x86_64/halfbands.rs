@@ -78,15 +78,13 @@ macro_rules! halfband_4 {
     };
 }
 
-/// What they do in vectors of 8 numbers. zmm24 to zmm27 are the groups' rows, zmm28 an input, and k1 the lanes that
+/// What they do in vectors of 8 numbers. zmm24 and zmm25 are the groups' rows, zmm28 an input, and k1 the lanes that
 /// take it.
 #[rustfmt::skip] // An instruction a line.
 macro_rules! halfband_8 {
     (clear) => { "vpxorq zmm\\v, zmm\\v, zmm\\v\n" };
     (row, 0) => { "vmovupd zmm24, [rsi]\n" };
     (row, 1) => { "vmovupd zmm25, [rsi - 512]\n" };
-    (row, 2) => { "vmovupd zmm26, [rsi - 2*512]\n" };
-    (row, 3) => { "vmovupd zmm27, [rsi - 3*512]\n" };
     (next, $inputs:expr) => { concat!("add rsi, 64\nadd rdx, ", $inputs, "/8\n") };
     (fewer, $groups:literal) => { concat!("sub r9, 8*(", $groups, " - 1)\n") };
     (enter, $row:expr) => {
@@ -100,8 +98,6 @@ macro_rules! halfband_8 {
     (mask some) => { "{{k1}}" };
     (row_of 0) => { "24" };
     (row_of 1) => { "25" };
-    (row_of 2) => { "26" };
-    (row_of 3) => { "27" };
     (alone $lanes:ident) => { "" };
     (alone $lanes:ident, $g:tt $inputs:expr) => {
         concat!(
@@ -180,42 +176,6 @@ macro_rules! halfband_rows {
             $w!(leave, halfband_row!($w $v $inputs, 2: 0 some, 1 all)),
             halfband_row!($w $v $inputs, 2: 1 all),
             $w!(leave, halfband_row!($w $v $inputs, 2: 1 some))
-        )
-    };
-    ($w:ident $v:literal $inputs:expr, 3) => {
-        concat!(
-            $w!(fewer, 3),
-            $w!(enter, halfband_row!($w $v $inputs, 3: 0 some)),
-            halfband_row!($w $v $inputs, 3: 0 all),
-            $w!(enter, halfband_row!($w $v $inputs, 3: 0 all, 1 some)),
-            halfband_row!($w $v $inputs, 3: 0 all, 1 all),
-            $w!(enter, halfband_row!($w $v $inputs, 3: 0 all, 1 all, 2 some)),
-            halfband_rows!(whole halfband_row!($w $v $inputs, 3: 0 all, 1 all, 2 all)),
-            $w!(leave, halfband_row!($w $v $inputs, 3: 0 some, 1 all, 2 all)),
-            halfband_row!($w $v $inputs, 3: 1 all, 2 all),
-            $w!(leave, halfband_row!($w $v $inputs, 3: 1 some, 2 all)),
-            halfband_row!($w $v $inputs, 3: 2 all),
-            $w!(leave, halfband_row!($w $v $inputs, 3: 2 some))
-        )
-    };
-    ($w:ident $v:literal $inputs:expr, 4) => {
-        concat!(
-            $w!(fewer, 4),
-            $w!(enter, halfband_row!($w $v $inputs, 4: 0 some)),
-            halfband_row!($w $v $inputs, 4: 0 all),
-            $w!(enter, halfband_row!($w $v $inputs, 4: 0 all, 1 some)),
-            halfband_row!($w $v $inputs, 4: 0 all, 1 all),
-            $w!(enter, halfband_row!($w $v $inputs, 4: 0 all, 1 all, 2 some)),
-            halfband_row!($w $v $inputs, 4: 0 all, 1 all, 2 all),
-            $w!(enter, halfband_row!($w $v $inputs, 4: 0 all, 1 all, 2 all, 3 some)),
-            halfband_rows!(whole halfband_row!($w $v $inputs, 4: 0 all, 1 all, 2 all, 3 all)),
-            $w!(leave, halfband_row!($w $v $inputs, 4: 0 some, 1 all, 2 all, 3 all)),
-            halfband_row!($w $v $inputs, 4: 1 all, 2 all, 3 all),
-            $w!(leave, halfband_row!($w $v $inputs, 4: 1 some, 2 all, 3 all)),
-            halfband_row!($w $v $inputs, 4: 2 all, 3 all),
-            $w!(leave, halfband_row!($w $v $inputs, 4: 2 some, 3 all)),
-            halfband_row!($w $v $inputs, 4: 3 all),
-            $w!(leave, halfband_row!($w $v $inputs, 4: 3 some))
         )
     };
     (whole $row:expr) => { concat!(".p2align 6\n3:\n", $row, "dec r9\njnz 3b\n") };

@@ -13,8 +13,16 @@ use core::arch::naked_asm;
 use super::cascade::{self, Rows};
 use super::halfbands::joined;
 use super::side_by_side::side_by_side;
-use super::{paths, several as signals, windowed};
+use super::{paths, several as signals, stages, windowed};
 use crate::iir::Structure;
+
+butterflies!(of_16_registers: ymm of 16);
+
+/// The kernels of the complex transform's stages.
+pub static STAGES: stages::Kernels = stages::Kernels {
+    firsts: &[of_16_registers::FIRST],
+    later: of_16_registers::LATER,
+};
 
 halfbands!(one_group: halfband_4 1);
 halfbands!(two_groups: halfband_4 2);
@@ -55,480 +63,56 @@ static TAKEN: [u64; 24] = {
     out
 };
 
-/// A level's two fused steps, y = (x₁ + ax) − ay₁, the output in the place of x1.
-macro_rules! level {
-    ($x:literal, $x1:literal, $y1:literal, $a:literal) => {
-        concat!(
-            "vfmadd231pd xmm",
-            $x1,
-            ", xmm",
-            $x,
-            ", [rdx + ",
-            $a,
-            "]\n",
-            "vfnmadd231pd xmm",
-            $x1,
-            ", xmm",
-            $y1,
-            ", [rdx + ",
-            $a,
-            "]\n",
-        )
-    };
-}
+allpasses!(one_signal: pair_128 false);
+allpasses!(two_signals: pairs_256 false);
 
-/// What the last level does for a path that has no section there: its output is its input again. In the last level
-/// both paths have one, or the path of lane 0 has none, or that of lane 1.
-macro_rules! both {
-    ($y:literal, $x:literal) => {
-        ""
-    };
-}
-macro_rules! not_first {
-    ($y:literal, $x:literal) => {
-        concat!("vblendpd xmm", $y, ", xmm", $y, ", xmm", $x, ", 1\n")
-    };
-}
-macro_rules! not_second {
-    ($y:literal, $x:literal) => {
-        concat!("vblendpd xmm", $y, ", xmm", $y, ", xmm", $x, ", 2\n")
-    };
-}
+/// The kernels of the two paths of an elliptic halfband for one signal, and for two side by side.
+pub static PATHS: [paths::Kernels; 2] = [one_signal::KERNELS, two_signals::KERNELS];
 
-/// One pair, `$at` bytes from the first, through one to six levels in place. The registers in their roles are the
-/// pair before, which is the first level's x₁, then each level's last output, which is the next one's x₁,
-/// and one that is free and takes the pair. Each has the next role after the step, as a level's output
-/// comes in the place of its x1. What tells of the outputs of one or two levels fills half a vector, whose
-/// other half stays 0 and tells of nothing.
-macro_rules! pair {
-    ($lone:ident, $at:literal, $p:literal $y1:literal $f:literal) => {
-        concat!(
-            "vmovupd xmm",
-            $f,
-            ", [rsi + ",
-            $at,
-            "]\n",
-            level!($f, $p, $y1, "0"),
-            $lone!($p, $f),
-            "vshufps xmm8, xmm",
-            $p,
-            ", xmm",
-            $p,
-            ", 0xDD\n",
-            "vpaddd xmm8, xmm8, xmm14\nvpor ymm15, ymm15, ymm8\n",
-            "vmovupd [rsi + ",
-            $at,
-            "], xmm",
-            $p,
-            "\n",
-        )
-    };
-    ($lone:ident, $at:literal, $p:literal $y1:literal $y2:literal $f:literal) => {
-        concat!(
-            "vmovupd xmm",
-            $f,
-            ", [rsi + ",
-            $at,
-            "]\n",
-            level!($f, $p, $y1, "0"),
-            level!($p, $y1, $y2, "16"),
-            $lone!($y1, $p),
-            "vshufps xmm8, xmm",
-            $p,
-            ", xmm",
-            $y1,
-            ", 0xDD\n",
-            "vpaddd xmm8, xmm8, xmm14\nvpor ymm15, ymm15, ymm8\n",
-            "vmovupd [rsi + ",
-            $at,
-            "], xmm",
-            $y1,
-            "\n",
-        )
-    };
-    ($lone:ident, $at:literal, $p:literal $y1:literal $y2:literal $y3:literal $f:literal) => {
-        concat!(
-            "vmovupd xmm",
-            $f,
-            ", [rsi + ",
-            $at,
-            "]\n",
-            level!($f, $p, $y1, "0"),
-            level!($p, $y1, $y2, "16"),
-            level!($y1, $y2, $y3, "32"),
-            $lone!($y2, $y1),
-            "vshufps xmm8, xmm",
-            $p,
-            ", xmm",
-            $y1,
-            ", 0xDD\n",
-            "vshufps xmm9, xmm",
-            $y2,
-            ", xmm",
-            $y2,
-            ", 0xDD\n",
-            "vinserti128 ymm8, ymm8, xmm9, 1\nvpaddd ymm8, ymm8, ymm14\nvpor ymm15, ymm15, ymm8\n",
-            "vmovupd [rsi + ",
-            $at,
-            "], xmm",
-            $y2,
-            "\n",
-        )
-    };
-    ($lone:ident, $at:literal, $p:literal $y1:literal $y2:literal $y3:literal $y4:literal $f:literal) => {
-        concat!(
-            "vmovupd xmm",
-            $f,
-            ", [rsi + ",
-            $at,
-            "]\n",
-            level!($f, $p, $y1, "0"),
-            level!($p, $y1, $y2, "16"),
-            level!($y1, $y2, $y3, "32"),
-            level!($y2, $y3, $y4, "48"),
-            $lone!($y3, $y2),
-            "vshufps xmm8, xmm",
-            $p,
-            ", xmm",
-            $y1,
-            ", 0xDD\n",
-            "vshufps xmm9, xmm",
-            $y2,
-            ", xmm",
-            $y3,
-            ", 0xDD\n",
-            "vinserti128 ymm8, ymm8, xmm9, 1\nvpaddd ymm8, ymm8, ymm14\nvpor ymm15, ymm15, ymm8\n",
-            "vmovupd [rsi + ",
-            $at,
-            "], xmm",
-            $y3,
-            "\n",
-        )
-    };
-    ($lone:ident, $at:literal, $p:literal $y1:literal $y2:literal $y3:literal $y4:literal $y5:literal $f:literal) => {
-        concat!(
-            "vmovupd xmm",
-            $f,
-            ", [rsi + ",
-            $at,
-            "]\n",
-            level!($f, $p, $y1, "0"),
-            level!($p, $y1, $y2, "16"),
-            level!($y1, $y2, $y3, "32"),
-            level!($y2, $y3, $y4, "48"),
-            level!($y3, $y4, $y5, "64"),
-            $lone!($y4, $y3),
-            "vshufps xmm8, xmm",
-            $p,
-            ", xmm",
-            $y1,
-            ", 0xDD\n",
-            "vshufps xmm9, xmm",
-            $y2,
-            ", xmm",
-            $y3,
-            ", 0xDD\n",
-            "vshufps xmm10, xmm",
-            $y4,
-            ", xmm",
-            $y4,
-            ", 0xDD\n",
-            "vinserti128 ymm8, ymm8, xmm9, 1\nvpaddd ymm8, ymm8, ymm14\nvpor ymm15, ymm15, ymm8\n",
-            "vpaddd xmm10, xmm10, xmm14\nvpor ymm15, ymm15, ymm10\n",
-            "vmovupd [rsi + ",
-            $at,
-            "], xmm",
-            $y4,
-            "\n",
-        )
-    };
-    ($lone:ident, $at:literal, $p:literal $y1:literal $y2:literal $y3:literal $y4:literal $y5:literal $y6:literal $f:literal) => {
-        concat!(
-            "vmovupd xmm",
-            $f,
-            ", [rsi + ",
-            $at,
-            "]\n",
-            level!($f, $p, $y1, "0"),
-            level!($p, $y1, $y2, "16"),
-            level!($y1, $y2, $y3, "32"),
-            level!($y2, $y3, $y4, "48"),
-            level!($y3, $y4, $y5, "64"),
-            level!($y4, $y5, $y6, "80"),
-            $lone!($y5, $y4),
-            "vshufps xmm8, xmm",
-            $p,
-            ", xmm",
-            $y1,
-            ", 0xDD\n",
-            "vshufps xmm9, xmm",
-            $y2,
-            ", xmm",
-            $y3,
-            ", 0xDD\n",
-            "vshufps xmm10, xmm",
-            $y4,
-            ", xmm",
-            $y5,
-            ", 0xDD\n",
-            "vinserti128 ymm8, ymm8, xmm9, 1\nvpaddd ymm8, ymm8, ymm14\nvpor ymm15, ymm15, ymm8\n",
-            "vpaddd xmm10, xmm10, xmm14\nvpor ymm15, ymm15, ymm10\n",
-            "vmovupd [rsi + ",
-            $at,
-            "], xmm",
-            $y5,
-            "\n",
-        )
-    };
-}
-
-/// One pass of the two allpass paths of an elliptic halfband over pairs of samples in place, through one to six
-/// levels, a level a section of each path, every pair through all of them before the next. The paths are
-/// the two lanes of a vector; and as a processor starts a pair while the ones before it are still on
-/// their way, a level's own last output is all that the pair waits for.
+/// The outputs of a decimating stage from the pairs of its paths' outputs ([`paths::halves`]), four at a time and then one.
+/// The pairs are taken one by one, as the kernels of the paths have just written them: a processor that finds what it
+/// reads in two writes that have not reached the cache yet waits until they have.
 ///
-/// The registers take turns in their roles ([`pair`]): `$round` is as many pairs as bring each back to its own,
-/// `$bytes` of them, and `$one` a pair and the moves that do. xmm0 up hold the states, which `$load` and
-/// `$store` take from memory and back, ymm14 the bias of [`super::super::Small`] and ymm15 what tells of small
-/// outputs.
-///
-/// rsi the pairs, rdx the coefficients, r8 the states, r9 what tells of small outputs, rcx the steps.
-macro_rules! paths {
-    ($name:ident, $load:literal, $one:expr, $round:expr, $bytes:literal, $store:literal) => {
-        #[unsafe(naked)]
-        unsafe extern "sysv64" fn $name(call: *const paths::Call) {
-            naked_asm!(
-                "mov rsi, [rdi]",
-                "mov rdx, [rdi + 8]",
-                "mov r8, [rdi + 16]",
-                "mov r9, [rdi + 24]",
-                $load,
-                "vmovupd ymm15, [r9]",
-                "vmovupd ymm14, [rdi + 48]",
-                "mov rcx, [rdi + 32]",
-                "test rcx, rcx",
-                "jz 3f",
-                "2:",
-                $one,
-                "add rsi, 16",
-                "dec rcx",
-                "jnz 2b",
-                "3:",
-                "mov rcx, [rdi + 40]",
-                "test rcx, rcx",
-                "jz 5f",
-                ".p2align 5",
-                "4:",
-                $round,
-                concat!("add rsi, ", $bytes),
-                "dec rcx",
-                "jnz 4b",
-                "5:",
-                $store,
-                "vmovupd [r9], ymm15",
-                "vzeroupper",
-                "ret",
-            )
-        }
-    };
-}
-
-/// The kernels of one to six levels, by the paths that have a section in the last.
-macro_rules! paths_each {
-    ($($one:ident $two:ident $three:ident $four:ident $five:ident $six:ident $lone:ident),+) => {
-        $(
-            paths!(
-                $one,
-                "vmovupd xmm0, [r8 + 0]
-                 vmovupd xmm1, [r8 + 16]",
-                concat!(
-                    pair!($lone, "0", "0" "1" "2"),
-                    "vmovapd xmm8, xmm2
-                     vmovapd xmm2, xmm1
-                     vmovapd xmm1, xmm0
-                     vmovapd xmm0, xmm8"
-                ),
-                concat!(
-                    pair!($lone, "0", "0" "1" "2"),
-                    pair!($lone, "16", "2" "0" "1"),
-                    pair!($lone, "32", "1" "2" "0")
-                ),
-                "48",
-                "vmovupd [r8 + 0], xmm0
-                 vmovupd [r8 + 16], xmm1"
-            );
-            paths!(
-                $two,
-                "vmovupd xmm0, [r8 + 0]
-                 vmovupd xmm1, [r8 + 16]
-                 vmovupd xmm2, [r8 + 32]",
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3"),
-                    "vmovapd xmm8, xmm3
-                     vmovapd xmm3, xmm2
-                     vmovapd xmm2, xmm1
-                     vmovapd xmm1, xmm0
-                     vmovapd xmm0, xmm8"
-                ),
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3"),
-                    pair!($lone, "16", "3" "0" "1" "2"),
-                    pair!($lone, "32", "2" "3" "0" "1"),
-                    pair!($lone, "48", "1" "2" "3" "0")
-                ),
-                "64",
-                "vmovupd [r8 + 0], xmm0
-                 vmovupd [r8 + 16], xmm1
-                 vmovupd [r8 + 32], xmm2"
-            );
-            paths!(
-                $three,
-                "vmovupd xmm0, [r8 + 0]
-                 vmovupd xmm1, [r8 + 16]
-                 vmovupd xmm2, [r8 + 32]
-                 vmovupd xmm3, [r8 + 48]",
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4"),
-                    "vmovapd xmm8, xmm4
-                     vmovapd xmm4, xmm3
-                     vmovapd xmm3, xmm2
-                     vmovapd xmm2, xmm1
-                     vmovapd xmm1, xmm0
-                     vmovapd xmm0, xmm8"
-                ),
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4"),
-                    pair!($lone, "16", "4" "0" "1" "2" "3"),
-                    pair!($lone, "32", "3" "4" "0" "1" "2"),
-                    pair!($lone, "48", "2" "3" "4" "0" "1"),
-                    pair!($lone, "64", "1" "2" "3" "4" "0")
-                ),
-                "80",
-                "vmovupd [r8 + 0], xmm0
-                 vmovupd [r8 + 16], xmm1
-                 vmovupd [r8 + 32], xmm2
-                 vmovupd [r8 + 48], xmm3"
-            );
-            paths!(
-                $four,
-                "vmovupd xmm0, [r8 + 0]
-                 vmovupd xmm1, [r8 + 16]
-                 vmovupd xmm2, [r8 + 32]
-                 vmovupd xmm3, [r8 + 48]
-                 vmovupd xmm4, [r8 + 64]",
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4" "5"),
-                    "vmovapd xmm8, xmm5
-                     vmovapd xmm5, xmm4
-                     vmovapd xmm4, xmm3
-                     vmovapd xmm3, xmm2
-                     vmovapd xmm2, xmm1
-                     vmovapd xmm1, xmm0
-                     vmovapd xmm0, xmm8"
-                ),
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4" "5"),
-                    pair!($lone, "16", "5" "0" "1" "2" "3" "4"),
-                    pair!($lone, "32", "4" "5" "0" "1" "2" "3"),
-                    pair!($lone, "48", "3" "4" "5" "0" "1" "2"),
-                    pair!($lone, "64", "2" "3" "4" "5" "0" "1"),
-                    pair!($lone, "80", "1" "2" "3" "4" "5" "0")
-                ),
-                "96",
-                "vmovupd [r8 + 0], xmm0
-                 vmovupd [r8 + 16], xmm1
-                 vmovupd [r8 + 32], xmm2
-                 vmovupd [r8 + 48], xmm3
-                 vmovupd [r8 + 64], xmm4"
-            );
-            paths!(
-                $five,
-                "vmovupd xmm0, [r8 + 0]
-                 vmovupd xmm1, [r8 + 16]
-                 vmovupd xmm2, [r8 + 32]
-                 vmovupd xmm3, [r8 + 48]
-                 vmovupd xmm4, [r8 + 64]
-                 vmovupd xmm5, [r8 + 80]",
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4" "5" "6"),
-                    "vmovapd xmm8, xmm6
-                     vmovapd xmm6, xmm5
-                     vmovapd xmm5, xmm4
-                     vmovapd xmm4, xmm3
-                     vmovapd xmm3, xmm2
-                     vmovapd xmm2, xmm1
-                     vmovapd xmm1, xmm0
-                     vmovapd xmm0, xmm8"
-                ),
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4" "5" "6"),
-                    pair!($lone, "16", "6" "0" "1" "2" "3" "4" "5"),
-                    pair!($lone, "32", "5" "6" "0" "1" "2" "3" "4"),
-                    pair!($lone, "48", "4" "5" "6" "0" "1" "2" "3"),
-                    pair!($lone, "64", "3" "4" "5" "6" "0" "1" "2"),
-                    pair!($lone, "80", "2" "3" "4" "5" "6" "0" "1"),
-                    pair!($lone, "96", "1" "2" "3" "4" "5" "6" "0")
-                ),
-                "112",
-                "vmovupd [r8 + 0], xmm0
-                 vmovupd [r8 + 16], xmm1
-                 vmovupd [r8 + 32], xmm2
-                 vmovupd [r8 + 48], xmm3
-                 vmovupd [r8 + 64], xmm4
-                 vmovupd [r8 + 80], xmm5"
-            );
-            paths!(
-                $six,
-                "vmovupd xmm0, [r8 + 0]
-                 vmovupd xmm1, [r8 + 16]
-                 vmovupd xmm2, [r8 + 32]
-                 vmovupd xmm3, [r8 + 48]
-                 vmovupd xmm4, [r8 + 64]
-                 vmovupd xmm5, [r8 + 80]
-                 vmovupd xmm6, [r8 + 96]",
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4" "5" "6" "7"),
-                    "vmovapd xmm8, xmm7
-                     vmovapd xmm7, xmm6
-                     vmovapd xmm6, xmm5
-                     vmovapd xmm5, xmm4
-                     vmovapd xmm4, xmm3
-                     vmovapd xmm3, xmm2
-                     vmovapd xmm2, xmm1
-                     vmovapd xmm1, xmm0
-                     vmovapd xmm0, xmm8"
-                ),
-                concat!(
-                    pair!($lone, "0", "0" "1" "2" "3" "4" "5" "6" "7"),
-                    pair!($lone, "16", "7" "0" "1" "2" "3" "4" "5" "6"),
-                    pair!($lone, "32", "6" "7" "0" "1" "2" "3" "4" "5"),
-                    pair!($lone, "48", "5" "6" "7" "0" "1" "2" "3" "4"),
-                    pair!($lone, "64", "4" "5" "6" "7" "0" "1" "2" "3"),
-                    pair!($lone, "80", "3" "4" "5" "6" "7" "0" "1" "2"),
-                    pair!($lone, "96", "2" "3" "4" "5" "6" "7" "0" "1"),
-                    pair!($lone, "112", "1" "2" "3" "4" "5" "6" "7" "0")
-                ),
-                "128",
-                "vmovupd [r8 + 0], xmm0
-                 vmovupd [r8 + 16], xmm1
-                 vmovupd [r8 + 32], xmm2
-                 vmovupd [r8 + 48], xmm3
-                 vmovupd [r8 + 64], xmm4
-                 vmovupd [r8 + 80], xmm5
-                 vmovupd [r8 + 96], xmm6"
-            );
-        )+
-
-        /// The kernels of the allpass paths, by which path lacks a section in the last level, neither, that of
-        /// lane 0 or that of lane 1, and by the levels less 1.
-        pub static PATHS: paths::Kernels = [$([$one, $two, $three, $four, $five, $six]),+];
-    };
-}
-paths_each! {
-    paths_1 paths_2 paths_3 paths_4 paths_5 paths_6 both,
-    paths_1_not_first paths_2_not_first paths_3_not_first paths_4_not_first paths_5_not_first paths_6_not_first not_first,
-    paths_1_not_second paths_2_not_second paths_3_not_second paths_4_not_second paths_5_not_second paths_6_not_second
-        not_second
+/// rsi the pairs, rdx the outputs, rcx how many; ymm15 a half.
+#[unsafe(naked)]
+pub unsafe extern "sysv64" fn halves(call: *const paths::Halves) {
+    naked_asm!(
+        "mov rsi, [rdi]",
+        "mov rdx, [rdi + 8]",
+        "mov rcx, [rdi + 16]",
+        "vbroadcastsd ymm15, [rdi + 24]",
+        "sub rcx, 4",
+        "jb 3f",
+        ".p2align 5",
+        "2:",
+        "vmovupd xmm0, [rsi]",
+        "vinsertf128 ymm0, ymm0, [rsi + 32], 1",
+        "vmovupd xmm1, [rsi + 16]",
+        "vinsertf128 ymm1, ymm1, [rsi + 48], 1",
+        "vunpcklpd ymm2, ymm0, ymm1",
+        "vunpckhpd ymm3, ymm0, ymm1",
+        "vmulpd ymm2, ymm2, ymm15",
+        "vfmadd231pd ymm2, ymm3, ymm15",
+        "vmovupd [rdx], ymm2",
+        "add rsi, 64",
+        "add rdx, 32",
+        "sub rcx, 4",
+        "jae 2b",
+        "3:",
+        "add rcx, 4",
+        "jz 5f",
+        "4:",
+        "vmulsd xmm0, xmm15, [rsi]",
+        "vfmadd231sd xmm0, xmm15, [rsi + 8]",
+        "vmovsd [rdx], xmm0",
+        "add rsi, 16",
+        "add rdx, 8",
+        "dec rcx",
+        "jnz 4b",
+        "5:",
+        "vzeroupper",
+        "ret",
+    )
 }
 
 /// How the sections of this many signals lie in vectors.

@@ -49,7 +49,7 @@ options:
     --block N       the samples of a block that the parts running on blocks take (512)
     --level NAMES   the levels at which the parts with kernels run, of those that this
                     processor has: portable, neon, avx2, avx512, avx512-halves and
-                    avx512-slowed, with commas between them, or all (the one that plans take)
+                    avx512vl, with commas between them, or all (the one that plans take)
     --json PATH     the results as JSON, written to PATH beside the table
     --help          this text";
 
@@ -422,8 +422,8 @@ fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
     for n in [
         64_usize, 256, 1024, 4096, 16_384, 65_536, 480, 1000, 441, 44_100, 1009, 4093,
     ] {
-        parts.add(format!("fft complex {n}"), "sample", n, || {
-            let plan = ComplexFft::new(n).map_err(text)?;
+        parts.add_at_each_level(&format!("fft complex {n}"), "sample", n, |level| {
+            let plan = ComplexFft::new(n).map_err(text)?.at(level);
             let input = [buffer(&noise(n, 7), 0), buffer(&noise(n, 8), 1)];
             let [mut re, mut im] = [Buffer::new(0.0, n, 2), Buffer::new(0.0, n, 3)];
             let mut scratch = Buffer::new(0.0, plan.scratch_length(), 4);
@@ -437,8 +437,8 @@ fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
                 );
             }))
         })?;
-        parts.add(format!("fft real {n}"), "sample", n, || {
-            let plan = RealFft::new(n).map_err(text)?;
+        parts.add_at_each_level(&format!("fft real {n}"), "sample", n, |level| {
+            let plan = RealFft::new(n).map_err(text)?.at(level);
             let input = buffer(&noise(n, 11), 0);
             let [mut re, mut im] = [Buffer::new(0.0, plan.bins(), 1), Buffer::new(0.0, plan.bins(), 2)];
             let mut scratch = Buffer::new(0.0, plan.scratch_length(), 3);
@@ -451,8 +451,8 @@ fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
                 );
             }))
         })?;
-        parts.add(format!("fft real inverse {n}"), "sample", n, || {
-            let plan = RealFft::new(n).map_err(text)?;
+        parts.add_at_each_level(&format!("fft real inverse {n}"), "sample", n, |level| {
+            let plan = RealFft::new(n).map_err(text)?.at(level);
             let [re, im] = [buffer(&noise(plan.bins(), 13), 0), buffer(&noise(plan.bins(), 14), 1)];
             let mut output = Buffer::new(0.0, n, 2);
             let mut scratch = Buffer::new(0.0, plan.scratch_length(), 3);
@@ -508,9 +508,65 @@ fn halfbands(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
                     }))
                 },
             )?;
+            if kind == Kind::Elliptic {
+                resampled::<2>(parts, block, stages, plan)?;
+                resampled::<4>(parts, block, stages, plan)?;
+            }
         }
     }
     Ok(())
+}
+
+/// N signals through one plan of elliptic halfbands, side by side.
+fn resampled<const N: usize>(
+    parts: &mut Collection<'_>,
+    block: usize,
+    stages: u32,
+    plan: impl Fn(Level) -> Result<halfband::Plan, String> + Copy,
+) -> Result<(), String> {
+    let factor = 1_usize << stages;
+    let inputs = |seed: u64| -> [Buffer<f64>; N] {
+        core::array::from_fn(|w| buffer(&noise(block, seed + 100 * u64::try_from(w).unwrap_or(0)), 2 * w))
+    };
+    let unit = "input sample of a signal";
+    let name = format!("halfband elliptic decimate by {factor}, {N} signals");
+    parts.add_at_each_level(&name, unit, block * N, |level| {
+        let plan = plan(level)?;
+        let decimators = (0..N).map(|_| Decimator::new(&plan).map_err(text));
+        let mut decimators = decimators.collect::<Result<Vec<_>, _>>()?;
+        let inputs = inputs(17);
+        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| Buffer::new(0.0, block + 1, 2 * w + 1));
+        Ok(Box::new(move || {
+            let inputs = inputs.each_ref().map(Buffer::slice);
+            let mut outputs = outputs.each_mut().map(Buffer::slice_mut);
+            Decimator::run_all(
+                &mut decimators,
+                &plan,
+                black_box(&inputs),
+                black_box(&mut outputs),
+                FLUSH,
+            );
+        }))
+    })?;
+    let name = format!("halfband elliptic interpolate by {factor}, {N} signals");
+    parts.add_at_each_level(&name, unit, block * N, |level| {
+        let plan = plan(level)?;
+        let interpolators = (0..N).map(|_| Interpolator::new(&plan).map_err(text));
+        let mut interpolators = interpolators.collect::<Result<Vec<_>, _>>()?;
+        let inputs = inputs(19);
+        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| Buffer::new(0.0, block * factor, 2 * w + 1));
+        Ok(Box::new(move || {
+            let inputs = inputs.each_ref().map(Buffer::slice);
+            let mut outputs = outputs.each_mut().map(Buffer::slice_mut);
+            Interpolator::run_all(
+                &mut interpolators,
+                &plan,
+                black_box(&inputs),
+                black_box(&mut outputs),
+                FLUSH,
+            );
+        }))
+    })
 }
 
 /// Cascades of sections in each structure: Butterworth's lowpasses at a tenth of the rate.

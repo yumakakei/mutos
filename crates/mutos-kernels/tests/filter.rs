@@ -85,47 +85,55 @@ fn input(flags: u8, sections: &[(u8, u64, u64, u64)], seed: u64, numbers: &[f64]
 
 #[test]
 fn the_property_holds_on_bytes_at_random() {
-    let mut random = Random::new(29);
-    for _ in 0..400 {
-        let length = random.below(700);
-        let bytes: Vec<u8> = (0..length).map(|_| random.next_u64().to_le_bytes()[0]).collect();
-        filter(&bytes);
-    }
-    // Cookbook designs whose poles stay well inside the unit circle, on finite numbers, whose bounds
-    // are checked.
-    for _ in 0..200 {
-        let count = 1 + random.below(4);
-        let flags = u8::try_from(random.below(4) | (count << 2)).expect("flags");
-        let sections: Vec<(u8, u64, u64, u64)> = (0..count)
-            .map(|_| {
-                let choice = u8::try_from(random.below(8) << 2).expect("a kind");
-                // Frequencies from 1/32 to 15/32 of the rate, Q from 0.3 to 5, any gain.
-                let frequency = ((1 << 49) + random.next_u64() % (14 << 49)) << 11;
-                let quality = (random.next_u64() % (1 << 51) + (1 << 49)) << 11;
-                (choice, frequency, quality, random.next_u64())
-            })
-            .collect();
-        let numbers: Vec<f64> = (0..random.below(400)).map(|_| random.wide(-60, 60)).collect();
-        filter(&input(flags, &sections, random.next_u64(), &numbers));
-    }
-    // Designs of any order, their parameters drawn from all their bits' range.
-    for _ in 0..200 {
-        let flags = u8::try_from(random.below(4) | (1 << 2)).expect("flags");
-        let mut bytes = vec![
-            flags,
-            2 | u8::try_from(random.below(32) << 2).expect("a choice"),
-            random.next_u64().to_le_bytes()[0],
-        ];
-        for _ in 0..3 {
-            bytes.extend_from_slice(&random.next_u64().to_le_bytes());
+    // Each input from numbers of its own, on all threads.
+    let inputs: Vec<(u64, u64)> = [(0, 400), (1, 200), (2, 200)]
+        .into_iter()
+        .flat_map(|(kind, count)| (0..count).map(move |k| (kind, k)))
+        .collect();
+    common::in_parallel(&inputs, |&(kind, k)| {
+        let mut random = Random::new(29 << 32 | kind << 16 | k);
+        match kind {
+            0 => {
+                let length = random.below(700);
+                let bytes: Vec<u8> = (0..length).map(|_| random.next_u64().to_le_bytes()[0]).collect();
+                filter(&bytes);
+            }
+            // Cookbook designs whose poles stay well inside the unit circle, on finite numbers, whose bounds are checked.
+            1 => {
+                let count = 1 + random.below(4);
+                let flags = u8::try_from(random.below(4) | (count << 2)).expect("flags");
+                let sections: Vec<(u8, u64, u64, u64)> = (0..count)
+                    .map(|_| {
+                        let choice = u8::try_from(random.below(8) << 2).expect("a kind");
+                        // Frequencies from 1/32 to 15/32 of the rate, Q from 0.3 to 5, any gain.
+                        let frequency = ((1 << 49) + random.next_u64() % (14 << 49)) << 11;
+                        let quality = (random.next_u64() % (1 << 51) + (1 << 49)) << 11;
+                        (choice, frequency, quality, random.next_u64())
+                    })
+                    .collect();
+                let numbers: Vec<f64> = (0..random.below(400)).map(|_| random.wide(-60, 60)).collect();
+                filter(&input(flags, &sections, random.next_u64(), &numbers));
+            }
+            // Designs of any order, their parameters drawn from all their bits' range.
+            _ => {
+                let flags = u8::try_from(random.below(4) | (1 << 2)).expect("flags");
+                let mut bytes = vec![
+                    flags,
+                    2 | u8::try_from(random.below(32) << 2).expect("a choice"),
+                    random.next_u64().to_le_bytes()[0],
+                ];
+                for _ in 0..3 {
+                    bytes.extend_from_slice(&random.next_u64().to_le_bytes());
+                }
+                bytes.extend_from_slice(&BELOW.to_le_bytes());
+                bytes.extend_from_slice(&random.next_u64().to_le_bytes());
+                for _ in 0..random.below(300) {
+                    bytes.extend_from_slice(&random.wide(-60, 60).to_le_bytes());
+                }
+                filter(&bytes);
+            }
         }
-        bytes.extend_from_slice(&BELOW.to_le_bytes());
-        bytes.extend_from_slice(&random.next_u64().to_le_bytes());
-        for _ in 0..random.below(300) {
-            bytes.extend_from_slice(&random.wide(-60, 60).to_le_bytes());
-        }
-        filter(&bytes);
-    }
+    });
 }
 
 #[test]
@@ -378,38 +386,37 @@ fn the_rules_reach_each_signal_s_states_that_are_small_for_a_moment() {
         a1: 0.4,
         a2: 0.0,
     };
-    for count in 1..=8 {
-        for some in [false, true] {
-            let sections: Vec<Section> = (0..count)
-                .map(|index| {
-                    if some && index % 3 == 1 {
-                        first
-                    } else {
-                        second(index).expect("an allpass")
-                    }
-                })
-                .collect();
-            at_each_level(&sections, |plan| {
-                for taken in [2_u32, 3, 4] {
-                    let flush = Flush {
-                        below: 0.008 / f64::from(count * taken),
-                        nonfinite: Nonfinite::Zero,
-                    };
-                    let signals = &signals[..usize::try_from(taken).expect("a count")];
-                    let (outputs, _) = all(plan, signals, &[BLOCK], flush);
-                    for (index, (signal, output)) in signals.iter().zip(&outputs).enumerate() {
-                        let (mirrored, _) = mirror(plan, signal, flush);
-                        assert!(
-                            output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
-                            "signal {index} of {taken} through {count} sections of {:?} at {:?}",
-                            plan.structure(),
-                            plan.level()
-                        );
-                    }
+    let cascades: Vec<(u32, bool)> = (1..=8).flat_map(|count| [(count, false), (count, true)]).collect();
+    common::in_parallel(&cascades, |&(count, some)| {
+        let sections: Vec<Section> = (0..count)
+            .map(|index| {
+                if some && index % 3 == 1 {
+                    first
+                } else {
+                    second(index).expect("an allpass")
                 }
-            });
-        }
-    }
+            })
+            .collect();
+        at_each_level(&sections, |plan| {
+            for taken in [2_u32, 3, 4] {
+                let flush = Flush {
+                    below: 0.008 / f64::from(count * taken),
+                    nonfinite: Nonfinite::Zero,
+                };
+                let signals = &signals[..usize::try_from(taken).expect("a count")];
+                let (outputs, _) = all(plan, signals, &[BLOCK], flush);
+                for (index, (signal, output)) in signals.iter().zip(&outputs).enumerate() {
+                    let (mirrored, _) = mirror(plan, signal, flush);
+                    assert!(
+                        output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
+                        "signal {index} of {taken} through {count} sections of {:?} at {:?}",
+                        plan.structure(),
+                        plan.level()
+                    );
+                }
+            }
+        });
+    });
 }
 
 #[test]

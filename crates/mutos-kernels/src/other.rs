@@ -10,11 +10,21 @@
 
 #![allow(clippy::unused_self, reason = "the same calls as where there are kernels")]
 
-use super::{cascade, paths, signals, windowed};
+use super::{bins, cascade, paths, signals, stages, windowed};
 use crate::iir::Structure;
 
 /// A kernel, of which there is none.
 pub type Kernel<C> = unsafe extern "C" fn(call: *const C);
+
+/// Runs a kernel, were there one.
+///
+/// # Safety
+///
+/// The call has to have what the kernel takes.
+pub unsafe fn run<C>(kernel: Kernel<C>, call: *const C) {
+    // SAFETY: the caller answers for it.
+    unsafe { kernel(call) };
+}
 
 /// The sets of instructions that kernels are written for: none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,7 +45,19 @@ impl Set {
         None
     }
 
-    pub fn paths(self) -> Option<&'static paths::Kernels> {
+    pub fn stages(self) -> Option<&'static stages::Kernels> {
+        None
+    }
+
+    pub fn bins(self) -> Option<&'static bins::Kernels> {
+        None
+    }
+
+    pub fn paths(self, _: usize) -> Option<&'static paths::Kernels> {
+        None
+    }
+
+    pub fn halves(self) -> Option<Kernel<paths::Halves>> {
         None
     }
 

@@ -10,7 +10,7 @@
 
 use std::collections::TryReserveError;
 
-use super::set::{Kernel, STRIDE};
+use super::set::{Kernel, STRIDE, run};
 use crate::aligned::Table;
 use crate::level::Level;
 
@@ -156,7 +156,7 @@ impl Windowed {
             // table; the inputs and the middle ones reach to the end of the vectors, by the assertion; and
             // the outputs of the vectors but the last are within `outputs`, and those of one in part within
             // `part`.
-            unsafe { kernels[tile - 1](&raw const call) };
+            unsafe { run(kernels[tile - 1], &raw const call) };
             if left == 0 {
                 outputs.copy_from_slice(&part[..outputs.len()]);
             }
