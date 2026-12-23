@@ -22,6 +22,7 @@ butterflies!(whole_blocks: zmm);
 pub static STAGES: stages::Kernels = stages::Kernels {
     firsts: &[whole_blocks::FIRST, avx512vl::FIRST],
     later: whole_blocks::LATER,
+    least: 48,
 };
 
 butterflies!(one_shuffle: zmm pairs for one shuffle);
@@ -38,6 +39,7 @@ pub static STAGES_INTEL: stages::Kernels = stages::Kernels {
         avx512vl::FIRST,
     ],
     later: whole_blocks::LATER,
+    least: 32,
 };
 
 /// Those for processors that run vectors of 512 bits in halves, which take the first stage, half of whose instructions are
@@ -52,6 +54,7 @@ pub static STAGES_IN_HALVES: stages::Kernels = stages::Kernels {
         avx512vl::FIRST,
     ],
     later: whole_blocks::LATER,
+    least: 48,
 };
 
 bins!(separate: 0x3fe0000000000000, separated!());
@@ -92,6 +95,15 @@ pub static BINS: bins::Kernels = bins::Kernels {
     separate,
     join,
     pairs: Some(pairs),
+    least: [64, 64],
+};
+
+/// The same for Intel's processors from Sapphire Rapids on.
+pub static BINS_INTEL: bins::Kernels = bins::Kernels {
+    separate,
+    join,
+    pairs: Some(pairs),
+    least: [32, 64],
 };
 
 halfbands!(one_group: halfband_8 1);

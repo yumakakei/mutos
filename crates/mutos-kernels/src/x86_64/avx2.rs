@@ -23,6 +23,7 @@ butterflies!(by_additions: ymm of 16 by additions);
 pub static STAGES: stages::Kernels = stages::Kernels {
     firsts: &[of_16_registers::FIRST],
     later: of_16_registers::LATER,
+    least: 32,
 };
 
 /// Those for AMD's Zen 3, whose shuffles across the halves of a vector take the units of products: the first stage takes its
@@ -31,6 +32,7 @@ pub static STAGES: stages::Kernels = stages::Kernels {
 pub static STAGES_ZEN3: stages::Kernels = stages::Kernels {
     firsts: &[by_additions::FIRST],
     later: of_16_registers::LATER,
+    least: 48,
 };
 
 halfbands!(one_group: halfband_4 1);

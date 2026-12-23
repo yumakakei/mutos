@@ -136,6 +136,15 @@ pub struct Kernels {
     /// Those of the first stage, the ones of the most butterflies side by side first.
     pub firsts: &'static [First],
     pub later: Later,
+    /// The fewest numbers of a transform for which they take less time than the portable forms, where these come in two
+    /// arrays: a call of a kernel takes as long as a few butterflies. Where they come as pairs, which the portable forms
+    /// take apart first, the kernels take less time from the first length on that they serve.
+    pub least: usize,
+}
+
+/// [`Kernels::least`] at a level, which no transform is long enough for where it has none.
+pub fn least(level: Level) -> usize {
+    level.set().stages().map_or(usize::MAX, |kernels| kernels.least)
 }
 
 /// How the numbers lie that a transform takes.

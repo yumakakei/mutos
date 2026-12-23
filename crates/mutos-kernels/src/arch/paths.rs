@@ -175,11 +175,11 @@ impl Paths {
     ///
     /// Where its memory cannot be had.
     pub fn new(level: Level, coefficients: &[f64]) -> Result<Option<Self>, TryReserveError> {
-        if level.set().paths(1).is_none() || coefficients.is_empty() {
-            return Ok(None);
-        }
         let count = coefficients.len();
         let levels = count.div_ceil(2);
+        if level.set().paths(1, levels).is_none() || coefficients.is_empty() {
+            return Ok(None);
+        }
         let rows = |way: Way| {
             let row = move |step: usize| {
                 (0..2 * MOST).map(move |lane| {
@@ -193,14 +193,14 @@ impl Paths {
         let turns = levels.div_ceil(LEVELS);
         passes.try_reserve_exact(turns)?;
         passes.extend((0..turns).map(|pass| {
-            let levels = levels * pass / turns..levels * (pass + 1) / turns;
+            let taken = levels * pass / turns..levels * (pass + 1) / turns;
             let runs = [Way::Down, Way::Up].map(|way| {
                 [1, 2, 4].map(|signals| {
-                    let kernels = level.set().paths(signals)?;
-                    Some(Run::new(kernels, way, &levels, count))
+                    let kernels = level.set().paths(signals, levels)?;
+                    Some(Run::new(kernels, way, &taken, count))
                 })
             });
-            Pass { levels, runs }
+            Pass { levels: taken, runs }
         }));
         Ok(Some(Self {
             level,
@@ -211,8 +211,13 @@ impl Paths {
 
     /// The most signals for which there are kernels side by side.
     pub fn most(&self) -> usize {
-        let there = |signals: &usize| self.level.set().paths(*signals).is_some();
+        let there = |signals: &usize| self.kernels(*signals).is_some();
         [4, 2].into_iter().find(there).unwrap_or(1)
+    }
+
+    /// The kernels for this many signals side by side.
+    fn kernels(&self, signals: usize) -> Option<&'static Kernels> {
+        self.level.set().paths(signals, self.passes.last()?.levels.end)
     }
 
     /// Both paths of a decimating stage for W signals, over `count` pairs of inputs of each, a sample for path 1 and the next
@@ -342,7 +347,7 @@ impl Paths {
         flush: Flush,
         mut place: impl FnMut(usize) -> Place<'a>,
     ) -> Option<[bool; W]> {
-        let kernels = self.level.set().paths(W)?;
+        let kernels = self.kernels(W)?;
         let small = Small::of(flush.below)?;
         // The last pass has as many levels as any.
         let last = &self.passes.last()?.levels;

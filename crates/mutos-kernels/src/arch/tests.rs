@@ -626,7 +626,13 @@ fn take_paths<const W: usize>(level: Level) {
 #[test]
 fn the_kernels_of_the_paths_take_noise_and_silence() {
     for level in Level::available() {
-        let there = [1, 2, 4].map(|signals| level.set().paths(signals).is_some());
+        let of = |levels: usize| [1, 2, 4].map(|signals| level.set().paths(signals, levels).is_some());
+        let there = of(1);
+        assert!(
+            (2..=20).all(|levels| of(levels) == there),
+            "for stages of any levels at {}",
+            level.name()
+        );
         let wanted = match level.name() {
             "portable" => [false; 3],
             "avx2" | "avx2-zen3" | "avx512vl" | "avx512-halves" => [true, true, false],

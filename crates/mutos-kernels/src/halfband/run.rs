@@ -69,11 +69,15 @@ impl Line {
 
     /// The same of every second input from one on.
     fn append_every_second(&mut self, inputs: &[f64], from: usize) -> usize {
-        let inputs = inputs.iter().skip(from).step_by(2);
-        let mut count = 0;
-        for (sample, &input) in self.samples[self.history..].iter_mut().zip(inputs) {
+        // By pairs, which the compiler takes as vectors, as it does not take the steps of an iterator.
+        let (pairs, last) = inputs.get(from..).unwrap_or_default().as_chunks::<2>();
+        let count = pairs.len() + last.len();
+        let samples = &mut self.samples[self.history..][..count];
+        for (sample, &[input, _]) in samples.iter_mut().zip(pairs) {
             *sample = input;
-            count += 1;
+        }
+        if let (Some(sample), &[input]) = (samples.last_mut(), last) {
+            *sample = input;
         }
         count
     }
@@ -804,10 +808,10 @@ fn decimate_windowed(
             if let Some(kernel) = kernel {
                 kernel.down(&taken.samples, between, outputs);
             } else {
-                let outputs = outputs.numbers();
+                let (outputs, tap) = (outputs.numbers(), design.taps[0]);
                 pairs(&design.taps, 1.0, &taken.samples, outputs);
                 for (y, middle) in outputs.iter_mut().zip(between) {
-                    *y = design.taps[0].mul_add(*middle, *y);
+                    *y = tap.mul_add(*middle, *y);
                 }
             }
             taken.advance(count);

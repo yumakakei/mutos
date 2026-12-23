@@ -24,6 +24,8 @@
     reason = "a butterfly has to be part of the loop over its lanes for the compiler to take them as vectors"
 )]
 
+use crate::aligned;
+
 /// W complex numbers, their real parts and then their imaginary parts.
 pub type Block<const W: usize> = [[f64; W]; 2];
 
@@ -282,6 +284,7 @@ pub fn first<const W: usize, const L: usize, const R: usize, const M: usize, K: 
     im: &[f64],
     y: &mut [Block<W>],
 ) {
+    aligned::frame();
     let count = y.len();
     let re: [&[f64]; R] = std::array::from_fn(|s| &re[s * count..][..count]);
     let im: [&[f64]; R] = std::array::from_fn(|s| &im[s * count..][..count]);
@@ -359,6 +362,7 @@ pub fn middle<const W: usize, const R: usize, const M: usize, K: Radix<R, M>>(
     x: &[Block<W>],
     y: &mut [Block<W>],
 ) {
+    aligned::frame();
     let w = twiddles.as_chunks::<M>().0;
     let stride = x.len() / R;
     let x: [&[Block<W>]; R] = std::array::from_fn(|s| &x[s * stride..][..stride]);
@@ -389,6 +393,7 @@ pub fn last<const W: usize, const R: usize, const M: usize, K: Radix<R, M>>(
     re: &mut [f64],
     im: &mut [f64],
 ) {
+    aligned::frame();
     let w = twiddles.as_chunks::<M>().0;
     let x: [&[Block<W>]; R] = std::array::from_fn(|s| &x[s * w.len()..][..w.len()]);
     let (mut re, mut im) = (re.as_chunks_mut::<W>().0, im.as_chunks_mut::<W>().0);

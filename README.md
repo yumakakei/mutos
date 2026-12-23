@@ -89,7 +89,7 @@ bash ci/fuzz.sh setup
 bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 ```
 
-`ci/fuzz.sh` fuzzes each target of `fuzz/libfuzzer` with libFuzzer for the seconds given, on x86-64 Linux, and keeps the corpora that it grows and the inputs that fail in the folders given. `setup` installs, through rustup, the nightly Rust and the cargo-fuzz that it pins. `bash ci/python.sh` checks the scripts of `scripts/`, which derive constants and write the references of the tests with mpmath, with ruff. The workflow `measure.yml`, started by hand, times the shared parts of `mutos-kernels` at every level of instruction set on the processors of GitHub's runners, of x86-64 and of AArch64 (`ci/measure.sh`). Given loops in assembler, it times these on the x86-64 ones instead, by which the forms that a kernel could take are compared before one is written (`ci/loops.rs`).
+`ci/fuzz.sh` fuzzes each target of `fuzz/libfuzzer` with libFuzzer for the seconds given, on x86-64 Linux, and keeps the corpora that it grows and the inputs that fail in the folders given. `setup` installs, through rustup, the nightly Rust and the cargo-fuzz that it pins. `bash ci/python.sh` checks the scripts of `scripts/`, which derive constants and write the references of the tests with mpmath, with ruff. The workflow `measure.yml`, started by hand, times the shared parts of `mutos-kernels` at every level of instruction set on the processors of GitHub's runners, of x86-64 and of AArch64 (`ci/measure.sh`). Given loops in assembler, it times these instead, by which the forms that a kernel could take are compared before one is written (`ci/loops/`).
 
 ## Reporting a vulnerability
 

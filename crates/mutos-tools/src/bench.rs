@@ -21,10 +21,13 @@
 //! take the least time asked together; then every part is timed for that many calls, in turn, the
 //! number of times asked, and each time divided by the units that it made: the median and the
 //! quartiles, which a slow moment of the machine moves little. The parts of each level run together,
-//! after scalar work in which a clock lowered for vectors of 512 bits comes back.
+//! after scalar work in which a clock lowered for vectors of 512 bits comes back. Each part is made
+//! several times over, with its memory at other places each time, and these take turns: where the
+//! arrays and the tables of a plan lie can change a time by more than the difference looked for.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -49,6 +52,8 @@ options:
     --time MS       the least time of each timed run, in milliseconds (1)
     --settle MS     how long scalar work runs before the parts of each level, in which a
                     clock lowered for vectors of 512 bits comes back, in milliseconds (10)
+    --places N      how many times each part is made, its memory at other places of its pages
+                    each time; its timed runs take these in turn (8)
     --block N       the samples of a block that the parts running on blocks take (512)
     --level NAMES   the levels at which the parts with kernels run, of those that this
                     processor has: portable, neon, avx2, avx2-zen3, avx512,
@@ -68,6 +73,8 @@ pub struct Options {
     pub least: Duration,
     /// How long scalar work runs before the parts of each level.
     pub settle: Duration,
+    /// How many times each part is made, its memory at other places each time.
+    pub places: usize,
     /// The samples of a block.
     pub block: usize,
     /// The levels at which the parts with kernels run.
@@ -83,6 +90,7 @@ impl Default for Options {
             samples: 31,
             least: Duration::from_millis(1),
             settle: Duration::from_millis(10),
+            places: 8,
             block: 512,
             levels: vec![Level::best()],
             json: None,
@@ -123,6 +131,13 @@ pub fn options(arguments: &[String]) -> Result<Option<Options>, String> {
                 options.settle = Duration::try_from_secs_f64(milliseconds / 1000.0)
                     .map_err(|_| "--settle takes a number of milliseconds of 0 or more")?;
             }
+            "--places" => {
+                options.places = value()?
+                    .parse()
+                    .ok()
+                    .filter(|&places| places > 0)
+                    .ok_or("--places takes a whole number of 1 or more")?;
+            }
             "--block" => {
                 options.block = value()?
                     .parse()
@@ -146,13 +161,14 @@ pub fn options(arguments: &[String]) -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
-/// A part to time, at a level where it has kernels: one call of `run` makes `units` units of `unit`.
+/// A part to time, at a level where it has kernels: one call of any of `runs`, the part made several times over at other places
+/// of memory ([`Places`]), makes `units` units of `unit`.
 struct Part {
     name: String,
     level: Option<Level>,
     unit: &'static str,
     units: usize,
-    run: Box<dyn FnMut()>,
+    runs: Vec<Call>,
 }
 
 /// A part's times per unit, in nanoseconds: the median and the quartiles.
@@ -193,12 +209,13 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
 /// How many calls of a part take the least time asked together: the count doubled from 1 until two
 /// timed runs of it in a row do, as one alone may have waited for memory or for another program.
 fn calls(part: &mut Part, least: Duration) -> usize {
+    let run = &mut part.runs[0];
     let mut calls = 1_usize;
     loop {
         let mut long = || {
             let start = Instant::now();
             for _ in 0..calls {
-                (part.run)();
+                run();
             }
             start.elapsed() >= least
         };
@@ -251,15 +268,37 @@ fn order(parts: &[Part], levels: &[Level]) -> Vec<usize> {
     order
 }
 
+/// Calls `run` with the stack N bytes further down.
+#[inline(never)]
+fn below<const N: usize>(run: &mut dyn FnMut()) {
+    let room = [MaybeUninit::<u8>::uninit(); N];
+    black_box(&room);
+    run();
+    black_box(&room);
+}
+
+/// Calls `run` with the stack at one of the four places that it can have within a cache line, by the `turn`. The compiler
+/// aligns it to no more than 16 bytes in most functions, so that whether the vectors of 256 bits that a loop keeps on it lie
+/// across two lines is up to the functions that called it. Those of this program are to have no part in the times; those
+/// of the kernels' crate have theirs.
+fn at_each_place_of_the_stack(turn: usize, run: &mut dyn FnMut()) {
+    match turn % 4 {
+        0 => below::<16>(run),
+        1 => below::<32>(run),
+        2 => below::<48>(run),
+        _ => below::<64>(run),
+    }
+}
+
 /// Times the parts, a run of each in turn as many times as asked, so that each part's runs lie
 /// spread over the whole time, and a moment when the machine did something else reaches a few of
 /// each part's rather than all of one's. The parts of each level run together, after scalar work
 /// for the time asked, so that they run at the clock that the processor takes for that level alone,
 /// as a graph of nodes at one level does: on Ice Lake, a part whose code is the same at two levels
-/// took 1.08 times as long at the one that ran right after parts that took vectors of 512 bits. Each
-/// run follows a call that is not timed,
-/// which brings the part's data back into the caches after the others'. Each turn also times the
-/// reference loop, whose times come second, in microseconds.
+/// took 1.08 times as long at the one that ran right after parts that took vectors of 512 bits. The
+/// runs of a part take what it was made of each time in turn, and the places of the stack. Each run
+/// follows a call that is not timed, which brings the part's data back into the caches after the
+/// others'. Each turn also times the reference loop, whose times come second, in microseconds.
 fn time(parts: &mut [Part], options: &Options) -> (Vec<Measurement>, Vec<f64>) {
     let order = order(parts, &options.levels);
     // The level of the parts that ran last, which scalar work has followed where it is `None`.
@@ -274,7 +313,7 @@ fn time(parts: &mut [Part], options: &Options) -> (Vec<Measurement>, Vec<f64>) {
     }
     let mut times: Vec<Vec<f64>> = parts.iter().map(|_| Vec::with_capacity(options.samples)).collect();
     let mut references = Vec::with_capacity(options.samples);
-    for _ in 0..options.samples {
+    for turn in 0..options.samples {
         settle(options.settle);
         reference();
         let start = Instant::now();
@@ -287,13 +326,19 @@ fn time(parts: &mut [Part], options: &Options) -> (Vec<Measurement>, Vec<f64>) {
                 settle(options.settle);
                 level = Some(part.level);
             }
-            (part.run)();
-            let start = Instant::now();
-            for _ in 0..counts[k] {
-                (part.run)();
-            }
+            let places = part.runs.len();
+            let run = &mut part.runs[turn % places];
+            let mut taken = Duration::ZERO;
+            at_each_place_of_the_stack(turn, &mut || {
+                run();
+                let start = Instant::now();
+                for _ in 0..counts[k] {
+                    run();
+                }
+                taken = start.elapsed();
+            });
             let made = count(counts[k]) * count(part.units);
-            times[k].push(start.elapsed().as_secs_f64() * 1e9 / made);
+            times[k].push(taken.as_secs_f64() * 1e9 / made);
         }
     }
     let measurements = parts
@@ -321,12 +366,49 @@ const PAGE: usize = 4096;
 /// The size of a cache line.
 const LINE: usize = 64;
 
-/// A buffer that starts at its own cache line of a page, the `line`th, each of a part's buffers at
-/// another, so that where the system places the allocations, anew for each run of the program, does
-/// not reach the times. Wide loads and stores that straddle two cache lines take longer, and buffers
-/// at the same place in their pages may be taken for one another by a processor that compares
-/// addresses by their lowest 12 bits first (4K aliasing), a write to one holding up a read of the
-/// other.
+/// The cache lines of a page.
+const LINES: usize = PAGE / LINE;
+
+/// How many cache lines lie within a page from the place of a buffer to that of the next one, going round it: the first five
+/// places are twelve lines apart or more, and no two of the first 64 are the same.
+const SPREAD: usize = 13;
+
+/// Where a part has its buffers, one of the times that it is made: each at a place of its own within a page ([`SPREAD`]),
+/// and all of them further on than the last time, by as much each time as takes them once round the page. So where the
+/// system places the allocations, anew for each run of the program, does not reach the times, and nor does where the tables
+/// of a plan lie beside the buffers.
+///
+/// Wide loads and stores that straddle two cache lines take longer, and a processor that compares addresses by their lowest
+/// 12 bits first takes a write to one buffer for one to another (4K aliasing), and holds up a read of the other. On AMD's
+/// Zen 4, two arrays a line apart in their pages made a real transform of 16,384 numbers take up to 1.3 times as long,
+/// and more in some runs of the program than in others.
+#[derive(Clone, Copy, Debug)]
+struct Places {
+    first: usize,
+}
+
+impl Places {
+    /// Those of one of so many times.
+    fn of(time: usize, times: usize) -> Self {
+        Self {
+            first: time * LINES / times,
+        }
+    }
+
+    /// `length` copies of `value` at a place.
+    fn room<T: Clone>(self, value: T, length: usize, place: usize) -> Buffer<T> {
+        Buffer::new(value, length, (self.first + SPREAD * place) % LINES)
+    }
+
+    /// A copy of these elements at a place.
+    fn buffer<T: Copy + Default>(self, elements: &[T], place: usize) -> Buffer<T> {
+        let mut buffer = self.room(T::default(), elements.len(), place);
+        buffer.slice_mut().copy_from_slice(elements);
+        buffer
+    }
+}
+
+/// A buffer that starts at a cache line of a page.
 struct Buffer<T> {
     memory: Vec<T>,
     start: usize,
@@ -334,7 +416,7 @@ struct Buffer<T> {
 }
 
 impl<T: Clone> Buffer<T> {
-    /// `length` copies of `value`.
+    /// `length` copies of `value`, from this line on.
     fn new(value: T, length: usize, line: usize) -> Self {
         let size = size_of::<T>().max(1);
         let lines = LINE / size * line;
@@ -352,13 +434,6 @@ impl<T: Clone> Buffer<T> {
     fn slice_mut(&mut self) -> &mut [T] {
         &mut self.memory[self.start..self.start + self.length]
     }
-}
-
-/// A buffer of these elements.
-fn buffer<T: Copy + Default>(elements: &[T], line: usize) -> Buffer<T> {
-    let mut buffer = Buffer::new(T::default(), elements.len(), line);
-    buffer.slice_mut().copy_from_slice(elements);
-    buffer
 }
 
 /// Noise in [−1, 1), the same in every run, by a linear congruential generator (Knuth's MMIX
@@ -383,13 +458,14 @@ const FLUSH: Flush = Flush {
     nonfinite: Nonfinite::Zero,
 };
 
-/// A part's call, made only where the filter takes its name.
+/// A part's call.
 type Call = Box<dyn FnMut()>;
 
 /// The parts whose names the filter takes, as they are added.
 struct Collection<'a> {
     filter: &'a str,
     levels: &'a [Level],
+    places: usize,
     parts: Vec<Part>,
 }
 
@@ -400,11 +476,10 @@ impl Collection<'_> {
         name: String,
         unit: &'static str,
         units: usize,
-        make: impl FnOnce() -> Result<Call, String>,
+        make: impl Fn(Places) -> Result<Call, String>,
     ) -> Result<(), String> {
         if name.contains(self.filter) {
-            let run = make().map_err(|error| format!("{name}: {error}"))?;
-            self.push(name, None, unit, units, run);
+            self.push(name, None, unit, units, make)?;
         }
         Ok(())
     }
@@ -415,25 +490,37 @@ impl Collection<'_> {
         name: &str,
         unit: &'static str,
         units: usize,
-        make: impl Fn(Level) -> Result<Call, String>,
+        make: impl Fn(Level, Places) -> Result<Call, String>,
     ) -> Result<(), String> {
         if name.contains(self.filter) {
             for &level in self.levels {
-                let run = make(level).map_err(|error| format!("{name} at {}: {error}", level.name()))?;
-                self.push(name.to_owned(), Some(level), unit, units, run);
+                self.push(name.to_owned(), Some(level), unit, units, |at| make(level, at))?;
             }
         }
         Ok(())
     }
 
-    fn push(&mut self, name: String, level: Option<Level>, unit: &'static str, units: usize, run: Call) {
+    /// The part, made as many times as asked.
+    fn push(
+        &mut self,
+        name: String,
+        level: Option<Level>,
+        unit: &'static str,
+        units: usize,
+        make: impl Fn(Places) -> Result<Call, String>,
+    ) -> Result<(), String> {
+        let runs = (0..self.places).map(|time| make(Places::of(time, self.places)));
+        let runs = runs
+            .collect::<Result<_, _>>()
+            .map_err(|error| format!("{name} at {}: {error}", level.map_or("no level", Level::name)))?;
         self.parts.push(Part {
             name,
             level,
             unit,
             units,
-            run,
+            runs,
         });
+        Ok(())
     }
 }
 
@@ -447,6 +534,7 @@ fn parts(options: &Options) -> Result<Vec<Part>, String> {
     let mut parts = Collection {
         filter: &options.filter,
         levels: &options.levels,
+        places: options.places,
         parts: Vec::new(),
     };
     sums(&mut parts, options.block)?;
@@ -460,11 +548,11 @@ fn parts(options: &Options) -> Result<Vec<Part>, String> {
 /// The sum of n inputs of a block by the binary tree of fixed shape.
 fn sums(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
     for n in [2_usize, 4, 8, 16, 32, 64, 128] {
-        parts.add(format!("sum {n} inputs"), "output sample", block, || {
+        parts.add(format!("sum {n} inputs"), "output sample", block, |at| {
             let inputs: Vec<Buffer<f64>> = (0..n)
-                .map(|index| buffer(&noise(block, 100 + u64::try_from(index).unwrap_or(0)), index + 1))
+                .map(|index| at.buffer(&noise(block, 100 + u64::try_from(index).unwrap_or(0)), index + 1))
                 .collect();
-            let mut output = Buffer::new(0.0, block, 0);
+            let mut output = at.room(0.0, block, 0);
             Ok(Box::new(move || {
                 let views: Vec<&[f64]> = inputs.iter().map(Buffer::slice).collect();
                 tree_sum(black_box(&views), black_box(output.slice_mut()));
@@ -481,11 +569,11 @@ fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
     for n in [
         64_usize, 256, 1024, 4096, 16_384, 65_536, 480, 1000, 441, 44_100, 1009, 4093,
     ] {
-        parts.add_at_each_level(&format!("fft complex {n}"), "sample", n, |level| {
+        parts.add_at_each_level(&format!("fft complex {n}"), "sample", n, |level, at| {
             let plan = ComplexFft::new(n).map_err(text)?.at(level);
-            let input = [buffer(&noise(n, 7), 0), buffer(&noise(n, 8), 1)];
-            let [mut re, mut im] = [Buffer::new(0.0, n, 2), Buffer::new(0.0, n, 3)];
-            let mut scratch = Buffer::new(0.0, plan.scratch_length(), 4);
+            let input = [at.buffer(&noise(n, 7), 0), at.buffer(&noise(n, 8), 1)];
+            let [mut re, mut im] = [at.room(0.0, n, 2), at.room(0.0, n, 3)];
+            let mut scratch = at.room(0.0, plan.scratch_length(), 4);
             Ok(Box::new(move || {
                 re.slice_mut().copy_from_slice(black_box(input[0].slice()));
                 im.slice_mut().copy_from_slice(black_box(input[1].slice()));
@@ -496,11 +584,11 @@ fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
                 );
             }))
         })?;
-        parts.add_at_each_level(&format!("fft real {n}"), "sample", n, |level| {
+        parts.add_at_each_level(&format!("fft real {n}"), "sample", n, |level, at| {
             let plan = RealFft::new(n).map_err(text)?.at(level);
-            let input = buffer(&noise(n, 11), 0);
-            let [mut re, mut im] = [Buffer::new(0.0, plan.bins(), 1), Buffer::new(0.0, plan.bins(), 2)];
-            let mut scratch = Buffer::new(0.0, plan.scratch_length(), 3);
+            let input = at.buffer(&noise(n, 11), 0);
+            let [mut re, mut im] = [at.room(0.0, plan.bins(), 1), at.room(0.0, plan.bins(), 2)];
+            let mut scratch = at.room(0.0, plan.scratch_length(), 3);
             Ok(Box::new(move || {
                 plan.forward(
                     black_box(input.slice()),
@@ -510,11 +598,14 @@ fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
                 );
             }))
         })?;
-        parts.add_at_each_level(&format!("fft real inverse {n}"), "sample", n, |level| {
+        parts.add_at_each_level(&format!("fft real inverse {n}"), "sample", n, |level, at| {
             let plan = RealFft::new(n).map_err(text)?.at(level);
-            let [re, im] = [buffer(&noise(plan.bins(), 13), 0), buffer(&noise(plan.bins(), 14), 1)];
-            let mut output = Buffer::new(0.0, n, 2);
-            let mut scratch = Buffer::new(0.0, plan.scratch_length(), 3);
+            let [re, im] = [
+                at.buffer(&noise(plan.bins(), 13), 0),
+                at.buffer(&noise(plan.bins(), 14), 1),
+            ];
+            let mut output = at.room(0.0, n, 2);
+            let mut scratch = at.room(0.0, plan.scratch_length(), 3);
             Ok(Box::new(move || {
                 plan.inverse(
                     black_box(re.slice()),
@@ -543,11 +634,11 @@ fn halfbands(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
                 &format!("halfband {name} decimate by {factor}"),
                 "input sample",
                 block,
-                |level| {
+                |level, at| {
                     let plan = plan(level)?;
                     let mut decimator = Decimator::new(&plan).map_err(text)?;
-                    let input = buffer(&noise(block, 17), 0);
-                    let mut output = Buffer::new(0.0, block + 1, 1);
+                    let input = at.buffer(&noise(block, 17), 0);
+                    let mut output = at.room(0.0, block + 1, 1);
                     Ok(Box::new(move || {
                         decimator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
                     }))
@@ -557,11 +648,11 @@ fn halfbands(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
                 &format!("halfband {name} interpolate by {factor}"),
                 "input sample",
                 block,
-                |level| {
+                |level, at| {
                     let plan = plan(level)?;
                     let mut interpolator = Interpolator::new(&plan).map_err(text)?;
-                    let input = buffer(&noise(block, 19), 0);
-                    let mut output = Buffer::new(0.0, block * factor, 1);
+                    let input = at.buffer(&noise(block, 19), 0);
+                    let mut output = at.room(0.0, block * factor, 1);
                     Ok(Box::new(move || {
                         interpolator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
                     }))
@@ -584,17 +675,17 @@ fn resampled<const N: usize>(
     plan: impl Fn(Level) -> Result<halfband::Plan, String> + Copy,
 ) -> Result<(), String> {
     let factor = 1_usize << stages;
-    let inputs = |seed: u64| -> [Buffer<f64>; N] {
-        core::array::from_fn(|w| buffer(&noise(block, seed + 100 * u64::try_from(w).unwrap_or(0)), 2 * w))
+    let inputs = |at: Places, seed: u64| -> [Buffer<f64>; N] {
+        core::array::from_fn(|w| at.buffer(&noise(block, seed + 100 * u64::try_from(w).unwrap_or(0)), 2 * w))
     };
     let unit = "input sample of a signal";
     let name = format!("halfband elliptic decimate by {factor}, {N} signals");
-    parts.add_at_each_level(&name, unit, block * N, |level| {
+    parts.add_at_each_level(&name, unit, block * N, |level, at| {
         let plan = plan(level)?;
         let decimators = (0..N).map(|_| Decimator::new(&plan).map_err(text));
         let mut decimators = decimators.collect::<Result<Vec<_>, _>>()?;
-        let inputs = inputs(17);
-        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| Buffer::new(0.0, block + 1, 2 * w + 1));
+        let inputs = inputs(at, 17);
+        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| at.room(0.0, block + 1, 2 * w + 1));
         Ok(Box::new(move || {
             let inputs = inputs.each_ref().map(Buffer::slice);
             let mut outputs = outputs.each_mut().map(Buffer::slice_mut);
@@ -608,12 +699,12 @@ fn resampled<const N: usize>(
         }))
     })?;
     let name = format!("halfband elliptic interpolate by {factor}, {N} signals");
-    parts.add_at_each_level(&name, unit, block * N, |level| {
+    parts.add_at_each_level(&name, unit, block * N, |level, at| {
         let plan = plan(level)?;
         let interpolators = (0..N).map(|_| Interpolator::new(&plan).map_err(text));
         let mut interpolators = interpolators.collect::<Result<Vec<_>, _>>()?;
-        let inputs = inputs(19);
-        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| Buffer::new(0.0, block * factor, 2 * w + 1));
+        let inputs = inputs(at, 19);
+        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| at.room(0.0, block * factor, 2 * w + 1));
         Ok(Box::new(move || {
             let inputs = inputs.each_ref().map(Buffer::slice);
             let mut outputs = outputs.each_mut().map(Buffer::slice_mut);
@@ -636,14 +727,14 @@ fn filters(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
         (Structure::StateVariable, "state variable"),
     ] {
         for count in [1_u32, 2, 4, 8] {
-            parts.add_at_each_level(&format!("iir {name} {count} sections"), "sample", block, |level| {
+            parts.add_at_each_level(&format!("iir {name} {count} sections"), "sample", block, |level, at| {
                 let prototype = butterworth(2 * count).map_err(text)?;
                 let sections = sections(&prototype, Band::Lowpass { edge: 0.1 }).map_err(text)?;
                 let plan = iir::Plan::new(&sections, structure).map_err(text)?;
                 let plan = plan.at(level).map_err(text)?;
                 let mut filter = Filter::new(&plan).map_err(text)?;
-                let input = buffer(&noise(block, 23), 0);
-                let mut output = Buffer::new(0.0, block, 1);
+                let input = at.buffer(&noise(block, 23), 0);
+                let mut output = at.room(0.0, block, 1);
                 Ok(Box::new(move || {
                     filter.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
                 }))
@@ -664,7 +755,7 @@ fn several<const N: usize>(
     count: u32,
 ) -> Result<(), String> {
     let name = format!("iir {name} {count} sections, {N} signals");
-    parts.add_at_each_level(&name, "sample of a signal", block * N, |level| {
+    parts.add_at_each_level(&name, "sample of a signal", block * N, |level, at| {
         let prototype = butterworth(2 * count).map_err(text)?;
         let sections = sections(&prototype, Band::Lowpass { edge: 0.1 }).map_err(text)?;
         let plan = iir::Plan::new(&sections, structure).map_err(text)?;
@@ -672,8 +763,8 @@ fn several<const N: usize>(
         let filters = (0..N).map(|_| Filter::new(&plan).map_err(text));
         let mut filters = filters.collect::<Result<Vec<_>, _>>()?;
         let inputs: [Buffer<f64>; N] =
-            core::array::from_fn(|w| buffer(&noise(block, 23 + u64::try_from(w).unwrap_or(0)), 2 * w));
-        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| Buffer::new(0.0, block, 2 * w + 1));
+            core::array::from_fn(|w| at.buffer(&noise(block, 23 + u64::try_from(w).unwrap_or(0)), 2 * w));
+        let mut outputs: [Buffer<f64>; N] = core::array::from_fn(|w| at.room(0.0, block, 2 * w + 1));
         Ok(Box::new(move || {
             let inputs = inputs.each_ref().map(Buffer::slice);
             let mut outputs = outputs.each_mut().map(Buffer::slice_mut);
@@ -688,7 +779,7 @@ fn several<const N: usize>(
 /// all of them, so that it tells whether what one part gains by such vectors the others lose.
 fn chain(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
     let name = "chain of a filter, oversampling and a convolution, 2 signals";
-    parts.add_at_each_level(name, "sample of a signal", 2 * block, |level| {
+    parts.add_at_each_level(name, "sample of a signal", 2 * block, |level, at| {
         let prototype = butterworth(16).map_err(text)?;
         let sections = sections(&prototype, Band::Lowpass { edge: 0.1 }).map_err(text)?;
         let filter = iir::Plan::new(&sections, Structure::TransposedII).map_err(text)?;
@@ -707,15 +798,15 @@ fn chain(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
         let transform = RealFft::new(2 * block).map_err(text)?.at(level);
         let bins = transform.bins();
         // A partition of the response's spectrum for each signal.
-        let responses = [buffer(&noise(bins, 41), 0), buffer(&noise(bins, 43), 1)];
-        let inputs = [buffer(&noise(block, 23), 2), buffer(&noise(block, 29), 3)];
-        let mut filtered = [Buffer::new(0.0, block, 4), Buffer::new(0.0, block, 5)];
-        let mut up = [Buffer::new(0.0, 2 * block, 6), Buffer::new(0.0, 2 * block, 7)];
-        let mut down = [Buffer::new(0.0, block + 1, 8), Buffer::new(0.0, block + 1, 9)];
-        let mut padded = Buffer::new(0.0, 2 * block, 10);
-        let [mut re, mut im] = [Buffer::new(0.0, bins, 11), Buffer::new(0.0, bins, 12)];
-        let mut scratch = Buffer::new(0.0, transform.scratch_length(), 13);
-        let mut convolved = Buffer::new(0.0, 2 * block, 14);
+        let responses = [at.buffer(&noise(bins, 41), 0), at.buffer(&noise(bins, 43), 1)];
+        let inputs = [at.buffer(&noise(block, 23), 2), at.buffer(&noise(block, 29), 3)];
+        let mut filtered = [at.room(0.0, block, 4), at.room(0.0, block, 5)];
+        let mut up = [at.room(0.0, 2 * block, 6), at.room(0.0, 2 * block, 7)];
+        let mut down = [at.room(0.0, block + 1, 8), at.room(0.0, block + 1, 9)];
+        let mut padded = at.room(0.0, 2 * block, 10);
+        let [mut re, mut im] = [at.room(0.0, bins, 11), at.room(0.0, bins, 12)];
+        let mut scratch = at.room(0.0, transform.scratch_length(), 13);
+        let mut convolved = at.room(0.0, 2 * block, 14);
         Ok(Box::new(move || {
             let from = inputs.each_ref().map(Buffer::slice);
             let mut to = filtered.each_mut().map(Buffer::slice_mut);
@@ -764,7 +855,7 @@ pub fn bench(options: &Options) -> Result<(), String> {
     }
     let profile = profile();
     println!(
-        "{} {}, {}, {} times of at least {} ms each, blocks of {}",
+        "{} {}, {}, {} times of at least {} ms each, at {} places in turn, blocks of {}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         profile
@@ -772,6 +863,7 @@ pub fn bench(options: &Options) -> Result<(), String> {
             .map_or("a profile unknown".to_owned(), |name| format!("the {name} profile")),
         options.samples,
         options.least.as_secs_f64() * 1e3,
+        options.places,
         options.block,
     );
     if cfg!(debug_assertions) {
@@ -825,12 +917,13 @@ fn write_json(
     // Writing into a string does not fail.
     let _ = write!(
         text,
-        "{{\n  \"os\": {},\n  \"arch\": {},\n  \"profile\": {},\n  \"samples\": {},\n  \"milliseconds\": {},\n  \"block\": {},\n  \"reference_microseconds\": {{\"median\": {}, \"lower\": {}, \"upper\": {}}},\n  \"measurements\": [",
+        "{{\n  \"os\": {},\n  \"arch\": {},\n  \"profile\": {},\n  \"samples\": {},\n  \"milliseconds\": {},\n  \"places\": {},\n  \"block\": {},\n  \"reference_microseconds\": {{\"median\": {}, \"lower\": {}, \"upper\": {}}},\n  \"measurements\": [",
         json_string(std::env::consts::OS),
         json_string(std::env::consts::ARCH),
         profile.map_or("null".to_owned(), json_string),
         options.samples,
         json_number(options.least.as_secs_f64() * 1e3),
+        options.places,
         options.block,
         json_number(reference[0]),
         json_number(reference[1]),
@@ -882,9 +975,15 @@ fn json_number(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Buffer, LINE, Options, PAGE, Part, buffer, count, json_number, json_string, options, order, quantile};
+    use super::{
+        Collection, LINE, LINES, Options, PAGE, Part, Places, SPREAD, at_each_place_of_the_stack, count, json_number,
+        json_string, options, order, quantile, time,
+    };
     use mutos_kernels::level::Level;
+    use std::cell::RefCell;
+    use std::hint::black_box;
     use std::path::PathBuf;
+    use std::rc::Rc;
     use std::time::Duration;
 
     fn read(arguments: &[&str]) -> Result<Option<Options>, String> {
@@ -899,7 +998,7 @@ mod tests {
             level,
             unit: "call",
             units: 1,
-            run: Box::new(|| ()),
+            runs: vec![Box::new(|| ())],
         };
         // As they are added: each part at each level asked, in turn, and parts without kernels between them.
         let mut parts = vec![part("sum", None)];
@@ -919,6 +1018,55 @@ mod tests {
     }
 
     #[test]
+    fn the_runs_of_a_part_take_the_places_where_it_was_made_in_turn() {
+        let options = Options {
+            samples: 7,
+            least: Duration::ZERO,
+            settle: Duration::ZERO,
+            places: 3,
+            ..Options::default()
+        };
+        let mut parts = Collection {
+            filter: "",
+            levels: &[],
+            places: options.places,
+            parts: Vec::new(),
+        };
+        let taken = Rc::new(RefCell::new(Vec::new()));
+        parts
+            .add("part".to_owned(), "call", 1, |at| {
+                let taken = Rc::clone(&taken);
+                Ok(Box::new(move || taken.borrow_mut().push(at.first)))
+            })
+            .expect("a part");
+        let (measurements, references) = time(&mut parts.parts, &options);
+        assert_eq!((measurements.len(), references.len()), (1, 7));
+        // First the calls that find how many take the least time, of the first place alone; and then for each run a call that is
+        // not timed and those that are.
+        let taken = taken.borrow();
+        let timed = &taken[taken.len() - 14..];
+        let expected: Vec<usize> = [0, 21, 42, 0, 21, 42, 0]
+            .iter()
+            .flat_map(|&line| [line, line])
+            .collect();
+        assert_eq!(timed, expected);
+        assert!(taken[..taken.len() - 14].iter().all(|&line| line == 0));
+    }
+
+    #[test]
+    fn the_stack_takes_every_place_within_a_line() {
+        let mut places = [0; 4];
+        for (turn, place) in places.iter_mut().enumerate() {
+            at_each_place_of_the_stack(turn, &mut || {
+                let here = 0_u128;
+                *place = std::ptr::from_ref(black_box(&here)).addr() % LINE;
+            });
+        }
+        places.sort_unstable();
+        assert_eq!(places.map(|place| place - places[0]), [0, 16, 32, 48]);
+    }
+
+    #[test]
     fn the_options_are_read() {
         assert_eq!(read(&[]), Ok(Some(Options::default())));
         assert_eq!(read(&["--filter", "sum", "--help"]), Ok(None));
@@ -931,6 +1079,8 @@ mod tests {
             "0.5",
             "--settle",
             "2.5",
+            "--places",
+            "3",
             "--block",
             "64",
             "--level",
@@ -945,6 +1095,7 @@ mod tests {
                 samples: 5,
                 least: Duration::from_micros(500),
                 settle: Duration::from_micros(2500),
+                places: 3,
                 block: 64,
                 levels: vec![Level::PORTABLE],
                 json: Some(PathBuf::from("a.json")),
@@ -962,6 +1113,8 @@ mod tests {
             &["--time", "nan"],
             &["--settle", "-1"],
             &["--settle"],
+            &["--places", "0"],
+            &["--places"],
             &["--block", "0"],
             &["--level", "mmx"],
             &["--level", ""],
@@ -987,15 +1140,29 @@ mod tests {
 
     #[test]
     fn buffers_start_at_their_lines_within_a_page() {
-        for line in [0, 1, 5, 63] {
-            let mut numbers = Buffer::new(1.5_f64, 100, line);
+        for (time, times, place, line) in [
+            (0, 1, 0, 0),
+            (0, 1, 1, 13),
+            (0, 8, 5, 1),
+            (1, 8, 0, 8),
+            (7, 8, 4, 44),
+            (2, 3, 1, 55),
+            (99, 100, 0, 63),
+        ] {
+            let at = Places::of(time, times);
+            let mut numbers = at.room(1.5_f64, 100, place);
             assert_eq!(numbers.slice().as_ptr().addr() % PAGE, LINE * line);
             assert_eq!(numbers.slice(), [1.5; 100]);
             numbers.slice_mut()[99] = 2.0;
             assert_eq!(numbers.slice()[99].to_bits(), 2.0_f64.to_bits());
-            let copied = buffer(&[1.0, 2.0, 3.0], line);
+            let copied = at.buffer(&[1.0, 2.0, 3.0], place);
             assert_eq!(copied.slice().as_ptr().addr() % PAGE, LINE * line);
             assert_eq!(copied.slice(), [1.0, 2.0, 3.0]);
+        }
+        // Whichever two of the first five, and whichever way round the page.
+        for (one, other) in (0..5).flat_map(|one| (0..one).map(move |other| (one, other))) {
+            let apart = (SPREAD * one % LINES).abs_diff(SPREAD * other % LINES);
+            assert!(apart.min(LINES - apart) >= 12, "places {one} and {other}");
         }
     }
 

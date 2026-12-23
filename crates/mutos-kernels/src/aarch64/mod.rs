@@ -69,7 +69,7 @@ impl Set {
     }
 
     /// The kernels of the two paths of an elliptic halfband stage for this many signals side by side.
-    pub fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
+    pub fn paths(self, signals: usize, _: usize) -> Option<&'static paths::Kernels> {
         (self == Self::Neon && signals == 1).then_some(&neon::PATHS)
     }
 

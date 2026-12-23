@@ -6,37 +6,46 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Times loops in assembler for x86-64 under Linux, in cycles a step: what an instruction or a form of a
-//! kernel takes on a processor, before a kernel is written with it. `ci/measure.sh loops` builds it with
-//! a file of loops (ci/loops.s says how one is written), and it takes the place of `mutos-tools bench`
-//! in `ci/measure.sh run`, whose options it takes and whose JSON it writes.
+//! Times loops in assembler, for x86-64 under Linux and for AArch64 under Linux and macOS, in cycles a step: what an
+//! instruction or a form of a kernel takes on a processor, before a kernel is written with it. `ci/measure.sh loops`
+//! builds it with a file of loops (`x86_64.s` and `aarch64.s` say how one is written), and it takes the place of
+//! `mutos-tools bench` in `ci/measure.sh run`, whose options it takes and whose JSON it writes.
 //!
-//! A cycle is what a chain of multiplications takes, timed right after each loop: some processors run
+//! A cycle is what a chain of operations on integers takes, timed right after each loop: some processors run
 //! slower for as long as they work on wide vectors, and a little longer. The chain is also timed at the
 //! beginning of each round, when nothing wide has run for a while, and beside the cycles stands how
 //! many times as long one takes after the loop.
 
-use std::arch::global_asm;
+// Before what takes its macro.
+#[cfg(target_os = "linux")]
+#[macro_use]
+#[path = "linux.rs"]
+mod table;
+#[cfg(target_os = "macos")]
+#[macro_use]
+#[path = "macos.rs"]
+mod table;
+
+#[cfg(target_arch = "aarch64")]
+#[path = "aarch64.rs"]
+mod machine;
+#[cfg(target_arch = "x86_64")]
+#[path = "x86_64.rs"]
+mod machine;
+
 use std::ffi::{CStr, c_char};
 use std::fmt::Write as _;
 use std::time::Instant;
 
-global_asm!(include_str!("loops.s"), include_str!(env!("LOOPS")), options(raw));
+use table::{START, STOP};
 
 /// A loop as the table has it, which the macro of its beginning writes.
 #[repr(C)]
 struct Loop {
     name: *const c_char,
     needs: *const c_char,
-    run: unsafe extern "sysv64" fn(memory: *mut Memory, passes: usize),
+    run: machine::Run,
     steps: usize,
-}
-
-unsafe extern "C" {
-    #[link_name = "__start_loops"]
-    static START: Loop;
-    #[link_name = "__stop_loops"]
-    static STOP: Loop;
 }
 
 /// What the loops read and write: 4 KB of their own, 4 KB of coefficients, and the inputs and the outputs of four
@@ -68,17 +77,7 @@ impl Loop {
     /// Whether this processor has the level that the loop needs.
     fn has_its_level(&self) -> bool {
         // SAFETY: the macro wrote a string there that ends in a zero.
-        match unsafe { CStr::from_ptr(self.needs) }.to_bytes() {
-            b"avx2" => is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"),
-            b"avx512" => {
-                is_x86_feature_detected!("avx512f")
-                    && is_x86_feature_detected!("avx512bw")
-                    && is_x86_feature_detected!("avx512cd")
-                    && is_x86_feature_detected!("avx512dq")
-                    && is_x86_feature_detected!("avx512vl")
-            }
-            _ => false,
-        }
+        machine::has(unsafe { CStr::from_ptr(self.needs) }.to_bytes())
     }
 
     /// How many steps so many passes make.

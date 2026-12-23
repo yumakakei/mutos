@@ -41,10 +41,13 @@ use crate::arch;
 use crate::dd::exact_f64;
 use crate::level::Level;
 
-/// How many numbers lie between the two buffers of the stages, nine cache lines: a processor that
+/// How many numbers lie between the two buffers of the stages, forty-one cache lines: a processor that
 /// finds an earlier write by the last 12 bits of its address takes a write at the same place of a
-/// buffer that starts 4096 bytes away, or a multiple of it, for one to the number that it reads.
-const APART: usize = 9 * LINE;
+/// buffer that starts 4096 bytes away, or a multiple of it, for one to the number that it reads. So
+/// a write comes about half a page after the read of the same step, where all outputs of a stage lie whole pages
+/// apart, and half of 1 KB where they lie as much apart: of the distances timed in the stage of radix 4, those from
+/// 1600 to 3136 bytes were the fastest on every processor with AVX-512, and 64 bytes either way the slowest on AMD's.
+const APART: usize = 41 * LINE;
 
 /// The radices of a transform of length n, at least 1, in the order of its stages. Of its factors 2,
 /// as many 8s as leave a power of 4 over, and then the 4s, at most two; where there are 1 or 4 of
@@ -153,6 +156,8 @@ pub struct Mixed {
     buffer: usize,
     /// The first stage by a kernel, where it is of radix 8 and the plan's level has one for so many butterflies.
     kernel: Option<arch::FirstStage>,
+    /// Whether the kernels serve inputs of two arrays, and not those of pairs alone.
+    apart: bool,
 }
 
 /// One stage of radix R, taking the transforms of a span L to those of L·R.
@@ -228,12 +233,14 @@ impl Mixed {
             floor,
             buffer,
             kernel: None,
+            apart: false,
         })
     }
 
     /// The stages by the kernels of this level, or by the portable forms where it has none.
     pub fn set(&mut self, level: Level) {
         let (width, used) = block(&self.radices);
+        self.apart = self.length >= arch::least(level);
         self.kernel = (used == 8)
             .then(|| arch::FirstStage::new(level, self.length / 8))
             .flatten();
@@ -294,7 +301,7 @@ impl Mixed {
                 for (y, (&re, &im)) in buffers[0].iter_mut().zip(re.iter().zip(&*im)) {
                     *y = [[re], [im]];
                 }
-                self.rest::<1, 1>(buffers, re, im);
+                self.rest::<1, 1>(buffers, re, im, false);
             }
         }
     }
@@ -307,7 +314,7 @@ impl Mixed {
         };
         let buffers = self.buffers::<8>(scratch);
         kernel.run(arch::Inputs::Pairs(pairs), numbers_of_mut(buffers[0]));
-        self.rest::<8, 8>(buffers, re, im);
+        self.rest::<8, 8>(buffers, re, im, true);
         true
     }
 
@@ -322,12 +329,12 @@ impl Mixed {
     ) {
         let buffers = self.buffers::<W>(scratch);
         match &self.kernel {
-            Some(kernel) if W == 8 && R == 8 => {
+            Some(kernel) if W == 8 && R == 8 && self.apart => {
                 kernel.run(arch::Inputs::Apart(re, im), numbers_of_mut(buffers[0]));
             }
             _ => stages::first::<W, L, R, M, _>(radix, re, im, buffers[0]),
         }
-        self.rest::<W, R>(buffers, re, im);
+        self.rest::<W, R>(buffers, re, im, self.apart);
     }
 
     /// The two buffers of the numbers, the second empty where no stage takes it, and the blocks of a
@@ -345,8 +352,15 @@ impl Mixed {
     }
 
     /// The stages after the first, from one buffer to the other, and the last of them to re and im
-    /// where the blocks hold W numbers; else the R numbers of each block after them.
-    fn rest<const W: usize, const R: usize>(&self, buffers: [&mut [Block<W>]; 3], re: &mut [f64], im: &mut [f64]) {
+    /// where the blocks hold W numbers; else the R numbers of each block after them: by their kernels, or all by the
+    /// portable forms.
+    fn rest<const W: usize, const R: usize>(
+        &self,
+        buffers: [&mut [Block<W>]; 3],
+        re: &mut [f64],
+        im: &mut [f64],
+        kernels: bool,
+    ) {
         let [mut from, mut to, spare] = buffers;
         let (last, between) = match self.stages.split_last() {
             Some((last, between)) if R == W => (Some(last), between),
@@ -354,7 +368,7 @@ impl Mixed {
         };
         let mut stages_left = between.iter();
         while let Some(stage) = stages_left.next() {
-            let Some(kernel) = &stage.kernel else {
+            let Some(kernel) = stage.kernel.as_ref().filter(|_| kernels) else {
                 stage.middle(from, to, spare);
                 std::mem::swap(&mut from, &mut to);
                 continue;
@@ -377,7 +391,7 @@ impl Mixed {
             }
         }
         match last {
-            Some(last) => match &last.kernel {
+            Some(last) => match last.kernel.as_ref().filter(|_| kernels) {
                 Some(kernel) => kernel.last(last.constants(), halves(last.radix, numbers_of(from)), re, im),
                 None => last.last(from, re, im, spare),
             },

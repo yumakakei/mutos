@@ -19,9 +19,10 @@
 # `build` builds mutos-tools and copies it to PROGRAM.
 #
 # `loops` builds a program at PROGRAM that times the loops in assembler of FILE
-# instead, on x86-64 under Linux (ci/loops.rs, and ci/loops.s for how to write
-# them): what instructions and forms of a kernel take on each processor, before
-# a kernel is written. `run` takes it as it takes mutos-tools.
+# instead, on x86-64 under Linux and on AArch64 under Linux and macOS (ci/loops,
+# whose files x86_64.s and aarch64.s say how to write them): what instructions
+# and forms of a kernel take on each processor, before a kernel is written.
+# `run` takes it as it takes mutos-tools.
 #
 # `run` writes the processor's name to the directory RESULTS and runs
 # `mutos-tools bench` at all levels ROUNDS times over, for the parts whose names
@@ -42,7 +43,7 @@ build() {
 
 loops() {
     LOOPS=$(realpath "$2") rustc --edition 2024 -C opt-level=3 -C linker=clang -C link-arg=-fuse-ld=lld \
-        -o "$1" ci/loops.rs
+        -o "$1" ci/loops/main.rs
 }
 
 # The processor's name, as the system gives it.

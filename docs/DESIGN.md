@@ -420,6 +420,7 @@ Every build for x86-64 changes two tunings of LLVM (`.cargo/config.toml`). Neith
 - rustc warns that it does not know these features. The warnings are expected (rust-lang/rust#162235).
 - A kernel that takes gathers is written in assembly, for the processors that a measurement shows to gain by them, and chosen at run time (§7.1).
 - `ci/targets.sh` checks that in the build for x86-64-v4 the portable forms take vectors of 512 bits and neither gathers nor scatters.
+- **Vectors on the stack.** A loop with more vectors than there are registers keeps some of them on the stack, which LLVM aligns to no more than 16 bytes there. Whether a vector of 256 bits lies across two cache lines is then up to the functions that call the loop's, and the same stages of the Fourier transform took up to 1.15 times as long. These stages therefore hold a place that asks for 64 bytes, by which the compiler aligns their stack (`aligned::frame`).
 
 #### The levels
 
@@ -461,11 +462,11 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 | Work | Zen 5 | Granite Rapids | Emerald Rapids | Zen 4 | Ice Lake | Zen 3 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Level | `avx512` | `avx512-intel` | `avx512-intel` | `avx512-halves` | `avx512vl` | `avx2-zen3` |
-| Windowed halfband, decimating by 2 | 0.54 | 0.56 | 0.52 | 0.96 | 1.02 | 1.00 |
-| IIR filter, 8 sections, 2 signals | 0.64 | 0.68 | 0.71 | 0.93 | 1.04 | 1.00 |
-| Complex Fourier transform, 1024 numbers | 0.70 | 0.78 | 0.76 | 0.94 | 0.96 | 0.99 |
-| Real Fourier transform, 1024 numbers | 0.62 | 0.74 | 0.72 | 0.91 | 0.97 | 0.99 |
-| In a chain | 0.76 | 0.98 | 0.95 | 0.94 | 0.98 | 0.99 |
+| Windowed halfband, decimating by 2 | 0.54 | 0.57 | 0.52 | 0.97 | 1.00 | 1.00 |
+| IIR filter, 8 sections, 2 signals | 0.63 | 0.67 | 0.70 | 0.92 | 0.95 | 1.00 |
+| Complex Fourier transform, 1024 numbers | 0.69 | 0.79 | 0.75 | 0.92 | 0.96 | 0.97 |
+| Real Fourier transform, 1024 numbers | 0.60 | 0.74 | 0.71 | 0.93 | 0.97 | 1.00 |
+| In a chain | 0.75 | 0.97 | 0.95 | 0.91 | 0.98 | 0.99 |
 
 "In a chain" is a filter, an oversampling and a convolution that run in turn, as one thread of a graph of nodes runs them.
 
@@ -495,9 +496,9 @@ Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the 
 
 | Time on Ice Lake (`avx2` is 1) | 512 bits (`avx512`) | 256 bits (`avx512vl`) |
 | --- | --- | --- |
-| Windowed halfband, decimating by 2 | 0.80 | 1.02 |
-| IIR filter, 8 sections, 2 signals | 0.83 | 1.04 |
-| In a chain | 1.08 | 0.98 |
+| Windowed halfband, decimating by 2 | 0.80 | 1.00 |
+| IIR filter, 8 sections, 2 signals | 0.84 | 0.95 |
+| In a chain | 1.10 | 0.98 |
 
 **The recursive filters on Intel's processors (`avx512-intel`, `avx512vl`).** The kernels run without the rules on the states, and tell at the end whether these had work to do (ALGORITHMS §2.3). On vectors of 256 bits there are two ways to find this out, and Intel's processors take the one by integers.
 
@@ -514,8 +515,8 @@ Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the 
 | SVF, by the least magnitude | 20.14 | 18.62 | 18.21 | 15.25 | 14.53 |
 
 - On vectors of 512 bits, Intel's processors take integers at the ports of the products too. The least magnitude serves there: 8 sections of the transposed direct form II for four signals take 16.4 cycles a sample on Emerald Rapids, and 18.6 by integers.
-- Where one vector holds all sections of two signals, the recursion alone decides the time. Some structures then take less by the least magnitude, which serves these.
-- The elliptic halfbands for two signals take the kernels of AVX2 on Intel's processors, which go by integers. On average, that is 0.95 of the time in blocks of 64 samples. In blocks of 512, it is 0.95 on Ice Lake, and 0.99 from Sapphire Rapids on.
+- Where one vector holds all sections of all signals, the recursion alone decides the time. Direct form I, and for two signals some of the other structures, then take less by the least magnitude, which serves these.
+- The elliptic halfbands for two signals take the kernels of AVX2 on Intel's processors, which go by integers, but for stages of a single level from Sapphire Rapids on. On average, that is 0.95 of the time in blocks of 64 samples. In blocks of 512, it is 0.95 on Ice Lake, and 0.99 from Sapphire Rapids on.
 
 **Zen 3 (`avx2-zen3`).** The first stage of the Fourier transform makes a part of its sums fused steps with a factor of 1, which moves them from the units for additions to those for products. On most processors, the shuffles across the halves of a vector go to the units for additions, so this is a gain. On Zen 3 they go to the units for products, so it is a loss.
 
@@ -528,8 +529,9 @@ Over whole transforms the difference is small. On average over 12 lengths, compl
 
 #### How it is measured
 
-- `mutos-tools bench --level all` times the levels beside one another in one run. A workflow started by hand (`.github/workflows/measure.yml`) does so on the processors of GitHub's runners. It can also time loops in assembler given to it (`ci/loops.rs`), so that the instructions and the forms that a kernel could take are compared on these processors before one is written.
+- `mutos-tools bench --level all` times the levels beside one another in one run. A workflow started by hand (`.github/workflows/measure.yml`) does so on the processors of GitHub's runners. It can also time loops in assembler given to it (`ci/loops/`), so that the instructions and the forms that a kernel could take are compared on these processors before one is written.
 - **The clock is given time to come back.** It does so only some time after the last vector of 512 bits, about 2 ms on Intel's processors for servers ([Gottschlag and Bellosa 2019](https://arxiv.org/abs/1901.04982)). `mutos-tools bench` therefore runs the parts of one level together, after 10 ms of scalar work by default. On Ice Lake, `avx512vl` timed right after `avx512` seemed to take 1.07 to 1.08 times as long for a transform whose code is that of `avx2` (44100 real numbers).
+- **Where the memory lies is averaged out.** Each part is made eight times, its memory at other places each time, and its runs take these in turn. On Zen 4, where two arrays lie in their pages alone made a real transform of 16,384 numbers take up to 1.3 times as long (ALGORITHMS §2.8).
 - **Parts are timed in a chain too.** What one part gains by vectors of 512 bits, and what the others lose by the lower clock, does not show in the times of single parts. Each level has an item that runs a filter, an oversampling and a convolution in turn.
 
 ## 8. Operating systems
@@ -1923,7 +1925,7 @@ crates/
   mutos-tools/          tools without a user interface: export (mutos-tools render), checks, benchmarks (mutos-tools bench)
   mutos-canvas/         layout, hit testing, display lists, accessibility trees
   mutos-capi/           the C ABI built into the UI process: the communication with the core process, the copy of the project, the canvases. It shares no pointers, and passes values alone
-ci/                     setup.sh, rust.sh, targets.sh, reuse.sh, fuzz.sh, python.sh: the scripts of the CI; measure.sh and loops.rs: measurements
+ci/                     setup.sh, rust.sh, targets.sh, reuse.sh, fuzz.sh, python.sh: the scripts of the CI; measure.sh and loops/: measurements
 docs/                   DESIGN, NODES and ALGORITHMS (each with its Japanese version), DEPENDENCIES
 fuzz/                   the fuzz targets (libfuzzer/, a crate outside the workspace), their seed inputs, and the inputs that once made them fail
 scripts/                the scripts that derive constants and write the references of the tests, with mpmath, and that make tables of measurements (ruff.toml checks them)

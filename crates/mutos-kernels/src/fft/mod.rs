@@ -22,6 +22,11 @@
 //! Running a plan allocates nothing: the caller hands it a scratch buffer of
 //! [`ComplexFft::scratch_length`] numbers, so that one read-only plan can serve several nodes.
 //!
+//! Where the arrays lie changes no result, but the time: a transform is fastest where each array begins at a cache
+//! line, and where no two of them begin within about 1 KB of one another, counted within a page of 4096 bytes. A
+//! processor that compares addresses by their lowest 12 bits first takes a write to one array for one to the
+//! number of another that it reads next.
+//!
 //! Each plan bounds its own error ([`ErrorBound`]), from an analysis of the roundings of the
 //! operations that it runs, which the tests hold it to against references in double-double.
 

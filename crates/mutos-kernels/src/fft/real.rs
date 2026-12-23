@@ -39,8 +39,9 @@ pub struct RealFft {
     forward_bound: ErrorBound,
     /// The bound of the inverse transform's error, against the 2-norm of the bins given.
     inverse_bound: ErrorBound,
-    /// The kernels of the steps around the complex transform, where the plan's level has some.
-    kernels: Option<arch::Bins>,
+    /// The kernels of the steps around the complex transform, forward and inverse, where the plan's level has some that take
+    /// less time for this length.
+    kernels: [Option<arch::Bins>; 2],
 }
 
 impl RealFft {
@@ -71,7 +72,7 @@ impl RealFft {
                 twiddles: [Vec::new(), Vec::new()],
                 forward_bound,
                 inverse_bound,
-                kernels: None,
+                kernels: [None; 2],
             });
         }
         let half = length / 2;
@@ -93,7 +94,7 @@ impl RealFft {
             twiddles,
             forward_bound,
             inverse_bound,
-            kernels: None,
+            kernels: [None; 2],
         };
         Ok(plan.at(Level::best()))
     }
@@ -102,7 +103,7 @@ impl RealFft {
     #[must_use]
     pub fn at(mut self, level: Level) -> Self {
         self.inner = self.inner.at(level);
-        self.kernels = arch::Bins::new(level);
+        self.kernels = arch::Bins::new(level, self.length / 2);
         self
     }
 
@@ -170,7 +171,7 @@ impl RealFft {
         if half.is_multiple_of(2) {
             im[half / 2] = -im[half / 2];
         }
-        if let Some(kernels) = self.kernels {
+        if let Some(kernels) = self.kernels[0] {
             kernels.separate(
                 &mut re[..half],
                 &mut im[..half],
@@ -214,7 +215,7 @@ impl RealFft {
         if half.is_multiple_of(2) {
             (work_re[half / 2], work_im[half / 2]) = (2.0 * re[half / 2], -2.0 * im[half / 2]);
         }
-        if let Some(kernels) = self.kernels {
+        if let Some(kernels) = self.kernels[1] {
             kernels.join([re, im], self.twiddles.each_ref().map(Vec::as_slice), work_re, work_im);
         } else {
             let (z_re, z_re_mirrored) = work_re[1..].split_at_mut(half / 2);
@@ -229,9 +230,7 @@ impl RealFft {
             );
         }
         self.inner.inverse(work_re, work_im, scratch);
-        let made = self
-            .kernels
-            .map_or(0, |kernels| kernels.pairs(work_re, work_im, output));
+        let made = self.kernels[1].map_or(0, |kernels| kernels.pairs(work_re, work_im, output));
         // The rest cut off before they are zipped, which the compiler then takes in vectors: skipped after, they went one by
         // one.
         let pairs = &mut output.as_chunks_mut::<2>().0[made..];

@@ -81,6 +81,9 @@ pub struct Kernels {
     pub join: Kernel<Call>,
     /// Pairs out of two arrays, where it takes less time than the portable form.
     pub pairs: Option<Kernel<Pairs>>,
+    /// The fewest numbers of the complex transform for which the forward transform's step, and the inverse's two, take less
+    /// time than the portable forms.
+    pub least: [usize; 2],
 }
 
 /// The kernels at a level that has some.
@@ -88,9 +91,11 @@ pub struct Kernels {
 pub struct Bins(&'static Kernels);
 
 impl Bins {
-    /// Those of this level, which this processor has.
-    pub fn new(level: Level) -> Option<Self> {
-        level.set().bins().map(Self)
+    /// Those of this level, which this processor has, for the forward transform and for the inverse one, where they serve a
+    /// complex transform of so many numbers.
+    pub fn new(level: Level, length: usize) -> [Option<Self>; 2] {
+        let kernels = level.set().bins();
+        [0, 1].map(|way| kernels.filter(|kernels| length >= kernels.least[way]).map(Self))
     }
 
     /// The bins k and m − k of the real transform, k from 1 below m/2, from Zₖ and Z₍ₘ₋ₖ₎ at their places in re + i·im, m

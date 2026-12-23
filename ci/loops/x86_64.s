@@ -6,8 +6,8 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
-# What stands around the loops that ci/loops.rs times: `loop` before the
-# instructions of one and `end` after them, in Intel's syntax.
+# What stands around the loops for x86-64 that ci/loops/main.rs times: `loop`
+# before the instructions of one and `end` after them, in Intel's syntax.
 #
 #   loop "eight sums side by side", 8, avx512
 #       vfmadd231pd zmm0, zmm30, zmm31
@@ -30,16 +30,14 @@
 #
 # rcx counts the turns and r15 the passes; r12, r13 and r14 are free.
 .macro loop name:req, steps:req, needs:req
-    .pushsection .rodata.loops, "a"
+    names
 .Lname\@:
     .asciz "\name"
 .Lneeds\@:
     .asciz "\needs"
-    .popsection
-    # Kept though nothing but the section's bounds refers to it.
-    .pushsection loops, "awR"
+    table
     .quad .Lname\@, .Lneeds\@, .Lcode\@, \steps
-    .popsection
+    code
     .p2align 6
 .Lcode\@:
     push rbx

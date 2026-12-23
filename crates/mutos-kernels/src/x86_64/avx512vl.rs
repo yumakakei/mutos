@@ -19,6 +19,7 @@ butterflies!(of_32_registers: ymm of 32);
 pub static STAGES: stages::Kernels = stages::Kernels {
     firsts: &[FIRST],
     later: of_32_registers::LATER,
+    least: 32,
 };
 
 /// The first of these stages, which also serves transforms too short for vectors of 512 bits.

@@ -157,7 +157,8 @@ impl Set {
     pub fn bins(self) -> Option<&'static bins::Kernels> {
         match self {
             Self::Portable | Self::Avx2 | Self::Avx2Zen3 | Self::Avx512Vl => None,
-            Self::Avx512 | Self::Avx512Intel | Self::Avx512Halves => Some(&avx512::BINS),
+            Self::Avx512 | Self::Avx512Halves => Some(&avx512::BINS),
+            Self::Avx512Intel => Some(&avx512::BINS_INTEL),
         }
     }
 
@@ -170,14 +171,16 @@ impl Set {
         }
     }
 
-    /// The kernels of the two paths of an elliptic halfband stage for this many signals side by side, where they take
-    /// less time than those for fewer.
-    pub fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
+    /// The kernels of the two paths of an elliptic halfband stage of so many levels for this many signals side by side,
+    /// where they take less time than those for fewer.
+    pub fn paths(self, signals: usize, levels: usize) -> Option<&'static paths::Kernels> {
         match (self, signals) {
             (Self::Portable, _) => None,
             (_, 1) => Some(&avx2::PATHS[0]),
-            // Those for AVX2 tell of small outputs by integers, which takes less time on Intel's processors.
-            (Self::Avx2 | Self::Avx2Zen3 | Self::Avx512Vl | Self::Avx512Intel, 2) => Some(&avx2::PATHS[1]),
+            // Those for AVX2 tell of small outputs by integers, which takes less time on Intel's processors, but where a
+            // single level waits for its recursion alone.
+            (Self::Avx2 | Self::Avx2Zen3 | Self::Avx512Vl, 2) => Some(&avx2::PATHS[1]),
+            (Self::Avx512Intel, 2) if levels > 1 => Some(&avx2::PATHS[1]),
             (_, 2) => Some(&avx512vl::PATHS),
             (Self::Avx512 | Self::Avx512Intel, 4) => Some(&avx512::PATHS),
             _ => None,
@@ -215,13 +218,14 @@ impl Set {
             Self::Avx512Halves => 16 / signals,
             Self::Avx512Vl => several::Signals::SECTIONS,
         };
-        // Of these, those that tell of small states by integers take less time on Intel's processors, but where one vector
-        // holds all sections of two signals and the steps wait for the recursion alone.
+        // Of these, those that tell of small states by integers take less time on Intel's processors, but for some where one
+        // vector holds all sections of all signals, and the steps wait for the recursion alone.
         let by_integers = |index: usize| {
-            let alone = signals == 2 && index < 2;
+            let alone = (index + 1) * signals <= 4;
             match self {
-                Self::Avx512Vl => !alone || structure != Structure::TransposedII,
-                Self::Avx512Intel => !alone || structure == Structure::DirectI,
+                Self::Avx512Vl | Self::Avx512Intel if !alone => true,
+                Self::Avx512Vl if structure == Structure::StateVariable => true,
+                Self::Avx512Vl | Self::Avx512Intel => signals == 4 && structure != Structure::DirectI,
                 _ => false,
             }
         };
