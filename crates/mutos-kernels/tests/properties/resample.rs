@@ -21,7 +21,7 @@ use mutos_kernels::halfband::{
 };
 use mutos_kernels::level::Level;
 
-use super::errors::{LARGE, Reach, Reference, Reset, TINY, gamma, variance};
+use super::errors::{LARGE, Reach, Reference, Reset, TINY, counted, gamma, variance};
 
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default.
 pub const BELOW: f64 = f64::from_bits((1023 - 500) << 52);
@@ -394,11 +394,13 @@ impl Gains {
                         Way::Down => Reach {
                             worst: sum + middle.abs(),
                             squares: middle.mul_add(middle, squares),
+                            ..Reach::default()
                         },
                         // One output of twice the taps, and one that is an input.
                         Way::Up => Reach {
                             worst: (2.0 * sum).max(1.0),
                             squares: f64::midpoint(4.0 * squares, 1.0),
+                            ..Reach::default()
                         },
                     };
                     Some(Gain {
@@ -419,10 +421,12 @@ impl Gains {
                         Way::Down => Reach {
                             worst: f64::midpoint(paths[0].worst, paths[1].worst),
                             squares: f64::midpoint(paths[0].squares, paths[1].squares) / 2.0,
+                            ..Reach::default()
                         },
                         Way::Up => Reach {
                             worst: paths[0].worst.max(paths[1].worst),
                             squares: f64::midpoint(paths[0].squares, paths[1].squares),
+                            ..Reach::default()
                         },
                     };
                     Some(Gain {
@@ -455,8 +459,9 @@ fn largest(states: &[[f64; 2]]) -> f64 {
         .fold(0.0, |most, state| most.max(state.abs()))
 }
 
-/// How an error of the output of section `section` reaches its path's output, or one of that output as its state alone: by
-/// 1/(1 + az⁻¹) of the section's a, and the sections of the path after it.
+/// How an error of the output of section `section` reaches its path's output, or one of that output as a state alone,
+/// which is the next section's last input too: by 1/(1 + az⁻¹) of the section's a, and the sections of the path after
+/// it.
 fn reach(coefficients: &[f64], section: usize, kept: bool, length: usize) -> Reach {
     let later = || coefficients.iter().skip(section + 2).step_by(2);
     let (a, mut last, mut states) = (coefficients[section], 0.0_f64, vec![[0.0_f64; 2]; later().count()]);
@@ -468,6 +473,9 @@ fn reach(coefficients: &[f64], section: usize, kept: bool, length: usize) -> Rea
             y = if kept { 0.0 } else { 1.0 };
         }
         let out = along(later(), &mut states, y);
+        if let (true, 0, Some(state)) = (kept, n, states.first_mut()) {
+            state[0] = 1.0;
+        }
         (out, last.abs().max(largest(&states)))
     })
 }
@@ -486,9 +494,9 @@ fn through(coefficients: &[f64], path: usize, length: usize) -> Reach {
 /// The exact run of a plan's stages from rest over this input, and the bounds of the error of any form of it, by the plan's
 /// `gains` that way over at least as many samples.
 ///
-/// The rule for states that are not finite applies as the plan's stages apply it, and that of `engine.flush_below` does not:
-/// what it takes away is an error of theirs, of less than the threshold wherever and whenever it sets a state to 0. Numbers so
-/// small that binary64 holds few of their digits are taken 2⁶⁰⁰ times as large, exactly.
+/// The rule for states that are not finite applies as the plan's stages apply it, and that of `engine.flush_below` does
+/// not: what it takes away is an error of theirs, of less than the threshold wherever and whenever it sets a state to
+/// 0. Numbers so small that binary64 holds few of their digits are taken 2⁶⁰⁰ times as large, exactly.
 #[must_use]
 pub fn reference(plan: &Plan, way: Way, gains: &Gains, input: &[f64], flush: Flush) -> Reference {
     let largest = input
@@ -645,18 +653,32 @@ impl Reset for Passages {
                             Way::Up => weights.iter().skip(path).step_by(2).copied().collect(),
                         };
                         let steps = coefficients.iter().zip(sections).skip(path).step_by(2);
-                        for (&a, samples) in steps.collect::<Vec<_>>().into_iter().rev() {
-                            // y = a(x − y₁) + x₁: an output is the state of the next sample, and an input its x₁.
+                        let steps: Vec<(&f64, &Vec<(f64, bool)>)> = steps.collect();
+                        for (index, &(&a, samples)) in steps.iter().enumerate().rev() {
+                            // y = a(x − y₁) + x₁: an output is the state of the next sample, and an input its x₁, which
+                            // is the state of the section before.
+                            let before = index.checked_sub(1).map(|before| steps[before].1);
                             let mut next = 0.0;
-                            for (weight, &(error, zeroed)) in own.iter_mut().zip(samples).rev() {
+                            for (n, (weight, &(error, zeroed))) in own.iter_mut().zip(samples).enumerate().rev() {
                                 let state = if zeroed { 0.0 } else { -a * next };
                                 let made = *weight + state;
-                                worst = state.abs().mul_add(self.below, worst);
+                                // What the threshold takes away of the state, for this section and for the next one.
+                                worst = (a * next).abs().mul_add(self.below, worst);
                                 // An output that is finite goes by no number that is not.
                                 if made != 0.0 {
                                     worst = made.abs().mul_add(error, worst);
                                 }
-                                *weight = a.mul_add(made, next);
+                                let as_state = if before.is_some_and(|before| before[n].1) {
+                                    0.0
+                                } else {
+                                    next
+                                };
+                                worst = if before.is_some() {
+                                    next.abs().mul_add(self.below, worst)
+                                } else {
+                                    worst
+                                };
+                                *weight = a.mul_add(made, as_state);
                                 next = made;
                             }
                         }
@@ -715,9 +737,9 @@ impl Exact {
                     let (sum, terms) = both(1.0, &|j| at(i, half + j), &|j| at(i, half - j));
                     let middle = at(i, half).mul_f64(taps[0]);
                     self.signal.push(sum + middle);
-                    errors.push(error(terms + middle.hi.abs()));
-                    // A NaN leaves the most as it is.
-                    most = most.max(terms + middle.hi.abs());
+                    let terms = counted(terms + middle.hi.abs());
+                    errors.push(error(terms));
+                    most = most.max(terms);
                     count += 1.0;
                 }
                 variances += self.signal.iter().map(|y| variance(y.hi, self.least)).sum::<f64>();
@@ -726,6 +748,7 @@ impl Exact {
                 for k in 0..input.len() {
                     let (sum, terms) = both(2.0, &|j| at(k, usize::midpoint(half, j)), &|j| at(k, (half - j) / 2));
                     self.signal.extend([sum, at(k, (half - 1) / 2)]);
+                    let terms = counted(terms);
                     errors.extend([error(terms), 0.0]);
                     most = most.max(terms);
                     count += 2.0;
@@ -756,17 +779,22 @@ impl Exact {
         let (mut sections, mut means) = (vec![Vec::new(); coefficients.len()], Vec::new());
         for (path, signal) in paths.iter_mut().enumerate() {
             let own = coefficients.iter().zip(&gain.sections).zip(&mut sections);
+            // Of the section before, whether each of its last outputs was set to 0; the inputs of the path are no such
+            // state.
+            let mut zeroed = vec![false; signal.len()];
             for ((&a, [output, kept]), samples) in own.skip(path).step_by(2) {
                 let (mut last, mut most, mut variances) = ([zero; 2], 0.0_f64, 0.0_f64);
-                for value in signal.iter_mut() {
+                for (value, before) in signal.iter_mut().zip(&mut zeroed) {
                     let (x, [x1, y1]) = (*value, last);
                     let (ax, ay1) = (a * x.hi, a * y1.hi);
-                    let terms = x1.hi.abs() + ax.abs() + ay1.abs();
+                    let terms = counted(x1.hi.abs() + ax.abs() + ay1.abs());
                     most = most.max(terms);
                     variances += variance(x1.hi + ax, self.least) + variance(x1.hi + ax - ay1, self.least);
                     *value = (x - y1).mul_f64(a) + x1;
                     let resets = self.flush.nonfinite == Nonfinite::Zero && !value.hi.is_finite();
-                    last = [x, if resets { zero } else { *value }];
+                    // The input is the last output of the section before, which the rule may have set to 0 as well.
+                    last = [if *before { zero } else { x }, if resets { zero } else { *value }];
+                    *before = resets;
                     if self.passages.is_some() {
                         samples.push((error(3, terms), resets));
                     }
@@ -784,7 +812,7 @@ impl Exact {
                 for (k, &even) in first.iter().enumerate() {
                     let odd = k.checked_sub(1).map_or(zero, |k| second[k]);
                     let mean = (even + odd).scaled(-1);
-                    let terms = f64::midpoint(even.hi.abs(), odd.hi.abs());
+                    let terms = counted(f64::midpoint(even.hi.abs(), odd.hi.abs()));
                     means.push(error(2, terms));
                     most = most.max(terms);
                     variances += variance(mean.hi, self.least);

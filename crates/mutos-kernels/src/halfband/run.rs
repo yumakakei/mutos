@@ -19,11 +19,11 @@
 use std::collections::TryReserveError;
 
 use super::kaiser::Design;
+use super::sections::Sections;
 use super::{Plan, Stage};
 use crate::arch;
-use crate::cascade::{CHUNK, Rules, Step, cascade};
 use crate::flush::Flush;
-use crate::scratch::{Kept, Room, Scratch};
+use crate::scratch::{CHUNK, Kept, Room, Scratch};
 
 /// The last inputs of a windowed stage of one kind, from the oldest, and room after them for those
 /// of a chunk.
@@ -110,127 +110,6 @@ enum State {
     Elliptic { sections: Sections, pending: f64 },
 }
 
-/// The states of an elliptic stage's sections, in one of two forms.
-#[derive(Clone, Debug)]
-struct Sections {
-    /// Path 0's and then path 1's, each its last input and its last output, as [`cascade`] keeps them.
-    each: Vec<[f64; 4]>,
-    /// As the kernels take them ([`arch::Rows`]), twice over, for those before some samples and those after them.
-    rows: Vec<[f64; 2]>,
-    /// Whether they are in the second half of `rows` or in the first; `None` where they are in `each`.
-    later: Option<bool>,
-    /// The path of a row's first number: 1 of a decimator, and 0 of an interpolator.
-    first: usize,
-}
-
-impl Sections {
-    /// So many sections at rest.
-    fn new(count: usize, decimating: bool) -> Result<Self, TryReserveError> {
-        let (mut each, mut rows) = (Vec::new(), Vec::new());
-        each.try_reserve_exact(count)?;
-        each.resize(count, [0.0; 4]);
-        let twice = 2 * (count.div_ceil(2) + 1);
-        rows.try_reserve_exact(twice)?;
-        rows.resize(twice, [0.0; 2]);
-        Ok(Self {
-            each,
-            rows,
-            later: Some(false),
-            first: usize::from(decimating),
-        })
-    }
-
-    /// Where a section lies in the rows: its path and its level.
-    fn place(&self, section: usize) -> (usize, usize) {
-        let own = self.each.len().div_ceil(2);
-        if section < own {
-            (0, section)
-        } else {
-            (1, section - own)
-        }
-    }
-
-    /// A section's last input and its last output.
-    fn state(&self, section: usize) -> [f64; 2] {
-        match self.later {
-            Some(later) => {
-                let ((path, level), half) = (self.place(section), self.rows.len() / 2);
-                let from = usize::from(later) * half + level;
-                [from, from + 1].map(|row| self.rows[row][self.first ^ path])
-            }
-            None => [self.each[section][0], self.each[section][1]],
-        }
-    }
-
-    /// As the kernels take them, where they are so: each section's last input is the last output of the one before it. What a
-    /// kernel writes as the next ones are the states from then on, but after [`Sections::back`].
-    fn turn(&mut self) -> Option<arch::Rows<'_>> {
-        let later = self.later?;
-        self.later = Some(!later);
-        let half = self.rows.len() / 2;
-        let (one, other) = self.rows.split_at_mut(half);
-        let (now, next) = if later { (&*other, one) } else { (&*one, other) };
-        Some(arch::Rows { now, next })
-    }
-
-    /// Takes the states again that were handed to a kernel, and not those that it has written.
-    fn back(&mut self) {
-        self.later = self.later.map(|later| !later);
-    }
-
-    /// As [`cascade`] takes them, while `run` does, and after it too where there are no kernels to take them next.
-    fn each(&mut self, kernels: bool, run: impl FnOnce(&mut [[f64; 4]])) {
-        if self.later.is_some() {
-            for section in 0..self.each.len() {
-                let [x1, y1] = self.state(section);
-                self.each[section] = [x1, y1, 0.0, 0.0];
-            }
-        }
-        run(&mut self.each);
-        self.later = None;
-        if !kernels {
-            return;
-        }
-        // A rule may have set a section's last output to 0, but not the input of the next one.
-        let own = self.each.len().div_ceil(2);
-        let follows = |section: usize| {
-            section == 0 || section == own || self.each[section][0].to_bits() == self.each[section - 1][1].to_bits()
-        };
-        if (0..self.each.len()).all(follows) {
-            for section in 0..self.each.len() {
-                let ((path, level), [x1, y1, ..]) = (self.place(section), self.each[section]);
-                let lane = self.first ^ path;
-                (self.rows[level][lane], self.rows[level + 1][lane]) = (x1, y1);
-            }
-            self.later = Some(false);
-        }
-    }
-
-    fn zero(&mut self) {
-        self.rows.fill([0.0; 2]);
-        self.later = Some(false);
-    }
-
-    fn copy_from(&mut self, other: &Self) {
-        self.each.copy_from_slice(&other.each);
-        self.rows.copy_from_slice(&other.rows);
-        (self.later, self.first) = (other.later, other.first);
-    }
-
-    fn try_clone(&self) -> Result<Self, TryReserveError> {
-        let mut copy = Self::new(self.each.len(), self.first == 1)?;
-        copy.copy_from(self);
-        Ok(copy)
-    }
-}
-
-/// The same states are the same in either form.
-impl PartialEq for Sections {
-    fn eq(&self, other: &Self) -> bool {
-        self.each.len() == other.each.len() && (0..self.each.len()).all(|s| self.state(s) == other.state(s))
-    }
-}
-
 impl State {
     /// An elliptic stage's sections, and the input that is pending.
     fn elliptic(&mut self) -> (&mut Sections, &mut f64) {
@@ -264,9 +143,7 @@ impl State {
             (Self::Windowed { taken, middle }, Stage::Windowed(design)) => {
                 [taken.history, middle.history] == histories(design.taps.len() - 1, kernel, decimating)
             }
-            (Self::Elliptic { sections, .. }, Stage::Elliptic(design)) => {
-                sections.each.len() == design.coefficients.len()
-            }
+            (Self::Elliptic { sections, .. }, Stage::Elliptic(design)) => sections.count() == design.coefficients.len(),
             _ => false,
         }
     }
@@ -344,62 +221,7 @@ fn recursive(states: &[State]) -> impl Iterator<Item = f64> + '_ {
             State::Windowed { .. } => None,
             State::Elliptic { sections, .. } => Some(sections),
         })
-        .flat_map(|sections| (0..sections.each.len()).map(|section| sections.state(section)[1]))
-}
-
-/// A section (a + z⁻¹)/(1 + az⁻¹) of an elliptic stage's path, at the path's rate, half the stage's
-/// higher rate: y = (ax + x₁) − ay₁, each of the two in one fused step, that with the section's own
-/// last output the last, which the next step waits for.
-#[derive(Clone, Copy)]
-struct Allpass;
-
-impl Step<1> for Allpass {
-    // The last input only holds a past sample.
-    const RULED: &'static [usize] = &[1];
-    const SIDE_BY_SIDE: &'static [(usize, usize)] = &[(4, 128)];
-
-    #[inline(always)]
-    fn step(self, [a]: [f64; 1], [x1, y1, _, _]: [f64; 4], x: f64) -> (f64, [f64; 4]) {
-        let y = (-a).mul_add(y1, a.mul_add(x, x1));
-        (y, [x, y, 0.0, 0.0])
-    }
-}
-
-/// One path of an elliptic stage, path 0 or 1, over its samples in place: its sections in the order
-/// of their coefficients, of which path 0 takes the odd-numbered and path 1 the even-numbered.
-fn path(coefficients: &[f64], sections: &mut [[f64; 4]], which: usize, samples: &mut [f64], rules: &mut Rules<'_>) {
-    let first = coefficients.len().div_ceil(2);
-    let held = if which == 0 {
-        &mut sections[..first]
-    } else {
-        &mut sections[first..]
-    };
-    cascade::<_, 1, 4>(Allpass, |l| [coefficients[2 * l + which]], held, samples, rules);
-}
-
-/// Both paths of an elliptic stage for one signal by the portable form, one after the other, into pairs of outputs, lane 0
-/// one of path `first` and lane 1 one of the other: `input` gives the kth input of each path. It is no part of the functions
-/// that call it, whose usual way is by the kernels.
-#[inline(never)]
-fn both_paths(
-    coefficients: &[f64],
-    sections: &mut [[f64; 4]],
-    first: usize,
-    input: impl Fn(usize, usize) -> f64,
-    pairs: &mut [[f64; 2]],
-    rules: &mut Rules<'_>,
-) {
-    let mut lane = Scratch::<CHUNK>::new();
-    let lane = lane.zeros(pairs.len());
-    for which in 0..2 {
-        for (k, sample) in lane.iter_mut().enumerate() {
-            *sample = input(which, k);
-        }
-        path(coefficients, sections, which, lane, rules);
-        for (sample, pair) in lane.iter().zip(&mut *pairs) {
-            pair[first ^ which] = *sample;
-        }
-    }
+        .flat_map(Sections::outputs)
 }
 
 /// H and R of [`decimate`] for one signal.
@@ -677,6 +499,16 @@ impl Through<'_, '_> {
         };
         (&mut self.states[at.place], self.resets, inputs, outputs)
     }
+
+    /// The last of the stage's inputs.
+    fn last(&self, at: At) -> Option<f64> {
+        let last = at.count.checked_sub(1)?;
+        Some(if at.turn == 0 {
+            self.input[at.start + last]
+        } else {
+            self.kept[(at.turn + 1) % 2].numbers()[last]
+        })
+    }
 }
 
 /// W signals, each through its own decimator of the plan, N inputs at a time, and the count of the outputs of each.
@@ -833,58 +665,43 @@ fn decimate_elliptic<const W: usize, const R: usize>(
     let paired = (2 * at.given).saturating_sub(usize::from(!odd));
     // Where the next input is an even one, the last was an odd one, and waits for it.
     let waits = odd == (at.count % 2 == 1);
-    let mut held = [None; W];
-    let mut each = signals.iter_mut().zip(&mut *rooms).zip(&mut held);
+    let mut each = signals.iter_mut().zip(&mut *rooms);
     let stands = kernels.and_then(|kernels| {
         kernels.down::<W>(at.given, flush, || {
-            let ((signal, room), held) = each.next().expect("a signal for each place");
+            let (signal, room) = each.next().expect("a signal for each place");
             let (state, _, inputs, outputs) = signal.stage(at);
             let (sections, pending) = state.elliptic();
-            let before = *pending;
-            *held = Some(before);
-            if waits && let Some(&last) = inputs.last() {
-                *pending = last;
-            }
             arch::Down {
-                states: sections.turn(),
-                pending: (!odd).then_some(before),
+                states: sections.both(),
+                pending: (!odd).then_some(*pending),
                 inputs: &inputs[..paired],
                 pairs: room.room(),
                 outputs,
             }
         })
     });
-    let stands = stands.unwrap_or([false; W]);
-    if stands == [true; W] {
-        return;
-    }
-    for (((signal, room), held), stands) in signals.iter_mut().zip(rooms).zip(held).zip(stands) {
+    let (tried, stands) = (stands.is_some(), stands.unwrap_or([false; W]));
+    for ((signal, room), stands) in signals.iter_mut().zip(rooms).zip(stands) {
         if stands {
-            continue;
-        }
-        let (state, resets, inputs, outputs) = signal.stage(at);
-        let (sections, pending) = state.elliptic();
-        if let Some(before) = held {
-            sections.back();
-            *pending = before;
-        }
-        if at.given > 0 {
-            let rules = &mut Rules { flush, resets };
+            signal.states[at.place].elliptic().0.turn();
+        } else if at.given > 0 {
+            let (state, resets, inputs, outputs) = signal.stage(at);
+            let (sections, pending) = state.elliptic();
             let pending = (!odd).then_some(*pending);
             let pairs = room.zeros(2 * at.given).as_chunks_mut().0;
-            let inputs = &inputs[..paired];
-            let input = |which: usize, k: usize| match (pending, which, k) {
-                (Some(pending), 1, 0) => pending,
-                (Some(_), 1, _) => inputs[2 * k - 1],
-                (Some(_), ..) => inputs[2 * k],
-                (None, ..) => inputs[2 * k + 1 - which],
+            let lay = |pairs: &mut [[f64; 2]]| {
+                let mut inputs = pending.into_iter().chain(inputs[..paired].iter().copied());
+                for number in pairs.as_flattened_mut() {
+                    *number = inputs.next().expect("a pair of inputs for each output");
+                }
             };
-            sections.each(kernels.is_some(), |sections| {
-                both_paths(coefficients, sections, 1, input, pairs, rules);
-            });
+            sections.take(coefficients, pairs, lay, tried, flush, resets);
             arch::halves(pairs, outputs.numbers());
         }
-        if waits && let Some(&last) = inputs.last() {
+        let last = signal.last(at).filter(|_| waits);
+        let (sections, pending) = signal.states[at.place].elliptic();
+        sections.settle(flush);
+        if let Some(last) = last {
             *pending = last;
         }
     }
@@ -1176,35 +993,31 @@ fn interpolate_elliptic<const W: usize>(
     at: At,
     flush: Flush,
 ) {
-    let mut taken = false;
     let mut each = signals.iter_mut();
     let stands = kernels.and_then(|kernels| {
         kernels.up::<W>(at.count, flush, || {
             let (state, _, inputs, outputs) = each.next().expect("a signal for each place").stage(at);
-            taken = true;
             arch::Up {
-                states: state.elliptic().0.turn(),
+                states: state.elliptic().0.both(),
                 inputs,
                 outputs,
             }
         })
     });
-    let stands = stands.unwrap_or([false; W]);
-    if stands == [true; W] {
-        return;
-    }
+    let (tried, stands) = (stands.is_some(), stands.unwrap_or([false; W]));
     for (signal, stands) in signals.iter_mut().zip(stands) {
         if stands {
-            continue;
+            signal.states[at.place].elliptic().0.turn();
+        } else {
+            let (state, resets, inputs, outputs) = signal.stage(at);
+            let (sections, pairs) = (state.elliptic().0, outputs.numbers().as_chunks_mut().0);
+            let lay = |pairs: &mut [[f64; 2]]| {
+                for (pair, input) in pairs.iter_mut().zip(inputs) {
+                    *pair = [*input; 2];
+                }
+            };
+            sections.take(coefficients, pairs, lay, tried, flush, resets);
         }
-        let (state, resets, inputs, outputs) = signal.stage(at);
-        let sections = state.elliptic().0;
-        if taken {
-            sections.back();
-        }
-        let (outputs, rules) = (outputs.numbers().as_chunks_mut().0, &mut Rules { flush, resets });
-        sections.each(kernels.is_some(), |sections| {
-            both_paths(coefficients, sections, 0, |_, k| inputs[k], outputs, rules);
-        });
+        signal.states[at.place].elliptic().0.settle(flush);
     }
 }

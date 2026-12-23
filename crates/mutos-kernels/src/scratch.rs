@@ -46,6 +46,10 @@ impl<const N: usize> Scratch<N> {
     }
 }
 
+/// How many samples go through all stages or sections of a part before the next ones: few enough that they stay in the
+/// first cache between these.
+pub const CHUNK: usize = 512;
+
 /// A [`Scratch`]'s room for numbers that one part writes and the next one reads, and how many of them it has written: none
 /// is set to 0 before. The count lies apart from the room, all of which the compiler would copy with it.
 pub struct Kept<'a> {
@@ -113,15 +117,6 @@ impl<'a> Room<'a> {
         if let Some(written) = self.written {
             *written = self.numbers.len();
         }
-    }
-
-    /// A copy of as many numbers there.
-    pub fn copy_of(self, numbers: &[f64]) -> &'a mut [f64] {
-        let copy = self.numbers.write_copy_of_slice(numbers);
-        if let Some(written) = self.written {
-            *written = copy.len();
-        }
-        copy
     }
 
     /// The numbers themselves, of whatever values, 0 where there were none, for the portable forms, which write them all.

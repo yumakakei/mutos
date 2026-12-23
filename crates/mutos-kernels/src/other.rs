@@ -10,8 +10,7 @@
 
 #![allow(clippy::unused_self, reason = "the same calls as where there are kernels")]
 
-use super::{bins, cascade, paths, signals, stages, windowed};
-use crate::iir::Structure;
+use super::{Eights, bins, lanes, paths, stages, windowed};
 
 /// A kernel, of which there is none.
 pub type Kernel<C> = unsafe extern "C" fn(call: *const C);
@@ -61,11 +60,11 @@ impl Set {
         None
     }
 
-    pub fn cascade(self, _: Structure) -> Option<cascade::Kernels> {
+    pub fn eights(self) -> Option<Eights> {
         None
     }
 
-    pub fn signals(self, _: Structure, _: usize, _: usize) -> Option<signals::Kernels> {
+    pub fn lanes(self, _: usize) -> Option<[&'static lanes::Kernels; 2]> {
         None
     }
 }

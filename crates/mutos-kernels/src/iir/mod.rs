@@ -18,21 +18,27 @@
 
 use std::collections::TryReserveError;
 use std::fmt;
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch;
 use crate::dd::DoubleDouble;
 use crate::elementary::cos_sin_2pi_dd;
 use crate::level::Level;
 
+mod blocks;
 pub mod design;
 pub mod prototype;
 mod run;
-mod signals;
+mod signal;
+mod space;
 pub mod transform;
 
 pub use crate::flush::{Flush, Nonfinite};
+use blocks::Blocks;
+pub(crate) use blocks::{EIGHT, Eight, NUMBERS};
 pub use run::Filter;
-use signals::Several;
+pub(crate) use signal::{BEYOND, Both, Samples, Signal, State};
 
 /// u² = 2⁻¹⁰⁶.
 const U2: f64 = f64::from_bits((1023 - 106) << 52);
@@ -256,23 +262,31 @@ impl Structure {
     }
 }
 
-/// The numbers of signals that run side by side, those in between beside signals of zeros.
-const SIDE_BY_SIDE: [usize; 2] = [2, 4];
-
 /// A plan of sections in one structure, read-only, which every channel that runs it shares.
 #[derive(Debug)]
 pub struct Plan {
+    /// Another one for each plan that is made, by which a filter tells whether the states in which it runs are of this
+    /// one.
+    number: u64,
     sections: Vec<Section>,
     structure: Structure,
     coefficients: Vec<[f64; COEFFICIENTS]>,
     /// The sections that leave their second state as it is: those of the first order in the state-variable structure.
     leaving: Vec<usize>,
-    /// The coefficients laid out for the level's kernels, where it has them.
-    kernels: Option<arch::Cascade>,
-    /// The same for its kernels of as many signals side by side as [`SIDE_BY_SIDE`] has.
-    several: [Several; SIDE_BY_SIDE.len()],
+    /// The sections in blocks of samples; none where one of them does not run so.
+    blocks: Option<Blocks>,
+    /// Their numbers for the kernels, two samples at a time.
+    pairs: Vec<[f64; arch::ROWS]>,
+    /// The sections side by side, laid out for the level's kernels where it has them, of one signal, of two and of
+    /// four, each for as many samples as serve and for fewer.
+    lanes: [[Option<arch::Lanes>; 2]; 3],
+    /// The level's kernel of a section by itself, where it has one.
+    eights: Option<arch::Eights>,
     level: Level,
 }
+
+/// How many plans have been made.
+static PLANS: AtomicU64 = AtomicU64::new(0);
 
 /// Two plans are the same where they run the same sections in the same structure at the same level.
 impl PartialEq for Plan {
@@ -322,13 +336,18 @@ impl Plan {
                 leaving.push(index);
             }
         }
+        let (blocks, pairs) = Blocks::new(structure, &kept, &coefficients)?.unzip();
         let plan = Self {
+            // Two plans may be made at a time, whose numbers need no order.
+            number: PLANS.fetch_add(1, Ordering::Relaxed),
+            blocks,
+            pairs: pairs.unwrap_or_default(),
             sections: kept,
             structure,
             coefficients,
             leaving,
-            kernels: None,
-            several: [const { Several::NONE }; SIDE_BY_SIDE.len()],
+            lanes: [const { [None, None] }; 3],
+            eights: None,
             level: Level::PORTABLE,
         };
         plan.at(Level::best())
@@ -340,10 +359,10 @@ impl Plan {
     ///
     /// [`Error::Memory`] where its memory cannot be had.
     pub fn at(mut self, level: Level) -> Result<Self, Error> {
-        self.kernels = arch::Cascade::new(level, self.structure, &self.coefficients)?;
-        for (several, signals) in self.several.iter_mut().zip(SIDE_BY_SIDE) {
-            *several = Several::new(level, self.structure, signals, &self.coefficients)?;
+        for (lanes, signals) in self.lanes.iter_mut().zip([1, 2, 4]) {
+            *lanes = arch::Lanes::new(level, signals, &self.pairs)?;
         }
+        self.eights = level.set().eights();
         self.level = level;
         Ok(self)
     }
@@ -352,6 +371,14 @@ impl Plan {
     #[must_use]
     pub fn level(&self) -> Level {
         self.level
+    }
+
+    /// The states of a section that its structure's recursion takes, but for those that only hold past inputs.
+    fn ruled(&self) -> Range<usize> {
+        match self.structure {
+            Structure::DirectI => 2..4,
+            Structure::TransposedII | Structure::StateVariable => 0..2,
+        }
     }
 
     /// The sections, in their order.
@@ -406,5 +433,46 @@ impl Plan {
         let count = crate::dd::exact_f64(u64::try_from(self.sections.len()).unwrap_or(0));
         let bound = (20.0 * U2 * count).mul_add(size, bound) * (1.0 + f64::from_bits((1023 - 40) << 52));
         (product, bound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::fewest_in_lanes;
+
+    #[test]
+    fn the_kernels_serve_as_many_sections_and_signals_as_take_less_time_so() {
+        for level in Level::available() {
+            for count in 1..=20 {
+                let sections = vec![design::cookbook(design::Kind::Peaking, 0.1, 1.0, 6.0).expect("a design"); count];
+                let plan = Plan::new(&sections, Structure::StateVariable).expect("a plan");
+                let plan = plan.at(level).expect("the plan at a level");
+                for ([most, fewer], signals) in plan.lanes.iter().zip([1, 2, 4]) {
+                    let fewest = fewest_in_lanes(level, signals);
+                    let what = format!("{count} sections of {signals} signals at {}", level.name());
+                    assert_eq!(most.is_some(), fewest.is_some_and(|fewest| count >= fewest), "{what}");
+                    let least = [most, fewer].into_iter().flatten().map(arch::Lanes::fewest).min();
+                    assert!(
+                        least.is_none_or(|least| least <= 32),
+                        "{what}: blocks of {least:?} samples"
+                    );
+                    for lanes in [most, fewer].into_iter().flatten() {
+                        assert!(lanes.fewest() <= 64, "{what}: blocks of {} samples", lanes.fewest());
+                        let end = lanes.groups().fold(0, |end, group| {
+                            assert_eq!(group.start, end, "{what}: one after another");
+                            group.end
+                        });
+                        assert_eq!(lanes.count(), end, "{what}");
+                        // Fewer are left than any kernel takes.
+                        let left = count - end;
+                        assert!(
+                            fewest.is_some_and(|fewest| left < fewest),
+                            "{what}: {left} sections without a kernel"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -9,10 +9,11 @@
 //! The IIR filters run on any signal (`mutos_kernels::iir`), held to what they promise: outputs within their bounds of the
 //! exact recursion, at every level, for one signal and for several, however the input is divided and across a snapshot.
 //!
-//! The exact recursion is that of the plan's coefficients in double-double, and the bounds are a posteriori: each output and
-//! each state of a section is a sum of terms, which errs by at most γ(m) of the sum of their magnitudes in whichever order it
-//! is taken, m the most roundings that a term goes through, and the error reaches the cascade's output by a response that the
-//! recursion itself gives where it is injected there.
+//! The exact recursion is that of the plan's coefficients in double-double, and the bounds are a posteriori: each
+//! output and each state of a section is a sum of terms, which errs by at most γ(m) of the sum of their magnitudes in
+//! whichever order it is taken, m the most roundings that a term goes through, and the error reaches the cascade's
+//! output by a response that the recursion itself gives where it is injected there. The sums are those of the forms in
+//! which the sections run (`forms`), and those of the plan's structure where it runs by these.
 
 use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::design::{Kind, Matched, cookbook, matched};
@@ -23,7 +24,8 @@ use mutos_kernels::iir::transform::{self, Band};
 use mutos_kernels::iir::{COEFFICIENTS, Filter, Flush, Nonfinite, Plan, Section, Structure};
 use mutos_kernels::level::Level;
 
-use super::errors::{LARGE, Number, Reach, Reference, Reset, TINY, gamma, variance};
+use super::errors::{LARGE, Number, Reach, Reference, Reset, TINY, Window, counted, gamma, variance};
+use super::forms::{Errors, Space};
 
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default.
 pub const BELOW: f64 = f64::from_bits((1023 - 500) << 52);
@@ -411,7 +413,21 @@ fn sizes(
 
 /// How an error at each place of each section of a plan reaches the cascade's output within a run of some length.
 #[derive(Debug)]
-pub struct Responses(Vec<[Reach; PLACES]>);
+pub struct Responses {
+    /// At those of the plan's structure.
+    own: Vec<[Reach; PLACES]>,
+    /// Where the sections run in states of their own.
+    running: Option<Vec<Running>>,
+}
+
+/// A section that runs in states of its own.
+#[derive(Debug)]
+struct Running {
+    space: Space,
+    /// How an error of an output reaches the cascade's, which no state takes, and one of each state.
+    output: Reach,
+    states: [Reach; 2],
+}
 
 impl Responses {
     #[must_use]
@@ -436,17 +452,50 @@ impl Responses {
                         let coefficients = &plan.coefficients()[section + index];
                         value = step(plan.structure(), coefficients, states, value, &errors);
                     }
-                    let kept = states
-                        .iter()
-                        .flatten()
-                        .fold(0.0_f64, |most, state| most.max(state.abs()));
-                    (value, kept)
+                    (value, largest(&states))
                 });
             }
             reaches
         };
-        Self((0..count).map(of).collect())
+        let spaces: Option<Vec<Space>> = plan
+            .sections()
+            .iter()
+            .zip(plan.coefficients())
+            .map(|(section, coefficients)| Space::new(plan.structure(), section, coefficients))
+            .collect();
+        let running = spaces.map(|spaces| {
+            // From an output of the section, or from its states before a sample.
+            let reach = |section: usize, begin: [f64; 2], output: f64| {
+                let mut states = vec![[0.0; 2]; count - section];
+                states[0] = begin;
+                Reach::of(length, |n| {
+                    let mut value = spaces[section].step(&mut states[0], 0.0);
+                    if n == 0 {
+                        value += output;
+                    }
+                    for (space, states) in spaces[section + 1..].iter().zip(&mut states[1..]) {
+                        value = space.step(states, value);
+                    }
+                    (value, largest(&states))
+                })
+            };
+            let each = spaces.iter().enumerate().map(|(section, space)| Running {
+                space: space.clone(),
+                output: reach(section, [0.0; 2], 1.0),
+                states: [reach(section, [1.0, 0.0], 0.0), reach(section, [0.0, 1.0], 0.0)],
+            });
+            each.collect()
+        });
+        Self {
+            own: (0..count).map(of).collect(),
+            running,
+        }
     }
+}
+
+/// The largest magnitude among these states.
+fn largest<const N: usize>(states: &[[f64; N]]) -> f64 {
+    states.iter().flatten().fold(0.0, |most, state| state.abs().max(most))
 }
 
 /// The exact run of a plan's cascade from rest over this input, and the bounds of the error of any form of it, by the plan's
@@ -491,71 +540,63 @@ pub fn from_states(
     scale: f64,
 ) -> Reference {
     let structure = plan.structure();
-    let least = TINY * scale;
-    let below = if flush.below > 0.0 { flush.below * scale } else { 0.0 };
-    // The states that the rules concern, and the places where the rule of `engine.flush_below` changes them.
-    let ruled: &[(usize, usize)] = match structure {
-        Structure::DirectI => &[(2, KEPT)],
-        Structure::TransposedII | Structure::StateVariable => &[(0, FIRST), (1, SECOND)],
-    };
-    // Only a number that is not finite sets a state to 0.
+    // Only a number that is not finite sets a state to 0, and has samples run by the plan's structure where others do
+    // not.
     let finite = input.iter().chain(states.as_flattened()).all(|x| x.hi.is_finite());
-    let mut passages = (!finite && flush.nonfinite == Nonfinite::Zero).then(Vec::new);
+    let exact = Exact {
+        structure,
+        least: TINY * scale,
+        below: if flush.below > 0.0 { flush.below * scale } else { 0.0 },
+        nonfinite: flush.nonfinite,
+        keeps: !finite && flush.nonfinite == Nonfinite::Zero,
+    };
+    let mut passages = Vec::new();
+    let mut reset = vec![false; input.len()];
     let (mut signal, mut worst, mut squares) = (input, 0.0_f64, 0.0_f64);
     for (index, states) in states.iter_mut().enumerate() {
         let coefficients = &plan.coefficients()[index];
-        let (mut most, mut variances) = ([0.0_f64; PLACES], [0.0_f64; PLACES]);
-        let (mut known, mut samples) = (signal.len(), Vec::new());
-        // What a sum at a place errs by at most, by the magnitudes of its terms.
-        let error = |place: usize, terms: f64| {
-            let roundings = roundings(structure)[place];
-            gamma(roundings).mul_add(terms, f64::from(roundings) * least)
-        };
-        for (n, value) in signal.iter_mut().enumerate() {
-            let Some((terms, rounded)) = sizes(structure, coefficients, states, *value, least) else {
-                known = n;
-                break;
-            };
-            for place in 0..PLACES {
-                // A NaN among the terms leaves the most as it is: nothing is within a bound of what goes by it.
-                most[place] = most[place].max(terms[place]);
-                variances[place] += if rounded[place].is_finite() {
-                    rounded[place]
-                } else {
-                    0.0
-                };
-            }
-            *value = step(structure, coefficients, states, *value, &[0.0; PLACES]);
-            let mut zeroed = [false; 4];
-            for &(state, _) in ruled {
-                if flush.nonfinite == Nonfinite::Zero && !states[state].hi.is_finite() {
-                    states[state] = DoubleDouble::from_f64(0.0);
-                    zeroed[state] = true;
+        let running = responses.running.as_ref().map(|running| &running[index]);
+        let begin = running.map_or([0.0; 2], |running| running.space.passage(states, 0.0).map(counted));
+        let walk = exact.walk(
+            coefficients,
+            states,
+            &mut signal,
+            &mut reset,
+            running.map(|running| &running.space),
+        );
+        let reaches = &responses.own[index];
+        let mut allowed = Errors::default();
+        if let Some(running) = running {
+            allowed = running.space.worst(&walk.before, &walk.inputs, exact.least);
+            worst = running.output.worst.mul_add(allowed.output, worst);
+            let small = running.space.small(exact.below);
+            for (state, reach) in running.states.iter().enumerate() {
+                worst = reach.spread.mul_add(allowed.states[state] + begin[state], worst);
+                worst = reach.worst.mul_add(small[state], worst);
+                if !finite {
+                    worst = reach.worst.mul_add(walk.over[state], worst);
                 }
-            }
-            if passages.is_some() {
-                let mut errors = std::array::from_fn(|place| error(place, terms[place]));
-                for &(_, place) in ruled {
-                    errors[place] += below;
-                }
-                samples.push(Sample { errors, zeroed });
+                allowed.states[state] += small[state] + walk.over[state];
             }
         }
-        signal.truncate(known);
-        if let Some(passages) = &mut passages {
-            passages.push(Passage {
-                coefficients: *coefficients,
-                samples,
-            });
+        if running.is_none() || !finite {
+            let count = f64::from(u32::try_from(signal.len().max(1)).expect("a count of samples"));
+            for (place, reach) in reaches.iter().enumerate() {
+                worst = reach.worst.mul_add(exact.error(place, walk.most[place]), worst);
+                squares = reach.squares.mul_add(walk.variances[place] / count, squares);
+            }
         }
-        let count = f64::from(u32::try_from(known.max(1)).expect("a count of samples"));
-        for (place, reach) in responses.0[index].iter().enumerate() {
-            worst = reach.worst.mul_add(error(place, most[place]), worst);
-            squares = reach.squares.mul_add(variances[place] / count, squares);
+        if running.is_none() {
+            for &(_, place) in exact.ruled() {
+                worst = reaches[place].worst.mul_add(exact.below, worst);
+            }
         }
-        for &(_, place) in ruled {
-            worst = responses.0[index][place].worst.mul_add(below, worst);
-        }
+        passages.push(Passage {
+            coefficients: *coefficients,
+            samples: walk.samples,
+            space: running.map(|running| running.space.clone()),
+            allowed,
+        });
     }
     // An infinite threshold, or a response beyond binary64, bounds nothing, whatever it is multiplied by.
     let worst = if worst.is_nan() { f64::INFINITY } else { worst };
@@ -564,14 +605,159 @@ pub fn from_states(
         // The magnitudes are those of the exact terms, and the double-double's own roundings some u² of them.
         worst: worst * (1.0 + 2.0_f64.powi(-20)),
         usual: squares.sqrt(),
-        reset: passages.map(|sections| -> Box<dyn Reset> {
+        reset: exact.keeps.then(|| -> Box<dyn Reset> {
             Box::new(Passages {
                 structure,
-                sections,
+                sections: passages,
                 scale,
             })
         }),
     }
+}
+
+/// How the exact runs of a plan's sections go, on numbers some times as large as the signal's.
+struct Exact {
+    structure: Structure,
+    /// The least unit of a last place, and the threshold of `engine.flush_below`, as many times as large.
+    least: f64,
+    below: f64,
+    nonfinite: Nonfinite,
+    /// Whether what each sample errs by is kept, as a state may be set to 0.
+    keeps: bool,
+}
+
+/// An exact run of a section.
+struct Walk {
+    /// The largest sum of the magnitudes of the terms at each place, and the variances of what is rounded there, all
+    /// samples'.
+    most: [f64; PLACES],
+    variances: [f64; PLACES],
+    samples: Vec<Sample>,
+    /// The states in which the section runs, before each sample, and what goes in; and what going over to them from
+    /// those of its structure errs by, at most.
+    before: Vec<[f64; 2]>,
+    inputs: Vec<f64>,
+    over: [f64; 2],
+}
+
+impl Exact {
+    /// The states that the rules concern, and the places where the rule of `engine.flush_below` changes them.
+    fn ruled(&self) -> &'static [(usize, usize)] {
+        match self.structure {
+            Structure::DirectI => &[(2, KEPT)],
+            Structure::TransposedII | Structure::StateVariable => &[(0, FIRST), (1, SECOND)],
+        }
+    }
+
+    /// What a sum at a place errs by at most, by the magnitudes of its terms.
+    fn error(&self, place: usize, terms: f64) -> f64 {
+        let roundings = roundings(self.structure)[place];
+        gamma(roundings).mul_add(terms, f64::from(roundings) * self.least)
+    }
+
+    /// A section over a signal, which becomes that of its outputs, as far as they are known, and its states those after
+    /// it. `reset` tells of each input whether the rule set it to 0 as the last output of the section before, and then
+    /// the same of the outputs, in direct form I, where these are states.
+    fn walk(
+        &self,
+        coefficients: &[f64; COEFFICIENTS],
+        states: &mut [DoubleDouble; 4],
+        signal: &mut Vec<DoubleDouble>,
+        reset: &mut [bool],
+        space: Option<&Space>,
+    ) -> Walk {
+        let mut walk = Walk {
+            most: [0.0; PLACES],
+            variances: [0.0; PLACES],
+            samples: Vec::new(),
+            before: Vec::new(),
+            inputs: Vec::new(),
+            over: [0.0; 2],
+        };
+        let mut known = signal.len();
+        for (n, value) in signal.iter_mut().enumerate() {
+            let Some((terms, rounded)) = sizes(self.structure, coefficients, states, *value, self.least) else {
+                known = n;
+                break;
+            };
+            for place in 0..PLACES {
+                walk.most[place] = walk.most[place].max(counted(terms[place]));
+                if rounded[place].is_finite() {
+                    walk.variances[place] += rounded[place];
+                }
+            }
+            if let Some(space) = space {
+                walk.before.push(space.of(states));
+                walk.inputs.push(value.hi);
+                let over = space.passage(states, self.error(OUTPUT, counted(terms[OUTPUT])));
+                for (most, over) in walk.over.iter_mut().zip(over) {
+                    *most = most.max(counted(over));
+                }
+            }
+            *value = step(self.structure, coefficients, states, *value, &[0.0; PLACES]);
+            // In direct form I the last input is the last output of the section before, which may have been set to 0.
+            let mut zeroed = [self.structure == Structure::DirectI && reset[n], false, false, false];
+            for &(state, _) in self.ruled() {
+                zeroed[state] = self.nonfinite == Nonfinite::Zero && !states[state].hi.is_finite();
+            }
+            for (state, zeroed) in states.iter_mut().zip(zeroed) {
+                if zeroed {
+                    *state = DoubleDouble::from_f64(0.0);
+                }
+            }
+            reset[n] = zeroed[2];
+            if self.keeps {
+                let mut errors = std::array::from_fn(|place| self.error(place, counted(terms[place])));
+                for &(_, place) in self.ruled() {
+                    errors[place] += self.below;
+                }
+                walk.samples.push(Sample { errors, zeroed });
+            }
+        }
+        signal.truncate(known);
+        walk
+    }
+}
+
+/// The root mean square of what a run of a plan's filter over this input errs by, from rest and without rules, in the
+/// form that takes so many samples at a time: that of its roundings, taken as independent, and what the rounding of its
+/// coefficients makes of this very input.
+///
+/// # Panics
+///
+/// If the plan's sections run by its structure, for which [`reference`] tells it.
+#[must_use]
+pub fn usual(plan: &Plan, responses: &Responses, input: &[f64], samples: usize) -> f64 {
+    let running = responses
+        .running
+        .as_ref()
+        .expect("sections that run in states of their own");
+    // The numbers over the power of 2 that is nearest the largest, so that no square leaves binary64's.
+    let largest = input.iter().fold(f64::MIN_POSITIVE, |most, x| most.max(x.abs()));
+    let size = f64::from_bits(largest.to_bits() & (0x7FF << 52));
+    let mut signal: Vec<DoubleDouble> = input.iter().map(|&x| DoubleDouble::from_f64(x / size)).collect();
+    let least = TINY / size;
+    let (mut carried, mut squares) = (vec![0.0; input.len()], 0.0_f64);
+    for (running, coefficients) in running.iter().zip(plan.coefficients()) {
+        let mut states = [DoubleDouble::from_f64(0.0); 4];
+        let inputs: Vec<f64> = signal.iter().map(|x| x.hi).collect();
+        let before: Vec<[f64; 2]> = signal
+            .iter_mut()
+            .map(|value| {
+                let before = running.space.of(&states);
+                *value = step(plan.structure(), coefficients, &mut states, *value, &[0.0; PLACES]);
+                before
+            })
+            .collect();
+        let made = running.space.usual(samples, &before, &inputs, &mut carried, least);
+        squares = running.output.squares.mul_add(made.output, squares);
+        for (reach, state) in running.states.iter().zip(made.states) {
+            squares = reach.squares.mul_add(state, squares);
+        }
+    }
+    let count = f64::from(u32::try_from(input.len().max(1)).expect("a count of samples"));
+    let known = carried.iter().map(|error| error * error).sum::<f64>() / count;
+    (squares + known).sqrt() * size
 }
 
 /// One sample of one section of a run: what the sum at each place errs by at most, with what the rule of `engine.flush_below`
@@ -582,11 +768,14 @@ struct Sample {
     zeroed: [bool; 4],
 }
 
-/// The samples of one section of a run.
+/// The samples of one section of a run; and where it runs in states of its own, these, with what an output and each of
+/// them, for each sample, errs by at most besides.
 #[derive(Debug)]
 struct Passage {
     coefficients: [f64; COEFFICIENTS],
     samples: Vec<Sample>,
+    space: Option<Space>,
+    allowed: Errors,
 }
 
 /// The sections of a run some of whose states were set to 0, on numbers `scale` times as large as its signal's.
@@ -614,7 +803,14 @@ impl Reset for Passages {
                 [first, second, third, fourth, y]
             });
             let mut later = [0.0; 4];
+            // The weights of errors of the states in which the section runs, before the samples to come, and those of
+            // an error of direct form I's sum at the next one.
+            let (mut windows, mut next) = ([Window::default(); 2], 0.0);
             for (weight, sample) in weights.iter_mut().zip(&section.samples).rev() {
+                worst = weight.abs().mul_add(section.allowed.output, worst);
+                for (window, allowed) in windows.iter().zip(section.allowed.states) {
+                    worst = window.greatest().mul_add(allowed, worst);
+                }
                 for (state, zeroed) in later.iter_mut().zip(sample.zeroed) {
                     if zeroed {
                         *state = 0.0;
@@ -635,6 +831,20 @@ impl Reset for Passages {
                     if reach > 0.0 {
                         worst = reach.mul_add(error, worst);
                     }
+                }
+                if let Some(space) = &section.space {
+                    let output = of(5 + OUTPUT).abs();
+                    let into = if self.structure == Structure::DirectI {
+                        space.as_outputs().map(|[now, then]| now * output + then * next)
+                    } else {
+                        space
+                            .as_states()
+                            .map(|[first, second]| (first * of(0) + second * of(1)).abs())
+                    };
+                    for (window, weight) in windows.iter_mut().zip(into) {
+                        window.take(weight);
+                    }
+                    next = output;
                 }
                 *weight = of(4);
                 later = std::array::from_fn(of);

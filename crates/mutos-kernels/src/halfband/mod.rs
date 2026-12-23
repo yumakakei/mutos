@@ -33,6 +33,7 @@ use crate::level::Level;
 pub mod elliptic;
 pub mod kaiser;
 mod run;
+mod sections;
 
 pub use crate::flush::{Flush, Nonfinite};
 pub use run::{Decimator, Interpolator};

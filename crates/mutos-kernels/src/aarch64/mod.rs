@@ -6,21 +6,31 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The kernels for AArch64: functions of `extern "C"`, which leave alone, besides the registers that it keeps,
-//! x18, which some systems keep for themselves, and the low halves of v8 to v15, so that they take v0 to v7
-//! and v16 to v31.
+//! The kernels for AArch64: functions of `extern "C"`, which leave alone x18, which some systems keep for themselves,
+//! and put away the low halves of v8 to v15, which the calling convention keeps, where they take these.
+
+/// A kernel that takes a call of this kind, by its code.
+macro_rules! kernel_of {
+    ($name:ident, $call:ty, $code:expr) => {
+        #[unsafe(naked)]
+        unsafe extern "C" fn $name(call: *const $call) {
+            core::arch::naked_asm!($code, "ret")
+        }
+    };
+}
 
 #[macro_use]
+mod allpasses;
+mod eights;
+mod lanes;
 mod neon;
 #[cfg(not(test))]
 mod run;
 #[cfg(test)]
 #[path = "run_checked.rs"]
 mod run;
-mod signals;
 
-use super::{bins, cascade, paths, signals as several, stages, windowed};
-use crate::iir::Structure;
+use super::{Eights, bins, lanes as many, paths, stages, windowed};
 
 pub use run::run;
 
@@ -69,8 +79,12 @@ impl Set {
     }
 
     /// The kernels of the two paths of an elliptic halfband stage for this many signals side by side.
-    pub fn paths(self, signals: usize, _: usize) -> Option<&'static paths::Kernels> {
-        (self == Self::Neon && signals == 1).then_some(&neon::PATHS)
+    pub fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
+        match (self, signals) {
+            (Self::Neon, 1) => Some(&neon::PATHS[0]),
+            (Self::Neon, 2) => Some(&neon::PATHS[1]),
+            _ => None,
+        }
     }
 
     /// The kernel of the outputs of a decimating elliptic stage from the pairs of its paths' outputs: none, as the portable
@@ -81,16 +95,15 @@ impl Set {
         }
     }
 
-    /// The kernels of the sections of a cascade.
-    pub fn cascade(self, structure: Structure) -> Option<cascade::Kernels> {
-        (self == Self::Neon).then(|| neon::cascade(structure))
+    /// The kernel of a section by itself.
+    pub fn eights(self) -> Option<Eights> {
+        (self == Self::Neon).then_some(eights::NEON)
     }
 
-    /// The kernels of the sections of a cascade of so many for this many signals side by side.
-    pub fn signals(self, structure: Structure, signals: usize, _: usize) -> Option<several::Kernels> {
-        (self == Self::Neon)
-            .then(|| signals::signals(structure, signals))
-            .flatten()
+    /// The kernels that run the sections of so many signals side by side.
+    pub fn lanes(self, signals: usize) -> Option<[&'static many::Kernels; 2]> {
+        let index = [1, 2, 4].iter().position(|count| *count == signals)?;
+        (self == Self::Neon).then_some([&lanes::NEON[index]; 2])
     }
 }
 

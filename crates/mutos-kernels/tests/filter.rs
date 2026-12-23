@@ -15,14 +15,15 @@ mod common;
 mod properties;
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use common::{Random, allocations, within};
 use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::design::{Kind, cookbook};
 use mutos_kernels::iir::{Filter, Flush, Nonfinite, Plan, Section, Structure};
 use mutos_kernels::level::Level;
-use properties::errors::{ROOM, Reference};
-use properties::filter::{BELOW, Responses, filter, form, from_states, reference};
+use properties::errors::Reference;
+use properties::filter::{BELOW, Responses, filter, form, from_states, reference, usual};
 
 /// The usual rules: states below 2⁻⁵⁰⁰ and non-finite ones set to 0.
 const USUAL: Flush = Flush {
@@ -58,11 +59,16 @@ fn sections() -> Vec<Section> {
 /// Runs the test with the plan of these sections in each structure at each level that this processor has.
 fn at_each_level(sections: &[Section], test: impl Fn(&Plan)) {
     for structure in STRUCTURES {
-        let mut plan = Plan::new(sections, structure).expect("a plan");
-        for level in Level::available() {
-            plan = plan.at(level).expect("the plan at a level");
-            test(&plan);
-        }
+        at_each_level_of(sections, structure, &test);
+    }
+}
+
+/// The same in one structure.
+fn at_each_level_of(sections: &[Section], structure: Structure, test: impl Fn(&Plan)) {
+    let mut plan = Plan::new(sections, structure).expect("a plan");
+    for level in Level::available() {
+        plan = plan.at(level).expect("the plan at a level");
+        test(&plan);
     }
 }
 
@@ -158,38 +164,165 @@ fn the_seeds_and_the_inputs_that_once_failed_hold_the_property() {
     }
 }
 
-#[test]
-fn long_runs_err_as_independent_roundings_do() {
-    // Noise of the usual size, near the subnormal numbers and far above 1, through as many sections as run side by side in
-    // vectors of every length, by one signal and by several.
+/// How many times the root mean square that independent roundings add up to the errors of many filters together may be:
+/// each one's lies near its own, some above and some below, and all together closer still.
+const TOGETHER: f64 = 1.1;
+
+/// The same of one filter alone, whose errors may be few that tell of anything new, where it is narrow.
+const ALONE: f64 = 2.0;
+
+/// Cascades of up to so many sections of any kind, from this frequency to near half the rate, some of them narrow.
+fn cascades(random: &mut Random, count: usize, most: usize, least: f64) -> Vec<(Structure, Vec<Section>)> {
+    const KINDS: [Kind; 8] = [
+        Kind::Lowpass,
+        Kind::Highpass,
+        Kind::Bandpass,
+        Kind::Notch,
+        Kind::Allpass,
+        Kind::Peaking,
+        Kind::LowShelf,
+        Kind::HighShelf,
+    ];
+    let mut section = || {
+        let kind = KINDS[random.below(KINDS.len())];
+        let frequency = least * (0.49 / least).powf(random.signed().abs());
+        let quality = 0.3 * 70.0_f64.powf(random.signed().abs());
+        cookbook(kind, frequency, quality, 12.0 * random.signed()).expect("a design")
+    };
+    (0..count)
+        .map(|k| (STRUCTURES[k / most % 3], (0..=k % most).map(|_| section()).collect()))
+        .collect()
+}
+
+/// Runs noise through all of these at every level, by so many signals side by side in calls of so many samples: all
+/// together have to err no more than the roundings of the forms in which the sections run, and none far from its own.
+fn err_as_independent_roundings_do(cascades: &[(Structure, Vec<Section>)], ways: &[(usize, usize)]) {
+    const LENGTH: usize = 4096;
     let mut random = Random::new(43);
-    let noise: Vec<Vec<f64>> = (0..4).map(|_| (0..5000).map(|_| random.signed()).collect()).collect();
-    let sections = sections().repeat(2);
-    let cases: Vec<(Structure, usize, i32)> = STRUCTURES
-        .into_iter()
-        .flat_map(|structure| [1, 2, 3, 4, 5, 8].map(|count| (structure, count, 0)))
-        .chain(
-            STRUCTURES
-                .into_iter()
-                .flat_map(|structure| [(structure, 5, -900), (structure, 5, 300)]),
-        )
-        .collect();
-    common::in_parallel(&cases, |&(structure, count, scale)| {
-        let scaled = |signal: &Vec<f64>| signal.iter().map(|x| x * 2.0_f64.powi(scale)).collect();
-        let signals: Vec<Vec<f64>> = noise.iter().map(scaled).collect();
-        let mut plan = Plan::new(&sections[..count], structure).expect("a plan");
-        let references = references(&plan, &signals, NONE);
-        for level in Level::available() {
+    let signals: Vec<Vec<f64>> = (0..4).map(|_| (0..LENGTH).map(|_| random.signed()).collect()).collect();
+    let levels = Level::available().count();
+    // The sum of the squares of what the errors are of their models', for each way at each level.
+    let sums = Mutex::new(vec![vec![0.0; ways.len()]; levels]);
+    common::in_parallel(cascades, |(structure, sections)| {
+        let mut plan = Plan::new(sections, *structure).expect("a plan");
+        let responses = Responses::new(&plan, LENGTH);
+        // A section by itself takes eight samples at a time, and those that run side by side two.
+        let models = signals.iter().map(|signal| {
+            let mut reference = reference(&plan, &responses, signal, NONE);
+            let [two, eight] = [2, 8].map(|samples| usual(&plan, &responses, signal, samples));
+            reference.usual = two.max(eight);
+            (reference, eight)
+        });
+        let mut models: Vec<(Reference, f64)> = models.collect();
+        for (index, level) in Level::available().enumerate() {
             plan = plan.at(level).expect("the plan at a level");
-            for taken in 1..=signals.len() {
-                let (outputs, _) = all(&plan, &signals[..taken], &[5000], NONE);
-                for (index, (output, reference)) in outputs.iter().zip(&references).enumerate() {
-                    let what = format!("signal {index} of {taken}, 2^{scale} in size, {}", form(&plan));
+            for (way, &(taken, block)) in ways.iter().enumerate() {
+                let (outputs, _) = all(&plan, &signals[..taken], &[block], NONE);
+                for (output, (reference, eight)) in outputs.iter().zip(&mut models) {
+                    let any = reference.usual;
+                    // No level has two of them run side by side.
+                    if level == Level::PORTABLE || sections.len() * taken <= 2 {
+                        reference.usual = *eight;
+                    }
+                    let what = format!("{taken} signals in blocks of {block}, {}", form(&plan));
                     reference.holds(&what, 0, output);
-                    reference.holds_usually(&what, ROOM, output);
+                    reference.holds_usually(&what, ALONE, output);
+                    let count = f64::from(u32::try_from(taken * cascades.len()).expect("a count"));
+                    let share = reference.over_usual(output).powi(2) / count;
+                    sums.lock().expect("the sums")[index][way] += share;
+                    reference.usual = any;
                 }
             }
         }
+    });
+    let sums = sums.into_inner().expect("the sums");
+    for (level, sums) in Level::available().zip(sums) {
+        for ((taken, block), sum) in ways.iter().zip(sums) {
+            let over = sum.sqrt();
+            assert!(
+                over <= TOGETHER,
+                "{taken} signals in blocks of {block} at {}: the errors are {over} times what independent roundings make",
+                level.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn long_runs_err_as_independent_roundings_do() {
+    // By one signal, two and four side by side, in long calls and in short ones.
+    let cascades = cascades(&mut Random::new(43), 72, 8, 0.002);
+    err_as_independent_roundings_do(&cascades, &[(1, 512), (2, 512), (4, 512), (1, 64), (4, 64)]);
+}
+
+#[test]
+fn sections_by_themselves_err_as_independent_roundings_do() {
+    // Filters of one section, which ring for long, also in calls of a block each.
+    let filters = cascades(&mut Random::new(59), 72, 1, 0.0002);
+    err_as_independent_roundings_do(&filters, &[(1, 512), (2, 512), (1, 8)]);
+}
+
+#[test]
+fn samples_one_by_one_err_as_independent_roundings_do() {
+    // Calls of a sample each, which no block takes, and those of 23, of which some samples are left.
+    const LENGTH: usize = 4096;
+    let mut random = Random::new(47);
+    let signal: Vec<f64> = (0..LENGTH).map(|_| random.signed()).collect();
+    let cascades = cascades(&mut random, 48, 8, 0.002);
+    let sums = Mutex::new([0.0; 2]);
+    common::in_parallel(&cascades, |(structure, sections)| {
+        let plan = Plan::new(sections, *structure).expect("a plan");
+        let responses = Responses::new(&plan, LENGTH);
+        let mut reference = reference(&plan, &responses, &signal, NONE);
+        let forms = [1, 2, 8].map(|samples| usual(&plan, &responses, &signal, samples));
+        for (index, (block, usual)) in [(1, forms[0]), (23, forms.into_iter().fold(0.0, f64::max))]
+            .into_iter()
+            .enumerate()
+        {
+            reference.usual = usual;
+            let (outputs, _) = all(&plan, std::slice::from_ref(&signal), &[block], NONE);
+            let what = format!("in blocks of {block}, {}", form(&plan));
+            reference.holds(&what, 0, &outputs[0]);
+            reference.holds_usually(&what, ALONE, &outputs[0]);
+            let count = f64::from(u32::try_from(cascades.len()).expect("a count"));
+            sums.lock().expect("the sums")[index] += reference.over_usual(&outputs[0]).powi(2) / count;
+        }
+    });
+    let over = sums.into_inner().expect("the sums").map(f64::sqrt);
+    assert!(
+        over.iter().all(|over| *over <= TOGETHER),
+        "{over:?} times what independent roundings make"
+    );
+}
+
+#[test]
+fn signals_of_any_size_err_alike() {
+    // Noise near the subnormal numbers and far above 1, at every level, by one signal and by four.
+    let mut random = Random::new(53);
+    let noise: Vec<Vec<f64>> = (0..4).map(|_| (0..4096).map(|_| random.signed()).collect()).collect();
+    let cases: Vec<(Structure, i32)> = STRUCTURES
+        .into_iter()
+        .flat_map(|structure| [-900, 300].map(|scale| (structure, scale)))
+        .collect();
+    common::in_parallel(&cases, |&(structure, scale)| {
+        let scaled = |signal: &Vec<f64>| signal.iter().map(|x| x * 2.0_f64.powi(scale)).collect();
+        let signals: Vec<Vec<f64>> = noise.iter().map(scaled).collect();
+        at_each_level_of(&sections(), structure, |plan| {
+            let mut references = references(plan, &signals, NONE);
+            let responses = Responses::new(plan, signals[0].len());
+            for (reference, signal) in references.iter_mut().zip(&signals) {
+                let [two, eight] = [2, 8].map(|samples| usual(plan, &responses, signal, samples));
+                reference.usual = two.max(eight);
+            }
+            for taken in [1, 4] {
+                let (outputs, _) = all(plan, &signals[..taken], &[512], NONE);
+                for (output, reference) in outputs.iter().zip(&references) {
+                    let what = format!("2^{scale} in size, {}", form(plan));
+                    reference.holds(&what, 0, output);
+                    reference.holds_usually(&what, ALONE, output);
+                }
+            }
+        });
     });
 }
 
@@ -243,6 +376,13 @@ fn the_rules_flush_the_recursive_states() {
             assert!(
                 filter.recursive_states(plan).all(|s| s == 0.0),
                 "{:?} at {:?}: every state at 0",
+                plan.structure(),
+                plan.level()
+            );
+            // And so are those in which the sections run, which the outputs alone tell of.
+            assert!(
+                out.iter().all(|y| *y == 0.0),
+                "{:?} at {:?}: silence at last",
                 plan.structure(),
                 plan.level()
             );
@@ -425,45 +565,112 @@ fn a_first_order_section_keeps_no_other_plan_s_state() {
     });
 }
 
+/// Runs these plans of the same shape so many times in turn over the same filters, and holds the outputs of each signal
+/// against the exact recursions that take the states over, which are those of the plans' structures: four in direct
+/// form I and two in the others, which leave 0 in the place of the rest. Before each plan a filter is taken as a
+/// snapshot and restored as another one.
+fn go_on_in_turn(plans: &[Plan], turns: usize, signals: &[Vec<f64>]) {
+    let length = signals[0].len();
+    let responses: Vec<Responses> = plans.iter().map(|plan| Responses::new(plan, length)).collect();
+    let (taken, count) = (signals.len(), plans[0].sections().len());
+    let mut filters: Vec<Filter> = (0..taken).map(|_| Filter::new(&plans[0]).expect("a filter")).collect();
+    let mut states = vec![vec![[DoubleDouble::from_f64(0.0); 4]; count]; taken];
+    let inputs: Vec<&[f64]> = signals.iter().map(Vec::as_slice).collect();
+    for (plan, responses) in plans.iter().zip(&responses).cycle().take(turns) {
+        let mut outputs = vec![vec![0.0; length]; taken];
+        let mut places: Vec<&mut [f64]> = outputs.iter_mut().map(Vec::as_mut_slice).collect();
+        for filter in &mut filters {
+            let mut restored = Filter::new(&plans[0]).expect("a filter");
+            restored.copy_from(&filter.try_clone().expect("a snapshot"));
+            *filter = restored;
+        }
+        Filter::run_all(&mut filters, plan, &inputs, &mut places, USUAL);
+        for ((states, input), output) in states.iter_mut().zip(&inputs).zip(&outputs) {
+            // A first-order section of the state-variable structure has no second state.
+            for (states, section) in states.iter_mut().zip(plan.sections()) {
+                if plan.structure() == Structure::StateVariable && section.is_first_order() {
+                    states[1] = DoubleDouble::from_f64(0.0);
+                }
+            }
+            let input = input.iter().map(|&x| DoubleDouble::from_f64(x)).collect();
+            let mut reference = from_states(plan, responses, states, input, USUAL, 1.0);
+            // The states err by what the runs before have made of them, too.
+            reference.worst += 1e-12;
+            reference.holds(
+                format_args!("{taken} signals after other plans, {}", form(plan)),
+                0,
+                output,
+            );
+        }
+    }
+}
+
+/// Noise of so many samples in four signals.
+fn four_signals(random: &mut Random, length: usize) -> Vec<Vec<f64>> {
+    let mut noise = || (0..length).map(|_| random.signed()).collect();
+    (0..4).map(|_| noise()).collect()
+}
+
 #[test]
 fn a_filter_goes_on_under_a_plan_of_another_structure() {
-    // Plans of every structure in turn over the same filters, as where another one is chosen: a section has four states in
-    // direct form I and two in the others, which leave 0 in the place of the rest. The outputs are those of the exact
-    // recursions that take the states over so, one signal by itself and several side by side.
-    const LENGTH: usize = 100;
+    // Plans of every structure in turn, as where another one is chosen, by one signal and by several side by side. Of a
+    // hundred samples some are left behind the blocks, and of 96 none.
     let mut random = Random::new(97);
-    let signals: Vec<Vec<f64>> = (0..4).map(|_| (0..LENGTH).map(|_| random.signed()).collect()).collect();
     let sections = sections().repeat(2);
-    for count in [1, 2, 5, 9] {
-        for level in Level::available() {
-            let of = |structure| Plan::new(&sections[..count], structure).expect("a plan").at(level);
-            let plans = STRUCTURES.map(|structure| of(structure).expect("its memory"));
-            let responses = plans.each_ref().map(|plan| Responses::new(plan, LENGTH));
-            for taken in 1..=signals.len() {
-                let mut filters: Vec<Filter> = (0..taken).map(|_| Filter::new(&plans[0]).expect("a filter")).collect();
-                let mut states = vec![vec![[DoubleDouble::from_f64(0.0); 4]; count]; taken];
-                let inputs: Vec<&[f64]> = signals[..taken].iter().map(Vec::as_slice).collect();
-                for (plan, responses) in plans.iter().zip(&responses).cycle().take(6) {
-                    let mut outputs = vec![[0.0; LENGTH]; taken];
-                    let mut places: Vec<&mut [f64]> = outputs.iter_mut().map(<[f64; LENGTH]>::as_mut_slice).collect();
-                    Filter::run_all(&mut filters, plan, &inputs, &mut places, USUAL);
-                    for ((states, input), output) in states.iter_mut().zip(&inputs).zip(&outputs) {
-                        // A first-order section of the state-variable structure has no second state.
-                        for (states, section) in states.iter_mut().zip(plan.sections()) {
-                            if plan.structure() == Structure::StateVariable && section.is_first_order() {
-                                states[1] = DoubleDouble::from_f64(0.0);
-                            }
-                        }
-                        let input = input.iter().map(|&x| DoubleDouble::from_f64(x)).collect();
-                        let mut reference = from_states(plan, responses, states, input, USUAL, 1.0);
-                        // The states err by what the runs before have made of them, too.
-                        reference.worst += 1e-12;
-                        reference.holds(
-                            format_args!("{taken} signals after other plans, {}", form(plan)),
-                            0,
-                            output,
-                        );
+    for signals in [100, 96].map(|length| four_signals(&mut random, length)) {
+        for count in [1, 2, 5, 9] {
+            for level in Level::available() {
+                let of = |structure| Plan::new(&sections[..count], structure).expect("a plan").at(level);
+                let plans = STRUCTURES.map(|structure| of(structure).expect("its memory"));
+                for taken in 1..=signals.len() {
+                    go_on_in_turn(&plans, 6, &signals[..taken]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_filter_goes_on_under_a_plan_of_other_sections() {
+    // As where a parameter moves, also after each sample, where an input and an output from before the last plan are
+    // left.
+    let mut random = Random::new(103);
+    let sections = sections().repeat(2);
+    for signals in [1, 2, 7, 96].map(|length| four_signals(&mut random, length)) {
+        for structure in STRUCTURES {
+            for count in [1, 2, 5] {
+                for level in Level::available() {
+                    let of = |first: usize| {
+                        Plan::new(&sections[first..][..count], structure)
+                            .expect("a plan")
+                            .at(level)
+                    };
+                    let plans = [0, 1, 2].map(|first| of(first).expect("its memory"));
+                    for taken in 1..=signals.len() {
+                        go_on_in_turn(&plans, 9, &signals[..taken]);
                     }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_section_whose_output_takes_nothing_of_its_states_keeps_them() {
+    // Peaking filters whose gain moves from 0 dB to 6 and back: at 0 dB the output is the input, but the states go on,
+    // however small they are held, and the next plan's outputs take them.
+    let mut random = Random::new(101);
+    let signals: Vec<Vec<f64>> = (0..4).map(|_| (0..100).map(|_| random.signed()).collect()).collect();
+    for structure in STRUCTURES {
+        for count in [1, 4] {
+            for level in Level::available() {
+                let plans = [0.0, 6.0].map(|gain| {
+                    let sections = vec![cookbook(Kind::Peaking, 0.01, 2.0, gain).expect("a design"); count];
+                    let plan = Plan::new(&sections, structure).expect("a plan");
+                    plan.at(level).expect("its memory")
+                });
+                for taken in 1..=signals.len() {
+                    go_on_in_turn(&plans, 4, &signals[..taken]);
                 }
             }
         }
@@ -475,21 +682,39 @@ fn non_finite_states_are_reset_or_kept() {
     let mut input = vec![0.5; 3000];
     input[10] = f64::NAN;
     input[20] = f64::INFINITY;
-    at_each_level(&sections(), |plan| {
-        let structure = plan.structure();
-        for (flush, recovers) in [(USUAL, true), (NONE, false)] {
-            let mut filter = Filter::new(plan).expect("a filter");
-            let mut output = vec![0.0; input.len()];
-            filter.run(plan, &input, &mut output, flush);
-            assert_eq!(filter.take_resets() > 0, recovers, "{structure:?} under {flush:?}");
-            assert_eq!(filter.take_resets(), 0, "the count is taken");
-            assert_eq!(
-                output[2999].is_finite(),
-                recovers,
-                "{structure:?} recovers under {flush:?}"
-            );
-        }
-    });
+    // An input so large that the third of three sections overflows alone, while the first two go on. The states of the
+    // state-variable structure are of the size of its inputs, so that its outputs alone overflow.
+    let mut large = vec![0.5; 3000];
+    large[10] = 2.0_f64.powi(200);
+    let loud = Section {
+        b0: 2.0_f64.powi(300),
+        b1: 0.0,
+        b2: 0.0,
+        a1: -0.5,
+        a2: 0.0,
+    };
+    for (sections, input, by_states) in [(sections(), input, true), (vec![loud; 3], large, false)] {
+        at_each_level(&sections, |plan| {
+            let structure = plan.structure();
+            let resets = by_states || structure != Structure::StateVariable;
+            for (flush, zero) in [(USUAL, true), (NONE, false)] {
+                let mut filter = Filter::new(plan).expect("a filter");
+                let mut output = vec![0.0; input.len()];
+                filter.run(plan, &input, &mut output, flush);
+                assert_eq!(
+                    filter.take_resets() > 0,
+                    resets && zero,
+                    "{structure:?} under {flush:?}"
+                );
+                assert_eq!(filter.take_resets(), 0, "the count is taken");
+                assert_eq!(
+                    output[2999].is_finite(),
+                    zero || !resets,
+                    "{structure:?} recovers under {flush:?}"
+                );
+            }
+        });
+    }
 }
 
 #[test]

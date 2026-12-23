@@ -169,12 +169,41 @@ impl Reference {
     }
 }
 
+/// The size of some terms, by which what is made of them errs: 0 where one of them is not finite, as no number that is
+/// finite goes by it, and the others are held to theirs.
+pub fn counted(terms: f64) -> f64 {
+    if terms.is_finite() { terms } else { 0.0 }
+}
+
 /// How the errors that enter a run at one place reach its outputs: the sum of the magnitudes of the response to one, and the sum
 /// of its squares, over as many samples as the run has.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Reach {
     pub worst: f64,
     pub squares: f64,
+    /// The first for errors that come once in some samples, up to [`WINDOW`] of them, each counted for the samples that
+    /// lie before it: the sum of the greatest magnitudes of the response among as many samples before each.
+    pub spread: f64,
+}
+
+/// The most samples that a form takes at a time.
+pub const WINDOW: usize = 8;
+
+/// The greatest of the last magnitudes, as many as [`WINDOW`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Window([f64; WINDOW]);
+
+impl Window {
+    /// Takes one more.
+    pub fn take(&mut self, magnitude: f64) {
+        self.0.rotate_right(1);
+        self.0[0] = magnitude;
+    }
+
+    #[must_use]
+    pub fn greatest(&self) -> f64 {
+        self.0.iter().fold(0.0, |most, size| size.max(most))
+    }
 }
 
 impl Reach {
@@ -182,10 +211,13 @@ impl Reach {
     /// until all stay below 2⁻⁷⁰ of the largest output for 200 samples, raised by 2 % for what that leaves out.
     pub fn of(length: usize, mut next: impl FnMut(usize) -> (f64, f64)) -> Self {
         let (mut reach, mut largest, mut quiet) = (Self::default(), 0.0_f64, 0);
+        let mut window = Window::default();
         for n in 0..length {
             let (y, kept) = next(n);
             reach.worst += y.abs();
             reach.squares += y * y;
+            window.take(y.abs());
+            reach.spread += window.greatest();
             largest = largest.max(y.abs());
             let settled = y.abs().max(kept) <= largest * 2.0_f64.powi(-70);
             quiet = if settled && largest > 0.0 { quiet + 1 } else { 0 };
@@ -193,9 +225,15 @@ impl Reach {
                 break;
             }
         }
+        // The samples after the last one that are within a window of it.
+        for _ in 1..WINDOW {
+            window.take(0.0);
+            reach.spread += window.greatest();
+        }
         Self {
             worst: 1.02 * reach.worst,
             squares: 1.04 * reach.squares,
+            spread: 1.02 * reach.spread,
         }
     }
 }

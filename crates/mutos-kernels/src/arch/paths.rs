@@ -13,7 +13,6 @@ use std::mem::{MaybeUninit, offset_of};
 use std::ops::Range;
 use std::{ptr, slice};
 
-use super::Small;
 use super::set::{Kernel, run};
 use crate::aligned::Table;
 use crate::flush::Flush;
@@ -41,31 +40,33 @@ pub struct Call {
     /// How many bytes the samples of the second signal, the third and the fourth lie from the first's.
     inputs_beside: [isize; 3],
     outputs_beside: [isize; 3],
-    /// The registers of its caller that a kernel takes.
-    saved: [MaybeUninit<u64>; 5],
-    /// [`Small::bias`], in every half, or +∞ for the kernels that take least magnitudes.
-    bias: [[u64; 2]; MOST],
-    /// What tells of small outputs of any level, which a kernel writes for each of its signals.
-    told: [MaybeUninit<[u64; 2]>; MOST],
     /// The first pair of inputs, where they come as pairs.
-    first: [[f64; 2]; MOST],
+    first: Pairs,
     /// Where each signal's rows of states lie ([`Rows`]), from that of the first level's last inputs on, and where those
     /// after the samples go.
     now: [*const [f64; 2]; MOST],
     next: [*mut [f64; 2]; MOST],
+    /// The registers of its caller that a kernel takes.
+    saved: [MaybeUninit<u64>; 8],
+    /// A pair that it puts aside where it has no register for it.
+    aside: [MaybeUninit<f64>; 2],
 }
 
 const _: () = assert!(
     offset_of!(Call, inputs_beside) == 40
         && offset_of!(Call, outputs_beside) == 64
-        && offset_of!(Call, saved) == 88
-        && offset_of!(Call, bias) == 128
-        && offset_of!(Call, told) == 192
-        && offset_of!(Call, first) == 256
-        && offset_of!(Call, now) == 320
-        && offset_of!(Call, next) == 352,
+        && offset_of!(Call, first) == 128
+        && offset_of!(Call, now) == 192
+        && offset_of!(Call, next) == 224
+        && offset_of!(Call, saved) == 256
+        && offset_of!(Call, aside) == 320,
     "the places that the kernels know"
 );
+
+/// A pair of each signal, from the start of a cache line.
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+struct Pairs([[f64; 2]; MOST]);
 
 /// The kernels for one number of signals: for one level, two and so on, and by the lane of each pair that has no section
 /// in the last level.
@@ -73,15 +74,8 @@ const _: () = assert!(
 pub struct Kernels {
     /// Those whose inputs come as pairs: of which no lane lacks a section, lane 0 or lane 1.
     pub pairs: [[Kernel<Call>; LEVELS]; 3],
-    /// Those that take each input into both lanes: of which none lacks a section, or lane 1. Where there are none, the
-    /// pairs are made first.
-    pub singles: Option<[[Kernel<Call>; LEVELS]; 2]>,
-    /// Whether each level is a pair behind the one before it. Else a pair goes through all of them before the next, in
-    /// the place of the outputs.
-    pub lags: bool,
-    /// Whether they tell of small outputs by the least magnitudes, and not as [`Small`] does; these are no numbers where a
-    /// state is not finite after the samples.
-    pub least: bool,
+    /// Those that take each input into both lanes: of which none lacks a section, or lane 1.
+    pub singles: [[Kernel<Call>; LEVELS]; 2],
 }
 
 /// What a kernel of the outputs of a decimating stage goes by.
@@ -147,18 +141,12 @@ impl Run {
         let run = levels.len();
         // Whether path 1 has no section in the last level.
         let lacks = 2 * levels.end > sections;
-        let pairs = kernels.pairs[if lacks { 1 + (way.first() ^ 1) } else { 0 }][run - 1];
-        if !kernels.lags {
-            return Self {
-                kernel: pairs,
-                fewer: 0,
-                period: run + 2,
-            };
-        }
-        let (kernel, fewer) = match &kernels.singles {
-            Some(singles) if levels.start == 0 && way == Way::Up => (singles[usize::from(lacks)][run - 1], run - 1),
+        let (kernel, fewer) = if levels.start == 0 && way == Way::Up {
+            (kernels.singles[usize::from(lacks)][run - 1], run - 1)
+        } else {
             // A single level's first step has an output already, but its input lies in the call.
-            _ => (pairs, (run - 1).max(1)),
+            let lane = if lacks { 1 + (way.first() ^ 1) } else { 0 };
+            (kernels.pairs[lane][run - 1], (run - 1).max(1))
         };
         Self {
             kernel,
@@ -177,7 +165,7 @@ impl Paths {
     pub fn new(level: Level, coefficients: &[f64]) -> Result<Option<Self>, TryReserveError> {
         let count = coefficients.len();
         let levels = count.div_ceil(2);
-        if level.set().paths(1, levels).is_none() || coefficients.is_empty() {
+        if level.set().paths(1).is_none() || coefficients.is_empty() {
             return Ok(None);
         }
         let rows = |way: Way| {
@@ -196,7 +184,7 @@ impl Paths {
             let taken = levels * pass / turns..levels * (pass + 1) / turns;
             let runs = [Way::Down, Way::Up].map(|way| {
                 [1, 2, 4].map(|signals| {
-                    let kernels = level.set().paths(signals, levels)?;
+                    let kernels = level.set().paths(signals)?;
                     Some(Run::new(kernels, way, &taken, count))
                 })
             });
@@ -217,15 +205,15 @@ impl Paths {
 
     /// The kernels for this many signals side by side.
     fn kernels(&self, signals: usize) -> Option<&'static Kernels> {
-        self.level.set().paths(signals, self.passes.last()?.levels.end)
+        self.level.set().paths(signals)
     }
 
     /// Both paths of a decimating stage for W signals, over `count` pairs of inputs of each, a sample for path 1 and the next
     /// one for path 0: `signal` gives them in turn. An output is half the sum of the paths' outputs ([`halves`]).
     ///
-    /// They run without the rules. The result tells of each signal whether its outputs and its next states are to be used,
-    /// which they are not where the rules had work to do on its states on the way, or where it has no states. It is `None`
-    /// where there are no kernels for so many signals or so few pairs, before any is taken.
+    /// The result tells of each signal whether its outputs and its next states are to be used, which they are not where
+    /// a state is not finite that the rule for those would have set to 0 on the way. It is `None` where there are no
+    /// kernels for so many signals or so few pairs, before any is taken.
     #[inline]
     pub fn down<'a, const W: usize>(
         &self,
@@ -257,7 +245,6 @@ impl Paths {
             let from = inputs.as_ptr().wrapping_sub(before);
             Place {
                 states,
-                inputs,
                 from,
                 first,
                 to,
@@ -315,7 +302,6 @@ impl Paths {
             made[w] = Some(outputs);
             Place {
                 states,
-                inputs,
                 from: inputs.as_ptr(),
                 first: [0.0; 2],
                 to,
@@ -347,18 +333,11 @@ impl Paths {
         flush: Flush,
         mut place: impl FnMut(usize) -> Place<'a>,
     ) -> Option<[bool; W]> {
-        let kernels = self.kernels(W)?;
-        let small = Small::of(flush.below)?;
-        // The last pass has as many levels as any.
+        // The last pass has as many levels as any, each of which begins a pair after the one before it.
         let last = &self.passes.last()?.levels;
-        if count == 0 || kernels.lags && count < last.len() {
+        if self.kernels(W).is_none() || count < last.len() {
             return None;
         }
-        let bias = if kernels.least {
-            f64::INFINITY.to_bits()
-        } else {
-            small.bias()
-        };
         let mut call = Call {
             inputs: ptr::null(),
             outputs: ptr::null_mut(),
@@ -367,45 +346,29 @@ impl Paths {
             rounds: 0,
             inputs_beside: [0; 3],
             outputs_beside: [0; 3],
-            saved: [MaybeUninit::uninit(); 5],
-            bias: [[bias; 2]; MOST],
-            told: [MaybeUninit::uninit(); MOST],
-            first: [[0.0; 2]; MOST],
-            now: [REST.as_ptr(); MOST],
+            first: Pairs([[0.0; 2]; MOST]),
+            now: [ptr::null(); MOST],
             next: [ptr::null_mut(); MOST],
+            saved: [MaybeUninit::uninit(); 8],
+            aside: [MaybeUninit::uninit(); 2],
         };
         let rows = last.end + 1;
-        let mut nowhere = [const { [const { MaybeUninit::<[f64; 2]>::uninit() }; LEVELS + 1] }; W];
-        let (mut there, mut inputs) = ([true; W], [&[][..]; W]);
         let (mut from, mut to) = ([ptr::null(); W], [ptr::null_mut(); W]);
         for w in 0..W {
             let place = place(w);
-            (inputs[w], from[w], to[w], call.first[w]) = (place.inputs, place.from, place.to, place.first);
-            if let Some(Rows { now, next }) = place.states {
-                assert!(
-                    now.len() == rows && next.len() == rows,
-                    "a row of states for each level, and for the inputs"
-                );
-                (call.now[w], call.next[w]) = (now.as_ptr(), next.as_mut_ptr());
-            } else {
-                (there[w], call.next[w]) = (false, nowhere[w].as_mut_ptr().cast());
-            }
-            if !kernels.lags {
-                // SAFETY: the inputs of a signal and the room for its outputs are as the caller promises.
-                unsafe { lay(way, from[w], place.first, to[w], count) };
-            }
+            (from[w], to[w], call.first.0[w]) = (place.from, place.to, place.first);
+            let Rows { now, next } = place.states;
+            assert!(
+                now.len() == rows && next.len() == rows,
+                "a row of states for each level, and for the inputs"
+            );
+            (call.now[w], call.next[w]) = (now.as_ptr(), next.as_mut_ptr());
         }
-        if there == [false; W] {
-            return Some(there);
-        }
-        let first = call.first;
         // Every signal's place is exposed, as the kernels make those after the first from the first one's and their
         // distances, of which the compiler could not tell otherwise that they read and write there.
         (call.inputs, call.outputs) = (from[0], to[0].cast());
         call.inputs_beside = beside(from.map(<*const f64>::expose_provenance));
         call.outputs_beside = beside(to.map(<*mut [f64; 2]>::expose_provenance));
-        // What the kernels tell of the outputs of each signal, of all passes.
-        let mut told = [0; W];
         // Each pass after the first in the place of the outputs.
         for Pass { levels, runs } in &self.passes {
             let pass = runs[usize::from(way == Way::Up)][W / 2]?;
@@ -416,85 +379,31 @@ impl Paths {
             // levels, and of each signal's states one more, to read and to write; and it writes to the call through a
             // pointer that may.
             unsafe { run(pass.kernel, (&raw mut call).cast_const()) };
-            for (all, told) in told.iter_mut().zip(call.told) {
-                // SAFETY: the kernel has written what it tells of each signal.
-                *all |= kernels.tell(small, unsafe { told.assume_init() });
-            }
             if levels.end < last.end {
                 (call.inputs, call.inputs_beside) = (call.outputs.cast_const(), call.outputs_beside);
                 call.coefficients = call.coefficients.wrapping_add(levels.len());
                 for w in 0..W {
                     // SAFETY: the pass before has written the first pair of outputs.
-                    call.first[w] = unsafe { to[w].read() };
-                    if there[w] {
-                        call.now[w] = call.now[w].wrapping_add(levels.len());
-                        call.next[w] = call.next[w].wrapping_add(levels.len());
-                    }
+                    call.first.0[w] = unsafe { to[w].read() };
+                    call.now[w] = call.now[w].wrapping_add(levels.len());
+                    call.next[w] = call.next[w].wrapping_add(levels.len());
                 }
             }
         }
-        // The states of a signal that has them, before the samples and after.
-        let states = |w: usize| {
-            let (now, next) = (
-                call.now[w].wrapping_sub(last.start),
-                call.next[w].wrapping_sub(last.start),
-            );
-            // SAFETY: the rows of its states, as many as there are, which are borrowed for as long as the signal is.
-            let now = unsafe { slice::from_raw_parts(now, rows) };
-            // SAFETY: those after the samples likewise, which the kernels have written and no longer do.
-            let next = unsafe { slice::from_raw_parts(next, rows) };
-            (now, next)
-        };
-        // The rules had no work to do where the kernels tell of no small output and of no state that is not finite. Such a state
-        // stays so, as each output takes a product with the last one, so that the last ones tell of all.
-        let all = told.iter().fold(0, |all, told| all | told);
-        let clear = if kernels.least { all == 0 } else { small.clears(all) };
-        if !clear {
-            for w in 0..W {
-                there[w] = there[w] && kernels.stands((small, flush), told[w], states(w), first[w], inputs[w]);
-            }
-        }
-        Some(there)
+        // Whether every state of a signal is finite after the samples: one that is not stays so, as each output takes a
+        // product with the last one, so that the last ones tell of all.
+        Some(core::array::from_fn(|w| {
+            let next = call.next[w].wrapping_sub(last.start).wrapping_add(1);
+            // SAFETY: the rows of its next states but the first, which the kernels have written and no longer do.
+            let next = unsafe { slice::from_raw_parts(next.cast_const().cast::<f64>(), 2 * (rows - 1)) };
+            !flush.takes_any(next.iter().copied())
+        }))
     }
 }
-
-impl Kernels {
-    /// What a kernel tells of a signal's outputs, a number for each path, as bits that go together by OR: those of [`Small`];
-    /// or 1 where the least magnitude is below the threshold, or no number, which says nothing of the magnitudes before.
-    fn tell(&self, small: Small, told: [u64; 2]) -> u64 {
-        told.iter().fold(0, |all, &told| {
-            all | if self.least {
-                u64::from(small.least_tells(f64::from_bits(told)))
-            } else {
-                told
-            }
-        })
-    }
-
-    /// Whether the rules had no work to do on a signal's states, by what the kernels told of its outputs and by each level's
-    /// last ones; or whether the signal is silent, whose states stay 0, which the rules leave as they are.
-    #[inline(never)]
-    fn stands(
-        &self,
-        (small, flush): (Small, Flush),
-        told: u64,
-        (now, next): (&[[f64; 2]], &[[f64; 2]]),
-        first: [f64; 2],
-        inputs: &[f64],
-    ) -> bool {
-        let small = if self.least { told != 0 } else { small.tells(told) };
-        !small && !flush.takes_some(next[1..].as_flattened())
-            || zeros(now.as_flattened()) && zeros(&first) && zeros(inputs)
-    }
-}
-
-/// The states of a signal that has none for the kernels.
-static REST: [[f64; 2]; LEVELS + 1] = [[0.0; 2]; LEVELS + 1];
 
 /// A signal on its way through a decimating stage.
 pub struct Down<'a> {
-    /// `None` where the kernels cannot take them.
-    pub states: Option<Rows<'a>>,
+    pub states: Rows<'a>,
     /// The input before the others, of a pair that they do not begin with.
     pub pending: Option<f64>,
     pub inputs: &'a [f64],
@@ -505,17 +414,15 @@ pub struct Down<'a> {
 
 /// A signal on its way through an interpolating stage.
 pub struct Up<'a> {
-    /// `None` where the kernels cannot take them.
-    pub states: Option<Rows<'a>>,
+    pub states: Rows<'a>,
     pub inputs: &'a [f64],
     pub outputs: Room<'a>,
 }
 
 /// Where a signal lies for the kernels.
 struct Place<'a> {
-    states: Option<Rows<'a>>,
-    inputs: &'a [f64],
-    /// The inputs as the kernels take them, and the first pair of a decimating stage's.
+    states: Rows<'a>,
+    /// Its inputs as the kernels take them, and the first pair of a decimating stage's.
     from: *const f64,
     first: [f64; 2],
     /// Room for the pairs of the paths' outputs.
@@ -532,35 +439,9 @@ pub struct Rows<'a> {
     pub next: &'a mut [[f64; 2]],
 }
 
-/// The pairs of inputs of a signal in the place of its outputs, for the kernels that take them from there.
-///
-/// # Safety
-///
-/// There are the inputs of `count` pairs from `from` on, but for those of the first pair of a decimating stage, which are
-/// `first`, and room for `count` pairs from `to` on.
-unsafe fn lay(way: Way, from: *const f64, first: [f64; 2], to: *mut [f64; 2], count: usize) {
-    match way {
-        Way::Down => {
-            // SAFETY: the first of the pairs of outputs for which the caller promises room.
-            unsafe { to.write(first) };
-            let from = from.cast::<[f64; 2]>().wrapping_add(1);
-            // SAFETY: the inputs and the room that the caller promises, but for the first pair of each, which lie apart.
-            unsafe { ptr::copy_nonoverlapping(from, to.wrapping_add(1), count - 1) };
-        }
-        Way::Up => {
-            for pair in 0..count {
-                // SAFETY: one of the inputs that the caller promises.
-                let input = unsafe { from.wrapping_add(pair).read() };
-                // SAFETY: one of the pairs of outputs for which the caller promises room.
-                unsafe { to.wrapping_add(pair).write([input; 2]) };
-            }
-        }
-    }
-}
-
 /// So many steps in rounds of a period, 32 bits at a time where they fit in as many, which takes some processors a third
 /// of the time: those that run alone, and the rounds.
-pub fn divided(steps: usize, period: usize) -> (usize, usize) {
+fn divided(steps: usize, period: usize) -> (usize, usize) {
     if let (Ok(steps), Ok(period)) = (u32::try_from(steps), u32::try_from(period))
         && let (Ok(rest), Ok(rounds)) = (usize::try_from(steps % period), usize::try_from(steps / period))
     {
@@ -575,12 +456,6 @@ pub fn halves(pairs: &[[f64; 2]], outputs: &mut [f64]) {
     for (y, [first, second]) in outputs.iter_mut().zip(pairs) {
         *y = 0.5_f64.mul_add(*second, 0.5 * first);
     }
-}
-
-/// Whether these numbers are all 0, of either sign: from states and inputs of 0 the sections give nothing but zeros and
-/// their states stay 0, which the rules leave as they are.
-fn zeros(numbers: &[f64]) -> bool {
-    numbers.iter().fold(0, |bits, number| bits | number.to_bits()) << 1 == 0
 }
 
 /// How many bytes the second, the third and the fourth of these places lie from the first; 0 where there is none.

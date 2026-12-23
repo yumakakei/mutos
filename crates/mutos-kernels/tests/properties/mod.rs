@@ -17,6 +17,7 @@
 pub mod errors;
 pub mod exact;
 pub mod filter;
+pub mod forms;
 pub mod reference;
 pub mod resample;
 

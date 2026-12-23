@@ -435,9 +435,9 @@ A plan is made for one level, and holds its coefficients laid out for the kernel
 | `neon` | AArch64 | 128 bits |
 | `avx2` | x86-64 without AVX-512, except Zen 3 | 256 bits |
 | `avx2-zen3` | AMD's Zen 3 | As `avx2`, but for the first stage of the Fourier transform |
-| `avx512` | AMD's Zen 5 in desktops, in servers and in Strix Halo | 512 bits wherever the data fill a vector, but for a few of the recursive filters |
-| `avx512-intel` | Intel's from Sapphire Rapids on | As `avx512`, but for the first stage of the real Fourier transform and the recursive filters on 256 bits |
-| `avx512-halves` | AMD's Zen 4, and Zen 5 in Strix Point and the like | 256 bits for nearly all recursive filters, 512 for the windowed halfbands and the Fourier transform |
+| `avx512` | AMD's Zen 5 in desktops, in servers and in Strix Halo | 512 bits wherever the data fill a vector |
+| `avx512-intel` | Intel's from Sapphire Rapids on | As `avx512`, but for the first stage of the real Fourier transform |
+| `avx512-halves` | AMD's Zen 4, and Zen 5 in Strix Point and the like | As `avx512`, but for the elliptic halfbands, the IIR filters of one signal and short cascades of them for several, and the first stage of short Fourier transforms on 256 bits |
 | `avx512vl` | Intel's before Sapphire Rapids | 256 bits alone, with the 32 registers that AVX-512 adds |
 
 - **Every level is held to the same bounds of error** (§6.1). The kernels of a level may take the operations of a part in an order of their own.
@@ -466,12 +466,8 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 | --- | --- | --- | --- | --- | --- | --- |
 | Level | `avx512` | `avx512-intel` | `avx512-intel` | `avx512-halves` | `avx512vl` | `avx2-zen3` |
 | Windowed halfband, decimating by 2 | 0.54 | 0.57 | 0.52 | 0.97 | 1.00 | 1.00 |
-| IIR filter, 8 sections, 2 signals | 0.63 | 0.67 | 0.70 | 0.92 | 0.95 | 1.00 |
 | Complex Fourier transform, 1024 numbers | 0.69 | 0.79 | 0.75 | 0.92 | 0.96 | 0.97 |
 | Real Fourier transform, 1024 numbers | 0.60 | 0.74 | 0.71 | 0.93 | 0.97 | 1.00 |
-| In a chain | 0.75 | 0.97 | 0.95 | 0.91 | 0.98 | 0.99 |
-
-"In a chain" is a filter, an oversampling and a convolution that run in turn, as one thread of a graph of nodes runs them.
 
 **Intel's from Sapphire Rapids on (`avx512-intel`).** Half of the instructions of the Fourier transform's first stage are shuffles, which hold it up on Intel's processors, as only one port takes them. For real transforms, the first stage therefore takes this form:
 
@@ -486,40 +482,34 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 
 Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the time that they take at `avx512`. Complex transforms do not take this form. A loop of the stage alone went from 0.84 to 0.87 cycles down to 0.73 to 0.78, but transforms of 64 and 1024 numbers took from 1.02 to 1.07 times as long. The probable cause is that the next stage reads back, 512 bits at a time, blocks that were just written: such a read cannot take its value from two writes of 256 bits that are still on their way to the cache.
 
-**Zen 4 and others that compute in halves (`avx512-halves`).** Vectors of 512 bits pay only for work that does little but multiply and add: the windowed halfbands, and the Fourier transform from its second stage on. The other parts were decided by measurement.
+**Zen 4 and others that compute in halves (`avx512-halves`).** Vectors of 512 bits pay only for work that does little but multiply and add: the windowed halfbands, most of the IIR filters, and the Fourier transform from its second stage on. The other parts were decided by measurement.
 
 | Part moved to 512 bits (Zen 4) | Time ratio | Decision |
 | --- | --- | --- |
 | The first stage, complex transforms of 4096 to 65536 numbers | 0.95 to 0.98 | Taken from 2048 numbers on, where the inputs and the outputs no longer fit in the first cache together |
 | The first stage, shorter complex transforms | Up to 1.10 | Not taken |
 | The last step of the inverse real transform, 1024 numbers | 0.71 | Taken |
-| Direct form I, one signal through 8 sections | 0.93 | Taken from 5 sections on, which one vector holds |
+| A loop of the IIR filters, 8 sections of two signals, or 4 sections of four | 0.93, 0.91 | Taken |
+| The same, 4 sections of two signals, or 2 sections of four | 1.06, 1.21 | Not taken |
+| The same, 8 sections of one signal | 0.91 | Not taken. The last section begins 56 samples after the first, and 20 after it with 256 bits, so that calls of up to some 360 samples take longer |
 
 **Intel's before Sapphire Rapids (`avx512vl`).** Some parts are faster with 512 bits when they run by themselves. In a chain, however, the other parts lose more by the lower clock. 512 bits pay only for work that fills most of a thread's time.
 
 | Time on Ice Lake (`avx2` is 1) | 512 bits (`avx512`) | 256 bits (`avx512vl`) |
 | --- | --- | --- |
 | Windowed halfband, decimating by 2 | 0.80 | 1.00 |
-| IIR filter, 8 sections, 2 signals | 0.84 | 0.95 |
 | In a chain | 1.10 | 0.98 |
 
-**The recursive filters on Intel's processors (`avx512-intel`, `avx512vl`).** The kernels run without the rules on the states, and tell at the end whether these had work to do (ALGORITHMS §2.3). On vectors of 256 bits there are two ways to find this out, and Intel's processors take the one by integers.
+**The 32 registers of AVX-512 on 256 bits (`avx512vl`, `avx512-halves`).** The kernels of the IIR filters in two vectors of 256 bits hold most of their numbers in registers, where those of AVX2 read them from memory. This pays most on Intel's processors before Sapphire Rapids.
 
-| For two vectors of states | Instructions | Where it takes less time |
-| --- | --- | --- |
-| By integers | A shuffle, an addition and an OR | On Intel's, where a third port serves them beside the two that the products need |
-| By the least magnitude | Two comparisons of floating-point numbers (`vrangepd`) | On Zen 4 and Zen 5, as they are fewer. On Intel's they go to the ports of the products |
-
-| A loop of 8 sections for two signals on 256 bits, in cycles a sample | Ice Lake | Emerald Rapids | Granite Rapids | Zen 4 | Zen 5 |
-| --- | --- | --- | --- | --- | --- |
-| Transposed direct form II, by integers | 12.75 | 13.72 | 13.06 | 11.58 | 10.90 |
-| Transposed direct form II, by the least magnitude | 14.18 | 15.06 | 14.30 | 11.11 | 10.31 |
-| SVF, by integers | 16.77 | 16.95 | 16.68 | 15.62 | 14.93 |
-| SVF, by the least magnitude | 20.14 | 18.62 | 18.21 | 15.25 | 14.53 |
-
-- On vectors of 512 bits, Intel's processors take integers at the ports of the products too. The least magnitude serves there: 8 sections of the transposed direct form II for four signals take 16.4 cycles a sample on Emerald Rapids, and 18.6 by integers.
-- Where one vector holds all sections of all signals, the recursion alone decides the time. Direct form I, and for two signals some of the other structures, then take less by the least magnitude, which serves these.
-- The elliptic halfbands for two signals take the kernels of AVX2 on Intel's processors, which go by integers, but for stages of a single level from Sapphire Rapids on. On average, that is 0.95 of the time in blocks of 64 samples. In blocks of 512, it is 0.95 on Ice Lake, and 0.99 from Sapphire Rapids on.
+| A loop of the IIR filters on 256 bits, in cycles a sample | Ice Lake | Zen 4 | Zen 5 | Granite Rapids |
+| --- | --- | --- | --- | --- |
+| 8 sections of one signal, 16 registers | 7.90 | 7.52 | 7.63 | 7.31 |
+| The same, 32 registers | 7.21 | 7.51 | 7.62 | 7.15 |
+| 4 sections of two signals, 16 registers | 8.30 | 7.49 | 7.30 | 7.32 |
+| The same, 32 registers | 7.21 | 7.03 | 7.12 | 7.12 |
+| 2 sections of four signals, 16 registers | 8.01 | 7.74 | 7.28 | 6.84 |
+| The same, 32 registers | 7.04 | 7.48 | 6.99 | 6.71 |
 
 **Zen 3 (`avx2-zen3`).** The first stage of the Fourier transform makes a part of its sums fused steps with a factor of 1, which moves them from the units for additions to those for products. On most processors, the shuffles across the halves of a vector go to the units for additions, so this is a gain. On Zen 3 they go to the units for products, so it is a loss.
 

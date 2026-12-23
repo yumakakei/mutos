@@ -8,6 +8,16 @@
 
 //! The kernels for x86-64: functions of `extern "sysv64"`, the same on every system.
 
+/// A kernel that takes a call of this kind, by its code.
+macro_rules! kernel_of {
+    ($name:ident, $call:ty, $code:expr) => {
+        #[unsafe(naked)]
+        unsafe extern "sysv64" fn $name(call: *const $call) {
+            core::arch::naked_asm!($code, "vzeroupper", "ret")
+        }
+    };
+}
+
 #[macro_use]
 mod allpasses;
 #[macro_use]
@@ -18,21 +28,19 @@ mod butterflies;
 mod real_bins;
 #[macro_use]
 mod halfbands;
-#[macro_use]
-mod signals;
 mod avx2;
 mod avx512;
 mod avx512vl;
+mod eights;
+mod lanes;
 #[cfg(not(test))]
 mod run;
 #[cfg(test)]
 #[path = "run_checked.rs"]
 mod run;
-mod side_by_side;
 mod wide;
 
-use super::{bins, cascade, paths, signals as several, stages, windowed};
-use crate::iir::Structure;
+use super::{Eights, bins, lanes as many, paths, stages, windowed};
 pub use run::run;
 use wide::{Narrow, Wide};
 
@@ -51,18 +59,17 @@ pub enum Set {
     Avx2Zen3,
     /// x86-64-v4's AVX-512 F, BW, CD, DQ and VL besides, for processors that gain by vectors of 512 bits.
     Avx512,
-    /// The same instructions, for processors that run such vectors in halves ([`Wide::Halves`]): vectors of 256 bits for
-    /// the recursive filters, as far as the registers go, but for one signal through more than four sections of direct
-    /// form I.
+    /// The same instructions, for processors that run such vectors in halves ([`Wide::Halves`]): vectors of 256 bits
+    /// where those of 512 take more shuffles for as much arithmetic, in some of the filters for two signals and four
+    /// and in the Fourier transform's first stage.
     Avx512Halves,
-    /// The same instructions, for processors that take shuffles of 512 bits at one port alone ([`Wide::FewShuffles`]): the
-    /// kernels of `avx512` but for the first stage of the Fourier transform from the pairs of a real transform, which takes
-    /// them apart by blends rather than shuffles, all its sums by additions, and the last exchange of its outputs by writing
-    /// the halves of its vectors apart; and but for most kernels of the recursive filters on vectors of 256 bits, which tell
-    /// of small states by integers ([`Set::signals`]).
+    /// The same instructions, for processors that take shuffles of 512 bits at one port alone ([`Wide::FewShuffles`]):
+    /// the kernels of `avx512` but for the first stage of the Fourier transform from the pairs of a real transform,
+    /// which takes them apart by blends rather than shuffles, all its sums by additions, and the last exchange of its
+    /// outputs by writing the halves of its vectors apart.
     Avx512Intel,
     /// The same instructions and their 32 registers on vectors of 256 bits alone, for processors on which those of 512
-    /// have a price ([`Wide::Dear`]). They are Intel's too, and small states are told of as in `avx512-intel`.
+    /// have a price ([`Wide::Dear`]).
     Avx512Vl,
 }
 
@@ -171,16 +178,13 @@ impl Set {
         }
     }
 
-    /// The kernels of the two paths of an elliptic halfband stage of so many levels for this many signals side by side,
-    /// where they take less time than those for fewer.
-    pub fn paths(self, signals: usize, levels: usize) -> Option<&'static paths::Kernels> {
+    /// The kernels of the two paths of an elliptic halfband stage for this many signals side by side, where they take
+    /// less time than those for fewer.
+    pub fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
         match (self, signals) {
             (Self::Portable, _) => None,
             (_, 1) => Some(&avx2::PATHS[0]),
-            // Those for AVX2 tell of small outputs by integers, which takes less time on Intel's processors, but where a
-            // single level waits for its recursion alone.
-            (Self::Avx2 | Self::Avx2Zen3 | Self::Avx512Vl, 2) => Some(&avx2::PATHS[1]),
-            (Self::Avx512Intel, 2) if levels > 1 => Some(&avx2::PATHS[1]),
+            (Self::Avx2 | Self::Avx2Zen3, 2) => Some(&avx2::PATHS[1]),
             (_, 2) => Some(&avx512vl::PATHS),
             (Self::Avx512 | Self::Avx512Intel, 4) => Some(&avx512::PATHS),
             _ => None,
@@ -192,55 +196,23 @@ impl Set {
         (self != Self::Portable).then_some(avx2::halves)
     }
 
-    /// The kernels of the sections of a cascade.
-    pub fn cascade(self, structure: Structure) -> Option<cascade::Kernels> {
-        match self {
-            Self::Portable => None,
-            // The one kernel in a vector of 512 bits that takes less time than two of 256 where they run in halves.
-            Self::Avx512Halves if structure == Structure::DirectI => Some(avx512::cascade(structure)),
-            Self::Avx2 | Self::Avx2Zen3 | Self::Avx512Halves | Self::Avx512Vl => Some(avx2::cascade(structure)),
-            Self::Avx512 | Self::Avx512Intel => Some(avx512::cascade(structure)),
-        }
+    /// The kernel of a section by itself.
+    pub fn eights(self) -> Option<Eights> {
+        (self != Self::Portable).then_some(eights::YMM)
     }
 
-    /// The kernels of the sections of a cascade of so many for this many signals side by side, where they take less
-    /// time than those for fewer.
-    pub fn signals(self, structure: Structure, signals: usize, sections: usize) -> Option<several::Kernels> {
-        // How many sections vectors of 256 bits serve before those of 512: as many as go into one of them, or into four
-        // where a vector of 512 bits does no more arithmetic or has a price; and two, or as many as go into two, where
-        // that takes less time.
-        let narrow = match self {
+    /// The kernels that run the sections of so many signals side by side, 1, 2 or 4: those that take the least time,
+    /// and where others take fewer samples, these.
+    pub fn lanes(self, signals: usize) -> Option<[&'static many::Kernels; 2]> {
+        let index = [1, 2, 4].iter().position(|count| *count == signals)?;
+        let (most, fewer) = match self {
             Self::Portable => return None,
-            Self::Avx2 | Self::Avx2Zen3 => return avx2::signals(structure, signals, sections),
-            Self::Avx512 if structure == Structure::TransposedII => 8 / signals,
-            Self::Avx512Intel if structure == Structure::TransposedII => 2,
-            Self::Avx512 | Self::Avx512Intel => 4 / signals,
-            Self::Avx512Halves => 16 / signals,
-            Self::Avx512Vl => several::Signals::SECTIONS,
+            Self::Avx2 | Self::Avx2Zen3 => (&lanes::YMM, &lanes::YMM),
+            Self::Avx512Vl => (&lanes::YMM_OF_32, &lanes::YMM_OF_32),
+            Self::Avx512 | Self::Avx512Intel => (&lanes::ZMM, &lanes::YMM_OF_32),
+            Self::Avx512Halves => (&lanes::HALVES, &lanes::YMM_OF_32),
         };
-        // Of these, those that tell of small states by integers take less time on Intel's processors, but for some where one
-        // vector holds all sections of all signals, and the steps wait for the recursion alone.
-        let by_integers = |index: usize| {
-            let alone = (index + 1) * signals <= 4;
-            match self {
-                Self::Avx512Vl | Self::Avx512Intel if !alone => true,
-                Self::Avx512Vl if structure == Structure::StateVariable => true,
-                Self::Avx512Vl | Self::Avx512Intel => signals == 4 && structure != Structure::DirectI,
-                _ => false,
-            }
-        };
-        let ranges = avx512vl::ranges::signals(structure, signals)?;
-        let integers = avx512vl::integers::signals(structure, signals)?;
-        let wider = avx512::signals(structure, signals)?;
-        Some(core::array::from_fn(|index| {
-            if index >= narrow {
-                wider[index]
-            } else if by_integers(index) {
-                integers[index]
-            } else {
-                ranges[index]
-            }
-        }))
+        Some([&most[index], &fewer[index]])
     }
 }
 

@@ -32,7 +32,6 @@
 mod aligned;
 #[expect(unsafe_code, reason = "kernels in assembly and their calls")]
 mod arch;
-mod cascade;
 pub mod dd;
 pub mod eft;
 pub mod elementary;
