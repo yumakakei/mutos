@@ -103,9 +103,20 @@ MUTOS is to have a spatial audio system of its own, which places sources anywher
   - The stereo mixer: gain and pan (with a pan law that is a setting). Its output is stereo.
   - The spatial mixer: gain, a position in three dimensions, the direction and directivity of the source, its spread and so on.
   - New kinds of mixer can be added without changing the model of the graph.
+- **The spatial mixer outputs a scene, and a renderer turns the scene into signals.** A scene is a type of edge of its own (§3.1). It carries its elements (objects, sets of Ambisonics components, signals for loudspeakers at any positions) as signals together with what changes in time about them: positions, directions, spread. From one scene, monitoring on headphones, a set of loudspeakers and an export as ADM can branch off.
+  - A signal and its position cannot drift apart. On edges of their own, positions could lose their match with the signals on the way through branches and subgraphs, and delay compensation (§3.5) would delay the one without the other.
+  - The check of types refuses connections without a meaning, such as a scene straight into an equalizer.
+  - The elements of a scene correspond to the objects, HOA and DirectSpeakers of ADM, so reading and writing them are direct.
+  - The cost: nodes that work on scenes (rotation, the reverberation of a whole scene, renderers) have to be made for them, and ordinary audio nodes reach an element only by taking it out and putting it back.
 - **The type of a control is a value space (§3.1).** Were a position three scalar edges with each coordinate interpolated linearly, a source meant to circle the listener would pass close by the listener instead. A space of positions in three dimensions, which has both a straight line and an orbit around the listener as interpolations, avoids this.
 - The delays and the Doppler effect due to distance are time-varying delays inside the spatial mixer. They are signal processing, not a matter for delay compensation (§3.5).
 - The directions of sources and of the listener are controls in the value space of orientations (quaternions, interpolated by spherical linear interpolation, §3.1). Where the listener's position and direction change discontinuously, as at a cut between cameras in a film, the change is a discontinuous segment of the lane.
+- **Sources are placed with the mouse, in a view of the space in three dimensions.** Three more views stand beside it, so that a source can be placed exactly: from above (x and y), from the front (x and z) and from the side (y and z). Selecting and editing work in all four together.
+  - The mouse moves in two dimensions. A point on a view taken at an angle stands for endlessly many positions at different depths. In a view along an axis, a drag changes two coordinates and leaves the third as it is. In the view taken at an angle, a drag keeps the height, which changes only while a modifier key is held.
+  - Positions can be entered as numbers too, in Cartesian coordinates (x, y, z) or in polar ones (azimuth, elevation, distance). There is a grid to snap to, an axis can be locked, and sources can be placed in symmetry.
+  - The path of a source that moves in time is drawn in all four views, where its points can be moved. The listener and the loudspeakers stand in the same views.
+  - The axes are those of ADM (ITU-R BS.2076): x to the right, y to the front and z upwards, with the azimuth 0 in front and positive to the left. Lengths are in metres: from the normalized distances of ADM, no delay can be computed.
+  - The code that the systems share computes the projection, and hands lines and shapes in two dimensions to the systems. No API for drawing in three dimensions is used.
 
 ### 2.5 Linking with a video editor (later)
 
@@ -117,20 +128,27 @@ Where a separate video editor is made in the future, it is to be linked with MUT
   - The policy is the same as that of writing the results of automatic optimization as parameters and lanes (docs/NODES.md §3).
 - **Time:** the frame rates of video (24000/1001 and so on) are represented exactly by rational numbers (§4). Media that must stay with the picture take seconds as the basis of their clips' start positions (§4.1).
 - **Coordinates:** turning coordinates on the screen into acoustic coordinates in three dimensions needs the position, direction and angle of view of the camera. These too are lanes, shot by shot, and whether the listener follows the camera is a setting.
-- **Sharing media:** if the video editor names media by their SHA-256 as MUTOS does (§11.5), both projects share the same media without duplicating them.
+- **Sharing media:** if the video editor names media by their SHA-512 as MUTOS does (§11.5), both projects share the same media without duplicating them.
 - **Division of roles:** MUTOS processes the audio, and the video editor the picture.
+- **The clock is that of the audio.** The clock of an audio device is exact, and a break in the sound is noticed more than a dropped frame. The picture follows it, and skips or repeats frames where it must.
+- **The playback position is published as the time that is being heard.** MUTOS relates the time on the timeline, the count of samples of the device's clock and the system's monotonic clock to one another, with the delay of the output taken in, and can give this relation to others.
+- **What gives the commands can be exchanged.** Starting, stopping, moving the position and looping take one path, whether the command comes from the user interface or from another program.
+- **The origin of the timeline** can be set to any time of the picture's timecode, as a rational number of seconds, since timecode often starts at 01:00:00:00.
+- **The sound of a picture** is taken out by the video editor without encoding it again, and handed to MUTOS as a medium named by its hash. Decoded PCM would lose the information of the quantization of a lossy format (§11.5).
+- **The video editor takes part as one of those who work together (§8.9).** Pairing, permissions, the order of the operations and their fuzzing then need one mechanism alone.
 
 ## 3. The data model of the graph
 
 ### 3.1 The types of edges
 
-Edges have three types. Edges of different types cannot be connected.
+Edges have four types. Edges of different types cannot be connected. Scenes come with spatial audio (§2.4).
 
 | Type | Contents | Representation |
 |---|---|---|
 | Audio | Sequences of samples | f64, in blocks; the channel layout is part of the type (§2.4, and the rules below) |
 | Note | Events such as note-ons and note-offs | Sequences of events, each with its sample offset within the block |
 | Control | The change of a parameter's value in time | Sequences of breakpoints, each with its offset within the block; the value space is part of the type |
+| Scene | The elements of spatial audio (objects, sets of Ambisonics components and so on) | The signals of each element together with its position, its direction and the like |
 
 - The data bus (the audio edges) is **64-bit float**.
 - **Nodes take their number of channels from their input.** A built-in node takes the channel layout of its input and outputs in that layout; given stereo, it processes the two channels together.
@@ -187,7 +205,7 @@ The inputs of continuous parameters follow these rules:
   - **Linked (the default):** one definition is shared, and editing the definition changes every instance.
   - **Copied:** unlinked, an instance becomes a copy of the definition at that time, which can be edited independently.
   - Linked instances still hold their own values of exposed parameters (the static values of knobs and the values of exposed structural parameters). What they share is the structure inside and the parameters inside that are not exposed.
-- **Saving:** the definition of a subgraph is saved in the same line-oriented format as the graph (§11.3). A definition can be exported as a file of its own and imported into another project (as a part or a preset). A definition that contains a plugin shows that node as missing in a project whose environment lacks the plugin.
+- **Saving:** the definition of a subgraph is saved in the same line-oriented format as the graph (§11.3). A definition can be exported and imported into another project (as a part or a preset): as a small folder laid out as a project is (`graph`, `states/`, `media/`), or as the same in the single-file form (§11.6). The parsers, the check of the hashes and the trust levels (§11.7) are then those of projects. A definition that contains a plugin shows that node as missing in a project whose environment lacks the plugin.
 - **Definitions received from others:** a definition can contain the states of the plugins inside it. Where an imported definition, or nodes pasted from the clipboard, contain plugins, the trust levels of §11.7 apply, as when a project is opened.
 - The user interface moves between a subgraph closed (as one node) and opened for editing inside. The accessibility tree (§8.1) has levels that follow the subgraphs.
 
@@ -208,6 +226,45 @@ A plugin in another process (§10) can add delay for the exchange between proces
 - **Operations inside a plugin's GUI:** the changes of parameters that a plugin announces (CLAP's `begin_gesture` and `end_gesture`, VST3's `beginEdit` and `endEdit` and so on) are recorded as ordinary operations on parameters. Other changes (state that is not exposed as parameters) are invisible to MUTOS. When the GUI is closed, the state is saved and its hash compared (at the same point as in §5.2), and a difference is recorded as an operation "from state A to state B". Undoing it loads state A into the plugin.
   - Hence the changes that are not parameters, while a GUI is open, make one operation until it is closed, and cannot be undone in finer steps.
 - **Cleaning up media:** when the project is saved, the media that neither the project nor the history of undo in memory refers to are taken out of the manifest, and their files are deleted. An import that is undone does not delete its file while the history of redo still holds it.
+
+### 3.7 Voices and the counterpoint mode
+
+MUTOS has a screen and functions for counterpoint.
+
+- **The screen turns the piano roll around.** The piano roll of a DAW is built on functional harmony: notes are stacked upwards, and the stacks are joined in time. In the counterpoint mode, notes are joined in time into melodies, and the melodies are laid over one another.
+- **It makes countermelodies** to a main melody.
+- **It evaluates a main melody and a countermelody that exist already,** and optimizes them into a better form.
+- **Both are solved as optimization problems over a mathematical model, without machine learning.** The rules of counterpoint have been set out in words since Fux (1725), so they can be formulated as constraints and penalties. An explicit model can show which rule a passage touches and where, and the user can change the rules and their weights (principle 5).
+- The results are written as ordinary notes, as those of automatic optimization are written as ordinary parameters and lanes (docs/NODES.md §3.1).
+
+#### The data and the screen
+
+- **A voice is a note lane.** The counterpoint mode shows a set of lanes in another form, and makes no data of its own. An edit in the piano roll changes the same notes.
+- A voice is drawn as a line that joins its notes. Voices are told apart by the kind of their line and by their names, not by colour alone (§8.8).
+- The intervals between notes that sound together are shown as numbers, and the motion of the voices (contrary, oblique, parallel) as signs.
+- Where a passage touches a rule, a mark stands there, and a sentence says what the matter is and why.
+- **Notes can carry their spelling.** An augmented fourth and a diminished fifth are equally wide on a keyboard, but counterpoint treats them differently, and the number of a MIDI note cannot tell them apart. The key and the mode are a lane of the timeline, as the tempo is, and spell the notes that carry no spelling.
+
+#### Making and improving voices
+
+- The user gives the voices and the notes that stay, the range, the finest rhythm, and a set of rules (a style) with its weights.
+- **The answer is several different candidates, not one.** The one that the user chooses after listening is written as ordinary notes, by one edit operation that can be undone. The settings that made it are recorded as its provenance.
+- Where a melody that exists is improved, the user can limit **how many of its notes may change**. The best form with one note changed, with two, and so on are shown in turn.
+- **A low sum of penalties is not taken for good music.** By one set of penalties from the literature, an example of Fux's own costs 56, where the least possible is 24 (docs/ALGORITHMS.md §2.18). MUTOS shows which rule is touched where, not a sum alone, and never keeps a note from being written.
+- The rules and their weights are data, which the user can change (principle 5). What was used is saved in the project.
+- The computation runs in a process like that of rendering, which can touch neither files nor the network, and can be stopped midway.
+
+### 3.8 Recording
+
+| Item | What it does | Why |
+| --- | --- | --- |
+| Where it records | Into the lanes that are armed, all of them at once | The switch in the box of an instrument decides it alone (§8.8) |
+| What it records | The input as it is. To record a processed sound, the end point of a recording is placed inside the graph | The processing can be changed later, and what is recorded can be seen as an edge (principle 1) |
+| Takes | Recording over a passage erases nothing: each recording stays as a take of the same place, and the take to use can be chosen stretch by stretch | Nobody can play the same thing twice |
+| The range | A set start and end (punching in and out), and recording in a loop | Only what needs it is recorded again |
+| The metronome | A node of the graph, whose edges decide where it goes. The number of bars counted before a recording is a setting | It can go to the player's headphones alone, and stays out of exports |
+| Monitoring oneself | A path that does not wait for delay compensation (§3.5) can be chosen, and its delay is shown as a number | Nobody can play while hearing themselves late |
+| A crash midway | What has been recorded is written to its file at short intervals, and is there when the project is opened again | A performance cannot be made again |
 
 ## 4. Time
 
@@ -249,10 +306,9 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
 
 - Audio media are streamed by a worker thread dedicated to I/O in the media reader process (§11.7), which reads ahead into a lock-free ring buffer in shared memory, and the audio thread only reads from it. The audio thread never waits for I/O.
 - The first implementation reads in the usual way on the worker thread (`pread` on Linux and macOS, `ReadFile` on Windows).
-- io_uring (Linux) and IoRing (Windows) are added, as files of their own for each system, only when a measurement shows them faster than the usual reads (the same rule as for assembly, §7).
-  - The expectation: a DAW's streaming is bound by bandwidth, not by the number of system calls. 200 stereo tracks at 96 kHz and 24 bits, for instance, take about 115 MB/s, which reads of 256 KiB make in about 450 calls a second. A system call costs a few microseconds, so io_uring could save only about 0.1 % of the CPU's time. Its advantages (submitting operations together, fewer context switches) tell only where tens or hundreds of thousands of small I/O operations are made each second.
-  - Where it is used, a fallback to the usual reads always remains, for systems on which `kernel.io_uring_disabled` disables it.
-- **The processes of plugins and the media reader are forbidden io_uring** (§10.2), as operations submitted through it pass no check of seccomp. Reading media through io_uring would mean moving the reading alone into a process of its own. By the expectation above it would gain little, so it is not done until a measurement shows the need.
+- **io_uring (Linux) and IoRing (Windows) are not used.** A DAW's streaming is bound by bandwidth, not by the number of system calls.
+  - 200 stereo tracks at 96 kHz and 24 bits, for instance, take about 115 MB/s, which reads of 256 KiB make in about 450 calls a second. A system call costs a few microseconds, so io_uring could save only about 0.1 % of the CPU's time. Its advantages (submitting operations together, fewer context switches) tell only where tens or hundreds of thousands of small I/O operations are made each second.
+  - Operations submitted through io_uring pass no check of seccomp, so the processes of plugins and the media reader are forbidden it (§10.2). Reading media through it would mean moving the reading alone into a process of its own.
 
 ### 5.2 Prerendering
 
@@ -270,7 +326,7 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
 
 #### Keys and invalidation
 
-- A prerendered output has, for each output port, **the hash (SHA-256, §11.5) of everything that decides the output as its key**, and is not used unless the key matches. The key includes:
+- A prerendered output has, for each output port, **the hash (SHA-512, §11.5) of everything that decides the output as its key**, and is not used unless the key matches. The key includes:
   - the structure of the part (the nodes and edges of the expanded subgraph) and the values of all its parameters (the whole space of settings, principle 5);
   - its inputs: the outputs upstream (the key of the upstream where it is prerendered, otherwise, recursively, the key of the upstream part), the contents of the lanes of the timeline over the range concerned, and the hashes of the audio media;
   - the sample rate and the tempo map of the project;
@@ -312,6 +368,7 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
 #### Choosing what to prerender
 
 - Both an explicit choice by the user and an automatic choice exist. The automatic choice picks parts by the weight of their computation (the measured processing time of each node) and the frequency of their edits.
+- The automatic choice works only while the computation has little time to spare. It begins with the parts that are heavy and have not been edited for a while, and stops once there is time to spare again. Rendering with time to spare would only wear the SSD.
 
 ## 6. Accuracy
 
@@ -374,9 +431,9 @@ What MUTOS promises of an output is its **accuracy**: how far it may lie from th
 
 - Assembly for AArch64 is shared among Windows, Linux and macOS where it can be. Optimizations particular to Apple silicon are kept in files of their own, chosen by a branch at run time.
 - Files are divided by **features of the instruction set**, not by system or product (`neon`, `dotprod`, `i8mm`, `sme` and so on). SME, for instance, is a standard extension of Arm, not Apple's own, so the same file will serve as it is once AArch64 machines with Windows or Linux support it.
-- **Apple's undocumented AMX instructions are not used.** The hardware for matrix operations is reached through these official paths:
-  - **SME:** Arm's standard extension, available from M4 on, written as files of their own for each feature (`sme.rs` and so on) in `mutos-kernels/src/aarch64/`.
-  - **Accelerate (vDSP, BLAS):** it uses AMX internally on M1 to M3 and SME from M4 on, and is linked dynamically as a library of macOS. Which of the two a kernel uses is decided by measuring each kernel, and tested against the portable form.
+- **Apple's undocumented AMX instructions are not used.** The hardware for matrix operations is reached through SME, by an official path.
+  - **SME:** Arm's standard extension, available from M4 on, written as files of their own for each feature (`sme.rs` and so on) in `mutos-kernels/src/aarch64/`. It is measured when the matrices of spatial audio (§2.4) are made.
+  - **Accelerate (vDSP, BLAS) is not used.** It states no bound of its error, so that the accuracy that MUTOS promises (§6) could not be checked.
   - Why not AMX: its specification is undocumented, with no official means of detecting it; M4 and later replace it with SME; and outer products pay only for processing shaped like matrices (the matrices of Ambisonics and the like), leaving little to gain for a DAW's main work (convolution by FFT, polyphase FIR filters, IIR filters).
   - Note: the matrix hardware of SME is shared within each cluster, so more worker threads do not raise its throughput. It also has a start-up latency, which small blocks may not pay back.
 - Shared assembly **does not use x18**: the ABIs of Apple and of Windows both reserve it. Apple's ABI also differs from AAPCS64 in details (the packing of arguments on the stack and so on), so kernels are leaf functions that take arguments in registers alone.
@@ -465,9 +522,13 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 | Work | Zen 5 | Granite Rapids | Emerald Rapids | Zen 4 | Ice Lake | Zen 3 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Level | `avx512` | `avx512-intel` | `avx512-intel` | `avx512-halves` | `avx512vl` | `avx2-zen3` |
-| Windowed halfband, decimating by 2 | 0.54 | 0.57 | 0.52 | 0.97 | 1.00 | 1.00 |
-| Complex Fourier transform, 1024 numbers | 0.69 | 0.79 | 0.75 | 0.92 | 0.96 | 0.97 |
-| Real Fourier transform, 1024 numbers | 0.60 | 0.74 | 0.71 | 0.93 | 0.97 | 1.00 |
+| Windowed halfband, decimating by 2 | 0.54 | 0.58 | 0.53 | 0.96 | 1.00 | 1.00 |
+| IIR filter, 8 sections, 2 signals | 0.53 | 0.64 | 0.64 | 0.90 | 0.97 | 1.00 |
+| Complex Fourier transform, 1024 numbers | 0.70 | 0.78 | 0.77 | 0.92 | 0.97 | 0.98 |
+| Real Fourier transform, 1024 numbers | 0.62 | 0.73 | 0.72 | 0.92 | 0.96 | 0.99 |
+| In a chain | 0.74 | 0.92 | 0.91 | 0.93 | 0.97 | 1.00 |
+
+"In a chain" is a filter, an oversampling and a convolution that run in turn, as one thread of a graph of nodes runs them.
 
 **Intel's from Sapphire Rapids on (`avx512-intel`).** Half of the instructions of the Fourier transform's first stage are shuffles, which hold it up on Intel's processors, as only one port takes them. For real transforms, the first stage therefore takes this form:
 
@@ -497,8 +558,9 @@ Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the 
 
 | Time on Ice Lake (`avx2` is 1) | 512 bits (`avx512`) | 256 bits (`avx512vl`) |
 | --- | --- | --- |
-| Windowed halfband, decimating by 2 | 0.80 | 1.00 |
-| In a chain | 1.10 | 0.98 |
+| Windowed halfband, decimating by 2 | 0.83 | 1.00 |
+| IIR filter, 8 sections, 2 signals | 0.81 | 0.97 |
+| In a chain | 1.05 | 0.97 |
 
 **The 32 registers of AVX-512 on 256 bits (`avx512vl`, `avx512-halves`).** The kernels of the IIR filters in two vectors of 256 bits hold most of their numbers in registers, where those of AVX2 read them from memory. This pays most on Intel's processors before Sapphire Rapids.
 
@@ -582,6 +644,7 @@ Over whole transforms the difference is small. On average over 12 lengths, compl
 - On each system, two modes can be chosen (principle 5):
   - **Shared mode (the default):** PipeWire on Linux, the shared mode of WASAPI on Windows, Core Audio on macOS. Other applications can play sound at the same time. MUTOS converts f64 to f32 itself (with an explicit method of rounding) and hands f32 to the system. For device formats of up to 24 bits, the samples arrive bit for bit under the conditions above.
   - **Exclusive mode:** on Linux, ALSA's `hw` device opened directly; on Windows, the exclusive mode of WASAPI, or ASIO. Other applications can no longer use the device. The device's integer formats, 32-bit integers included, arrive bit for bit, and the device's period (its latency) can be set directly.
+  - **On macOS,** MUTOS quantizes to 24 bits and hands the samples over as f32, which carries them exactly (above). An integer format matters only to devices that take more than 24 bits. Where a device offers one, MUTOS tries it.
 - **Exclusive mode on Linux:** while PipeWire holds a device open, its ALSA `hw` device cannot be opened. As JACK does, MUTOS asks PipeWire to release the device through D-Bus's mechanism of device reservation (`org.freedesktop.ReserveDevice1`), and returns it when MUTOS quits or the mode is switched back. The core process makes the reservation. The audio process is not given D-Bus (§8.6), and the processes of plugins cannot reach it (§10.2).
   - libasound is linked dynamically as a library of the system, and its functions are declared by hand (§9).
   - **ALSA's configuration files are not read.** Even to open a device by the name `hw:0,0`, libasound reads `/etc/alsa` and `~/.asoundrc`. What is written there can change the meaning of `hw` and load an arbitrary `.so` into the audio process, and it can break the bit-for-bit path that opening `hw` directly is to guarantee. MUTOS uses the functions that take a configuration (`snd_pcm_open_lconf`, `snd_ctl_open_lconf`), hands them a minimal one that it builds itself, and lists the devices in the same way.
@@ -638,7 +701,11 @@ The main purpose is not to guard against malicious drivers. An administrator ins
   - Landlock is enabled by default in the kernels of Ubuntu, Fedora, openSUSE and Arch Linux. Where the kernel of a derivative distribution disables it, MUTOS shows that the isolation is weakened, as §10.2 says.
   - Of the distributions examined, only Ubuntu (through AppArmor) restricts unprivileged user namespaces. Elsewhere the layer of namespaces is likely usable too, but the design that holds without it does not change.
 - **Audio:** Fedora and openSUSE Tumbleweed use PipeWire by default. Arch Linux leaves the choice to the user, so PipeWire may be absent. Without PipeWire, shared mode cannot be used, only exclusive mode (ALSA's `hw`, §8.2), and the user interface shows this.
-- **Real-time priority:** first `sched_setscheduler` directly (it succeeds where `RLIMIT_RTPRIO` allows it, as for the group of Arch Linux's `realtime-privileges`), then, where that fails, the core process asks rtkit in its place (§5, §8.6). Where neither works, MUTOS shows that it obtained no priority.
+- **Real-time priority:** first `sched_setscheduler` directly (it succeeds where `RLIMIT_RTPRIO` allows it, as for the group of Arch Linux's `realtime-privileges`), then, where that fails, the core process asks rtkit in its place (§5, §8.6). Where neither works, MUTOS shows that it obtained no priority. rtkit refuses processes without a limit on such threads, so the process first sets `RLIMIT_RTTIME` for itself.
+- **Packages:** MUTOS is distributed as packages of the distributions: deb for Ubuntu, rpm for Fedora and openSUSE Tumbleweed, and packages for Arch Linux and the distributions derived from it.
+  - For the Arch family there is a `PKGBUILD` that builds on any of them, so that the repositories of these distributions, the AUR and users themselves can take it alike. One builds from the sources, and another takes the distributed binary.
+  - Flatpak is not used. Inside it, no namespaces can be created, and the plugins in the system's folders cannot be seen.
+  - The policies of AppArmor and SELinux (§10.11) come with these packages.
 
 ### 8.4 The processes
 
@@ -659,6 +726,7 @@ MUTOS looks like one program, but consists of the processes below. In this docum
 
 - Whatever meets one of these is put in a process of its own: it loads third-party code; it interprets input that is not trusted; it needs other permissions; the rest should be able to go on when it crashes.
 - **MUTOS's own nodes, mixers and tracks are not separated.** They are its own code in Safe Rust, and handle neither third-party code nor untrusted input. Separating them would add switches between processes to every block, so that small buffers would no longer work, and a new kind of fault, that of waiting for one another. Separation has a cost of its own.
+- The communication of people who work together (§8.9) is put in processes of its own too. What it receives comes from outside the machine, and it needs the network, which nothing else in MUTOS uses.
 - On macOS, one process has to hold both an instance of an AUv3 and the window of its GUI. A host process of its own, written in Swift, therefore holds them, as for the other formats.
 - The tool that exports (`mutos-tools render`) is one process, which uses the libraries of the core and of the audio process directly. The hosts of plugins and the media reader are separate processes here too. Its results are held to the same bounds of error as those of the separate processes.
 
@@ -703,6 +771,12 @@ The core process is to be **the last of MUTOS's processes to remain**. That the 
   - Were the core process itself to use too much memory, the kernel would end unrelated applications one after another, and once nothing was left to end, the whole machine would stop.
   - It does not prevent allocations from failing. What it would give is hardly more than what the recovery journal gives already.
   - An administrator is free to set it (principle 5). As child processes inherit the value, MUTOS always sets the values of all the processes that it starts anew.
+
+#### What is measured when it is made
+
+- **What the separation costs:** the limits are set before anything is measured. The time until an edit is heard may grow by 10 ms at most, and the copies of a project with 10,000 nodes and 100,000 notes may take 200 MB in all. Beyond that, the copies become shared memory that may only be read.
+- **The permission for the microphone (macOS):** all executables lie in the bundle of the application, which starts them, so that the system asks in the name of MUTOS, and once.
+- **The host of AUv3 (macOS):** the time of the additional switch between the host and the process of the app extension.
 
 ### 8.5 Protecting the communication between the processes
 
@@ -767,7 +841,7 @@ Once the processes are separate, the communication between them can be tampered 
 
 - Nobody can get in the middle of an inherited channel. Whoever can get in can touch the memory or the handles of the processes, and so can read the keys as well. It would add no protection, only work on the path of the audio.
 - The record on the disk (§11.8) and the recovery journal (§11.11) have authentication codes because they can be rewritten while MUTOS is not running, which is a different matter.
-- **This does not hold for the communication with other machines or other applications (the video editor of §2.5 and so on).** When it is made, pairing by the user's approval, mutual authentication, encryption and the limits on what can be sent are to be set. Until then, there is no such endpoint.
+- **This does not hold for the communication with other machines or other applications (the video editor of §2.5 and so on).** When it is made, pairing by the user's approval, mutual authentication, encryption and the limits on what can be sent are to be set. Until then, there is no such endpoint. What is set for people who work together is in §8.9.
 
 #### What is tested
 
@@ -786,7 +860,7 @@ Isolation extends to MUTOS's own processes, not to plugins alone. But it does no
 - **Isolation is worth it where there is one of these:** third-party code, input that is not trusted, permissions that a process has without using them.
 - **Taking permissions away comes before adding processes.** Fewer permissions cost almost nothing at run time. More processes cost switches, and faults of a new kind (§8.4).
 - **The core process alone opens the user's files.** The other processes receive what it has opened. The dialog process only returns the path that was chosen.
-- **MUTOS itself does not use the network.** It has no process that checks for updates, sends statistics of use or fetches media. Should one be needed later, it is to be a process of its own, which can use the network alone and touch no files.
+- **MUTOS itself does not use the network.** It has no process that checks for updates, sends statistics of use or fetches media. The one use of the network is that of people who work together (§8.9), when the user starts it, and it belongs to a process of its own, which can use the network but touch no files and read none of the contents.
 
 #### The permissions of each process
 
@@ -871,6 +945,208 @@ Isolation extends to MUTOS's own processes, not to plugins alone. But it does no
 - No process that responds is stopped after a sleep. The core process and the UI process are each made to hang, and what is written above happens.
 - Where a project is open in two places and saved from each in turn, neither silently erases the changes of the other.
 
+### 8.8 The main screen
+
+#### Creation above, engineering below
+
+- The timeline is above, and the graph below. The upper half is for those who create: who play, record, compose and arrange. The lower half is for those who engineer: who build the paths of the signals and their processing.
+- What creators mainly use, such as recording, is in the upper half.
+- People who work together can divide the work between the halves (§8.9).
+
+#### The boxes of the instruments
+
+- Each instrument has a box at the left of the timeline.
+- **The name of the instrument is shown large,** so that it is found at a glance.
+- **An icon** tells at a glance which instrument it is.
+- Recording and the like are in a menu that opens by a triangle pointing down.
+
+#### Universal design
+
+- The design is made with universal design in mind: **the state of every control can be told at a glance.**
+- What is on or off is a switch that slides to the left or the right. A button that only changes its shade when it is pressed, as the record buttons of many DAWs do, does not tell which of its two states it is in.
+  - A switch shows its state by its position, and so not by colour alone, as [WCAG 2.2](https://www.w3.org/TR/WCAG22/) (1.4.1) and [Apple's guidelines](https://developer.apple.com/design/human-interface-guidelines/toggles) ask. [KDE's](https://develop.kde.org/hig/getting_input/) and [Microsoft's](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/toggles) give switches to what takes effect at once.
+- **The user can change the fonts freely.** The default is that of the system (§8.1).
+
+#### How states are shown
+
+- **Only states that last are switches:** being armed for recording, an input being enabled, solo, the monitoring of an input. Actions such as playing, stopping and starting a recording stay buttons.
+- A state is shown by the position of the knob, the words "on" and "off", a shape and a colour together.
+- **No switch has a negative name.** A switch "mute" that is on makes the sound stop, which is easily misread. MUTOS has "enabled" for each input of a mixer (§2.1), and the sound is there when it is on.
+- **A closed menu does not hide a state.** A box whose menu is closed still shows, by words and shapes, every state that is not the usual one, such as being armed, disabled or solo.
+- That a recording is going on is always shown at one place in the upper half, by words and a shape. Nothing blinks.
+- Text has a contrast of at least 4.5:1 and the parts of controls 3:1. Targets for the pointer measure at least 24 by 24 pixels, and nothing can be done by dragging alone (WCAG 2.2: 1.4.3, 1.4.11, 2.5.8, 2.5.7).
+- QtWidgets has no switch, so MUTOS draws its own on Linux, with the colours of the theme and with its role and state for assistive technology.
+
+#### Fonts
+
+- The family, the size and the weight can be chosen for the parts of the screen: the whole, the names of instruments, the graph, numbers.
+- **They are settings of the screen, and are not saved in projects.** They are the taste of the user, and a project from someone else must not change the user's screen. Projects carry no font files either: the parsing of fonts is a large attack surface.
+- The layout goes by the measured width of the text. With any font, and enlarged to 200 %, no text overlaps and no control is hidden. Names that do not fit are shortened, and shown in full in a tooltip and in the accessibility tree (§8.1).
+- Characters that the chosen font lacks are shown in the system's fallback font.
+
+#### The icons of instruments
+
+- They are chosen from pictures that come with MUTOS, and never stand without the name in words.
+- The first choice follows the category that a plugin declares (VST3's `Instrument|Piano` and `Instrument|Drum`, CLAP's features), and the user can change it.
+- The name and the icon are data of the lane, saved in the project.
+
+#### How the halves are joined
+
+- Selecting a lane above highlights the path from its instrument to the outputs below. Selecting a node below highlights the lanes that send notes or sound to it.
+- The share of each half can be changed, and one of them can fill the screen.
+
+### 8.9 Working together over a network (later)
+
+Two people or more can connect over a network, and work on one project at the same time. The more they are, the more they are expected to form two groups, one working mainly in the upper half of the screen and one mainly in the lower (§8.8). It is not part of the first implementation, but the following is set.
+
+- **Nobody is confined to one half.** Who does what is for the people themselves to arrange. Whoever may edit can edit the timeline and the graph alike.
+- **Nobody is the host.** Everybody holds the whole project. Whoever leaves, the others can go on, and nobody can shut the others out of the work.
+- **The communication is encrypted from end to end (E2EE).** It is authenticated, and protected against tampering.
+- **Every machine computes the sound by itself.** No live sound is sent, and talking to one another is left to other programs.
+- The number of people has no limit (principle 5). The design is meant for about 2 to 10, and is tried with 16.
+
+#### Who sets the order
+
+One of the people, **the orderer**, gives the edit operations (§3.6) their numbers, and does nothing else. The orderer can be exchanged at any time.
+
+| Way | For it | Against it |
+| --- | --- | --- |
+| A fixed host | Simple: checks and permissions are in one place | When the host leaves, everybody stops. All media go through the host's line |
+| A server | It can be joined at any time | Somebody has to run it and pay for it. With E2EE, it cannot check the operations |
+| Equal peers that merge by themselves (CRDTs) | It goes on whoever leaves | Conditions such as the ban on cycles need a single order in the end. Permissions withdrawn while others edit are hard to settle |
+| The consensus of a majority (Raft and the like) | The leader changes by itself, and there is never a split | Without a majority it stops: of two people, as soon as one leaves |
+| **An orderer that can be exchanged (chosen)** | As simple as a fixed host, and it goes on whoever leaves | It needs rules for merging after a split |
+
+- **The orderer has no other rights, and need not be trusted.** Every operation carries its author's signature, so the orderer can forge none. Each entry of the order holds the SHA-512 of the entry before it. An orderer that showed different orders to different people would be found out when these compare their entries. This is the idea of [SPORC](https://www.cs.princeton.edu/courses/archive/fall15/cos518/papers/sporc.pdf) (2010), which lets people edit together through a server that they do not trust.
+- Everybody applies their own operations at once, without waiting. When an operation with a number arrives, one's own operations that have none yet are undone, the new one is applied, and one's own are applied again.
+- Whether an operation takes effect depends on the contents of the project and the order alone, not on what differs between machines, such as the plugins installed. The same order gives the same project on every machine.
+- The orderer writes an operation into its recovery journal (§11.11) before handing it out.
+
+The rules of the orderer:
+
+1. **Terms.** Each change of the orderer raises the number of the term by one. Where two orders meet, that of the higher term stays, and with equal terms, that of the person who was ranked higher beforehand.
+2. **Merging.** The operations of the other order are not thrown away. They are added behind the order that stays, each author's in their own sequence. Whoever holds them adds them, so that they are not lost where their author has left.
+3. **Absence.** Where the orderer cannot be reached, the highest in rank among those who are connected takes over. Rules 1 and 2 put a mistaken takeover right.
+4. **Restarts.** An orderer that has restarted always begins a new term. Going on in the old one could make two different orders of the same term.
+5. **Gaps.** An operation waits for an earlier one of the same author that has not arrived yet. Where the author cannot be reached, it does not wait.
+6. **Late operations.** An operation that arrives after a newer one of the same author has no effect, as it would overturn what its author did later. It stays in a list, from which the author can make it again.
+7. **Removals and revocations** are sent to everybody directly, without waiting for their turn, and are exchanged again at every reconnection.
+
+#### Permissions
+
+| Level | What it allows |
+| --- | --- |
+| Manager | All that an editor may do. Inviting and removing people, changing levels, the settings of the whole project such as the sample rate, lifting the protections that others have set |
+| Editor | Editing everything, the timeline and the graph alike. Adding media and plugins, setting protections |
+| Viewer | Looking and listening |
+
+- Whoever is invited begins as an editor, or as a viewer where the invitation says so. There can be several managers.
+- **Protecting single objects:** once a lane, a node or a subgraph is protected, only the one who protected it and the managers can change it. In larger groups, changes made by mistake are more common than ill will.
+- **A change of permissions is one of the operations in the order.** Every machine therefore knows alike under which permissions an operation was made, even where a removal and an edit meet.
+- **Every machine checks the permissions by itself.** They are left neither to the orderer nor to the screens.
+- **No permission forbids exporting or copying.** Nothing can enforce it on a machine that has received the contents, and MUTOS does not make it look as if it could.
+- Whatever the permissions are, these belong to the one who sits at the machine: where to save and export, the settings of the devices, starting a recording, the approval of plugins, and the settings of the isolation.
+
+#### Making sure who the others are
+
+**However strong the cryptography is, it is worth nothing where the wrong person is taken for the right one at the start.**
+
+1. Every machine makes a signing key for this purpose alone, and keeps it in the system's key store (§11.8). Someone with two machines has two keys, both listed as theirs.
+2. A manager makes an **invitation**, which works once and for a limited time. It holds the SHA-512 of the manager's public key, the address to connect to, and a random secret of 256 bits. It is sent by a means that the people already trust.
+3. When the two are connected, both screens show the same **check number**. They read it to each other over the telephone, for instance. Where it agrees, each registers the other's public key in the protected record (§11.8).
+4. The manager adds the new public key to the **list of members**, signs the list and hands it to everybody. The others trust the newcomer through the manager's signature, so that one comparison for each person is enough.
+
+- **A connection that does not know the secret of an invitation gets no answer.** Its first message has to carry an authentication code made with the secret (HMAC-SHA-512). Fewer people on the Internet can then reach the implementation of TLS at all.
+- **The check number is not simply a hash cut short,** for which an attacker could search for a matching key. Each side first commits itself to a random number by a hash, and reveals the number afterwards ([Vaudenay 2005](https://iacr.org/archive/crypto2005/36210303/36210303.pdf)). Six digits then leave an attack one chance in a million each time.
+
+#### Revoking a key
+
+- **Whether a signature counts is decided by its place in the order, not by its date.** A thief can write any date into a signature, so that by dates alone, every signature of a stolen key would become doubtful. The order is a chain of hashes that everybody holds. What stands in it before the revocation cannot have been made afterwards, and remains valid. What gets its number after the revocation has no effect.
+- A key can be revoked by itself, by a manager, or by whoever holds the **certificate of revocation** that was made along with it, and that is kept in another place in case the key is lost.
+- Where a key was stolen, the revocation can say from where on its operations are in doubt. They remain valid but are marked, and a manager can undo them together.
+- The news is sent to everybody directly (rule 7), and saved in the project with the list of members. A machine that receives it also stops the registration of the key in its protected record, so that the key is refused in other projects too. No server hands out lists of revocations.
+- **The list of members expires,** after 30 days by default, and a manager signs it anew. Even where the news does not arrive, the danger comes to an end.
+- **The signature of the old key is not enough to change to a new one,** as a thief could make it too. It takes the check number again, or the approval of a manager.
+- **A key in use at two places is noticed.** Every operation holds a running number of its author and the hash of the author's operation before it. Two different operations with one number mean that the key was stolen, or that a machine was restored from a backup. The operations of that author are stopped, and everybody is told.
+
+#### The processes
+
+| Process | What it holds | What it does not |
+| --- | --- | --- |
+| Network (`mutos-net`) | The sockets, the choice of the route | Keys, decrypted contents, files |
+| Session (`mutos-session`), one for each peer | The keys of its connection, the cryptography, the interpretation of the messages | The network, files, the signing key |
+| Core | The signing key, the permissions, the order of the operations | The network |
+
+- **The process that can read the contents cannot use the network, and the one that can use the network cannot read the contents.** The network process counts as a part of the line, which is not trusted. Once taken over, it yields nothing but encrypted data.
+- One session process for each peer keeps the connections with the others alive where the data from one person makes it crash.
+- The core process signs. It checks that what it is asked to sign has the fixed form of this purpose, and signs nothing else.
+- Both kinds are started only when people work together, and end afterwards.
+
+#### The cryptography
+
+The exchange of keys and the signatures each join a classical method with a post-quantum one. What is recorded today could be decrypted by a quantum computer of the future, so the exchange of keys is post-quantum from the start. The classical method beside it keeps what it protects safe, should a weakness be found in the newer one.
+
+| Purpose | Method | Standard |
+| --- | --- | --- |
+| Protocol | TLS 1.3, directly between each two machines | [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846.html) |
+| Exchange of keys | MLKEM1024X448, which joins ML-KEM-1024 with X448 | Registered [with IANA](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8) as 0x11EF, as defined by [its draft](https://datatracker.ietf.org/doc/draft-preussmattsson-tls-mlkem1024-x448/) |
+| Encryption, and protection against tampering | AES-256-GCM (`TLS_AES_256_GCM_SHA384`) | [NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final) |
+| Authentication | Signatures that join ML-DSA-87 with Ed448 | [RFC 10073](https://www.rfc-editor.org/rfc/rfc10073.html) |
+
+- **The exchange of keys and the signatures share one curve.** X448 and Ed448 are both computed on Curve448, so one implementation of a curve serves both.
+  - The communication is safe only where the exchange of keys and the authentication both hold. A second curve, such as P-384 in the groups of [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html), would therefore not make it stronger, but would be one more thing to trust and to test.
+  - Any 56 bytes received can go into X448 as they are, and only a result of all zeros has to be refused. With P-384, a check that the point received lies on the curve must not be forgotten, or secrets can leak.
+  - What is shared is the code, never a key. An X448 key is made for one connection and thrown away.
+  - OpenPGP pairs the same methods for its higher level ([RFC 9980](https://www.rfc-editor.org/rfc/rfc9980.html)).
+- **MUTOS makes no protocol of its own.** With TLS directly between two machines, the communication is encrypted from end to end even where others relay it. Three people or more connect in pairs. A protocol for groups is not needed, as everybody who takes part may read everything.
+- **There is one set of methods, and no negotiation.** Nobody can be led to a weaker one. To change a method, the version of the format of the communication is raised.
+- Neither 0-RTT nor the resumption of sessions is used. Every connection exchanges keys and signs anew, and a long one is made again from time to time.
+- The standards fix the hashes inside these methods: SHA-384 in TLS, and SHAKE256 with an output of 64 bytes in the signatures. They are used as they are. Where MUTOS decides, it uses SHA-512 (§11.5).
+- Until the libraries for TLS support these signatures, the handshake runs with throwaway keys. Right after it, each side signs a value that belongs to this connection alone (TLS's exporter) together with its role, and sends the signature to the other.
+
+#### The routes
+
+- As far as possible, everybody is connected with everybody directly. Where two cannot be, another of the people or a relay passes their data on, still encrypted.
+- **MUTOS does not rest on servers run by its author.** People connect directly (by IPv6, the settings of the router or a VPN), or through a relay that they choose. The program of the relay is distributed for people to run themselves.
+- A relay need not be trusted, as it carries encrypted data alone. It sees the IP addresses, the times and the amounts. In direct connections, people see each other's IP addresses. MUTOS shows which of the two applies before connecting.
+
+#### Where edits meet
+
+| What meets | What happens |
+| --- | --- |
+| Two people change the same parameter | The value with the later number stays |
+| One changes what the other has deleted | The change has no effect, and the one who made it is told |
+| Two edges would make a cycle together | The later edge is refused, and the one who made it is told |
+| Changes to different things, or to different parameters of the same thing | Both take effect |
+
+- The same function applies the operations and checks the graph as when one person works alone (§3.6).
+- Values in the middle of a drag are sent as a preview. They have no number, and may be lost.
+- When the connection breaks, everybody can go on with their own copy. It is merged at the reconnection, and MUTOS lists the operations that had no effect.
+- **Undoing takes back one's own operations alone,** by sending the opposite as a new operation. Where someone else has changed the same place since, MUTOS first shows what would be lost.
+
+#### Recordings, media and plugins
+
+- Every machine records by itself. What has been recorded is sent part by part, and checked by its hash.
+- Media can come from anybody who has them. As their names are their hashes (§11.5), whoever hands them over need not be trusted. Edit operations go first on the line, so that media never hold them up. Only the media reader (§11.7) interprets media that arrive.
+- A node whose plugin is missing plays the prerendered output (§5.2) of someone who has the plugin, and only those who have it can change its settings.
+- **The executables of plugins are not sent.** A state of a plugin that has come from someone else is given to the plugin only once the user has allowed it for that person, as a crafted state can be an attack (§11.7).
+
+#### What the others receive
+
+- Before the start, MUTOS shows what will be handed over: the contents of the project, the media, the names of their original files, and the names and states of the plugins. Paths of files, other projects, settings and the name of the user's account are not sent. The name that others see is chosen when connecting.
+- **What has been handed over cannot be taken back.** Removing someone does not delete their copy, and MUTOS does not say that it does.
+- The first messages exchange the version of the format, the identifier of the build and the place where its source code can be had, and the screen of the connection shows them. Whoever lets others use a modified MUTOS this way thereby offers its source code, as section 13 of the AGPL asks.
+
+#### What is tested
+
+- Where any one bit of a message is changed on its way, or messages are reordered or repeated, the receiver closes the connection.
+- Keys that are not registered, revoked keys, signatures for another purpose, and invitations that have expired or been used are all refused.
+- The news of a revocation reaches everybody, even where the orderer drops it or someone was cut off. Operations with a number after it have no effect, and those before it remain.
+- Neither keys nor decrypted contents appear in the memory of the network process or on the line. The session process reaches neither the network nor files.
+- Operations beyond the permissions, of extreme sizes, or on things that do not exist are refused, and leave the project unchanged.
+- The rules of the orderer hold in a model with the actual types and the function that applies the operations (§13.4). An orderer that shows different orders is found out.
+- Whichever process is ended by force during a connection, the project is not lost.
+
 ## 9. Toolchain, dependencies and CI
 
 - Rust and LLVM/Clang are used at their latest versions, which the CI fetches. C and C++ (the Qt frontend and the layout checks) are compiled with LLVM's toolchain on every system, and LLD is the linker (Swift is the exception of §7).
@@ -896,8 +1172,10 @@ Isolation extends to MUTOS's own processes, not to plugins alone. But it does no
 
 ## 10. Hosting plugins
 
-- The formats are CLAP, VST3 and AU (on macOS: AUv2 and AUv3). As §7 says, the hosts are written in Rust, apart from that of AUv3.
+- The formats are CLAP, VST3 and AU (on macOS: AUv2 and AUv3). As §7 says, the hosts are written in Rust, apart from that of AUv3. They are made in the order CLAP, VST3, AUv2, AUv3: CLAP is a small C ABI, on which the isolation can be made solid first, and AUv3 takes a host in Swift.
 - **AAX is not hosted.** AAX is the format of Avid's products (Pro Tools and others), and AAX plugins run only inside Avid's products. Needing AAX for Pro Tools is a matter for those who make plugins (Keptone and others), not a format for MUTOS to host.
+- **LV2 is not supported.** The main plugins of that format come as CLAP or VST3 too. It would take a parser of its metadata (RDF) and a host of its own kind of user interfaces, which add to the attack surface (§13.1).
+- **Plugins for x86-64 on AArch64** run on Windows alone, where the system emulates the host for x86-64. The general support of Rosetta 2 ends with macOS 27, and Linux has no emulation as a standard.
 - Plugins are hosted in **separate processes**, as robustly as possible. Every isolation mechanism that each system offers is used where it can be.
 
 ### 10.1 The trust model
@@ -983,7 +1261,7 @@ Linux has the most items because MUTOS stacks small, independent mechanisms ther
     - **AppContainer.** Each binary of plugins gets **an AppContainer of its own**, with its own identifier (SID) and folder. Sharing one would let a plugin read the settings and licenses of another. An LPAC (Less Privileged AppContainer) is tried first: by default, it does not even reach the resources that are open to every AppContainer (`ALL APPLICATION PACKAGES`). Only plugins that do not work in an LPAC run in an ordinary AppContainer, which is recorded and shown (§11.8). A restricted token of low integrity level, for those that do not work in an AppContainer either, is used only where the user chooses it.
     - **The network:** by default, its capabilities (`internetClient` and so on) are not given. They are given only to the plugins that the user has allowed.
     - **Job objects:** they limit memory and CPU, limit the number of processes to 1, and surely end the process when the core process ends. They also forbid the clipboard, switching desktops, changing the system's settings and logging off. The clipboard can be allowed by the user, for plugins that need pasting.
-    - **Process mitigation policies:** they are given as attributes when the process is made, so that they hold before the code of the plugin runs. They forbid creating child processes, loading DLLs through extension points (AppInit's DLLs and so on) and loading DLLs from places on the network, and make the use of an invalid handle an error at once.
+    - **Process mitigation policies:** they are given as attributes when the process is made, so that they hold before the code of the plugin runs. They forbid creating child processes, loading DLLs through extension points (AppInit's DLLs and so on) and loading DLLs from places on the network, and make the use of an invalid handle an error at once. They also forbid loading files of low integrity level, with exceptions for the plugins that do not work under it, kept in the protected record (§11.8): a plugin could otherwise load a DLL that it wrote itself, past the approval (§10.10).
     - **Handles to be handed over are listed:** a child process inherits only the handles that are named (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
   - **A layer used where possible: PSEC (Process Security Environment).** This API, added to Windows 11 in 2026, can allow the process of an AppContainer to read and write folder by folder **without changing any setting of the folders**.
     - Whether it can be used is told not by the version of the system, but by whether the API is there and an environment can actually be made. It is new, and there are reports of environments where making one fails. On failure, MUTOS falls back to the next method, and the screen of the state of the isolation shows it.
@@ -991,7 +1269,7 @@ Linux has the most items because MUTOS stacks small, independent mechanisms ther
   - **Not used:**
     - Forbidding dynamic code (ACG) and forbidding DLLs without Microsoft's signature (CIG) are not used for the hosts of plugins: they would break plugins that use JIT, and the plugins themselves.
     - Forbidding the calls for the screen (win32k) is not used for the hosts of plugins with GUIs either. These are used for the media reader (§11.7).
-  - **The core process, the audio process and the UI process** may not load DLLs from places on the network or from files of low integrity level, so that none of them loads by mistake a DLL that an isolated plugin has written.
+  - **The core process, the audio process and the UI process** may not load DLLs from places on the network or from files of low integrity level, so that none of them loads by mistake a DLL that an isolated plugin has written. The core process also refuses DLLs without Microsoft's signature (CIG), as it uses none but those of the system. What other software would inject is kept out. Where it cannot start under this, it goes on without, and MUTOS shows it.
   - **ASIO drivers** are third-party DLLs. They are not loaded into the audio process, but run in processes of their own (§8.2). Unlike plugins, they have to reach the device and the services of its maker, so they are not put into an AppContainer.
 - **macOS:**
   - **The App Sandbox:** the helpers that host plugins run in it. Loading third-party plugins needs library validation disabled (`com.apple.security.cs.disable-library-validation`). This entitlement is given **to the helpers alone**; the core process, the audio process and the UI process keep library validation enabled.
@@ -1002,7 +1280,7 @@ Linux has the most items because MUTOS stacks small, independent mechanisms ther
   - **Separating plugins from each other:** there is one container (a folder of its own) for each bundle ID of a helper, so that by itself, plugins that run in the same helper could read each other's settings and licenses. Plugins do not write to the shared container. The core process prepares a folder for each plugin, and hands over the bookmark of that folder alone. Where something is still not separated, the screen and the documents tell of the limit.
   - **Launch constraints:** a helper can be started only where its parent process is MUTOS (the same developer's signature and identifier). Otherwise, other programs could run code of their own under MUTOS's signature, through a helper that can load arbitrary code. They hold only for signed builds.
   - **AUv3** runs in another process (an app extension) by the design of the system itself, and so rests on the system's mechanism. Loading out of process is always asked for explicitly, and a host process of its own holds the instances (§10.12, §8.4).
-  - **The core process, the audio process and the UI process** have the Hardened Runtime enabled, with no exceptions that loosen it (§11.8).
+  - **The core process, the audio process and the UI process** have the Hardened Runtime enabled, with no exceptions that loosen it (§11.8). The protections of memory that Xcode's Enhanced Security turns on are used in the core process and the UI process, which have time to spare. For the audio process, a measurement decides.
 
 ### 10.3 Isolation against what plugins need
 
@@ -1127,7 +1405,7 @@ This layer runs plugins in a virtual machine, by the CPU's support for virtualiz
   - On Windows, where Hyper-V or VBS runs, the hypervisor occupies VT-x or AMD-V, and other software cannot use it directly. The Windows Hypervisor Platform is the official API for running on top of it.
   - MUTOS distributes no kernel drivers. It neither changes the optional features of Windows, VBS or the settings of the firmware by itself, nor asks the user to turn them off.
 - **The compatibility of plugins:** some copy protection refuses to work once it detects a virtual machine, and as the identifiers of the devices change too, licenses may have to be activated again. When this layer is chosen, MUTOS shows that some plugins will not work.
-- **A measurement decides whether it is adopted.** The time of a round trip for each block is compared with that of a process under §10.2 alone, with short blocks such as 64 samples, by the worst case and the 99.9th percentile rather than the mean. If it cannot be used in real time, it could still serve offline computation (export and prerendering).
+- **A measurement decides whether it is adopted.** The time of a round trip for each block is compared with that of a process under §10.2 alone, with short blocks such as 64 samples, by the worst case and the 99.9th percentile rather than the mean. If it cannot be used in real time, it could still serve offline computation (export and prerendering). The first trial is made with libkrun: the round trip can be measured before a VMM is written.
 
 ### 10.10 Approving plugins
 
@@ -1139,7 +1417,7 @@ This layer runs plugins in a virtual machine, by the CPU's support for virtualiz
   - The name of the folder does not decide it. The actual permissions are examined, of every file in the bundle and of every folder on the way to it.
   - The default can be changed by settings (principle 5). Approving everything automatically is NOT RECOMMENDED, and is shown while it is on.
 - **Scans are isolated too.** Even approved plugins are scanned in the isolation of §10.2, with no permissions at all. Each binary gets a throwaway process of its own, with a limit of time. Where it crashes or goes beyond the limit, this is recorded, and it is not tried again until its contents change or the user asks. The DAW can be used during a scan.
-- **An approval is tied to the contents.** What is recorded is the SHA-256 of the names and the SHA-256 of all the files in the bundle, the identifiers that the plugin declares, and the signer of its code signature. Only a signer whose signature the system has verified is used (Authenticode on Windows, the Team ID of the code signature on macOS).
+- **An approval is tied to the contents.** What is recorded is the SHA-512 of the names and the SHA-512 of all the files in the bundle, the identifiers that the plugin declares, and the signer of its code signature. Only a signer whose signature the system has verified is used (Authenticode on Windows, the Team ID of the code signature on macOS).
 - **When the contents have changed (by an update and so on):**
   - Where the plugin lies in a place that administrators alone can write, or has a valid signature of the same signer as before, its approval and its permissions carry over, and MUTOS tells of the change.
   - Otherwise, approval is asked for again, and the permissions (§10.3) are taken away. On Linux, where signing code is not common, this happens at every update of a plugin in the user's folders.
@@ -1147,6 +1425,7 @@ This layer runs plugins in a virtual machine, by the CPU's support for virtualiz
 - **Lists that come with a bundle (VST3's `moduleinfo.json` and so on) decide nothing.** Nothing guarantees that they match the binary.
 - **Approval does not lift the isolation.** A signature and an approval show only who made a plugin and that the user chose it, not that it is safe.
 - **The limit:** a file could be swapped between its check and its loading. On Windows, it is kept open without letting other processes write while it is checked and loaded, which closes this gap. In places that the user can write, the gap cannot be closed entirely on Linux. The approval is not there to stop an attacker with the user's rights (§11.8), but to keep plugins that were put there unnoticed from running.
+- **fs-verity (Linux) is not used.** It would make approved files unchangeable, so that installers that write over a file to update it would fail, and it works on few file systems. Checking the plugins to be loaded, when they are loaded, is enough.
 
 ### 10.11 Mandatory access control (SELinux and AppArmor)
 
@@ -1189,6 +1468,7 @@ The worth of this layer is that it is **independent of the bugs of MUTOS's imple
 - **MUTOS does not depend on libselinux or libapparmor.** The policy applies by itself when a program starts, by the label (SELinux) or the path (AppArmor) of its executable. Reading `/proc/<pid>/attr/` is enough to check the state.
 - **With AppArmor, the profile is given by its name as well.** Where MUTOS is updated while it runs, its old executables lose their paths (§8.7), and a profile that goes by the path no longer applies. The process that is being started therefore writes the name of its profile to `/proc/self/attr/apparmor/exec` before `execveat`. Where the profile is not installed, the write fails, and the process goes on without this layer. SELinux needs none of this, as its labels belong to the file itself.
 - **The order matters.** A transition of policy can be refused from a process that has set `PR_SET_NO_NEW_PRIVS`. The core process does not set it for itself. A host restricts itself after it has started and its policy applies: first `PR_SET_NO_NEW_PRIVS`, then Landlock, then seccomp.
+- **Files are handed over as open file descriptors under AppArmor too.** The kernel does not check the path again of a file that an unconfined process has opened, and the core process, which opens them, is not confined.
 - **Creating the namespaces and loading the plugin have separate profiles** (AppArmor). Only the former may create user namespaces (`userns`), and it loads no libraries other than the system's. Were they one, a host that can load arbitrary code would become a tool with which other programs get around Ubuntu's restriction of namespaces. Profiles with `flags=(unconfined)` are not used, for the same reason.
 - **It does not stand in the way of turning the isolation off** (principle 6). Where the user has turned it off, hosts can be started without this layer too. Otherwise, a restriction thought to be off would remain.
 - **The pitfall of labels (SELinux):** a file moved with `mv` keeps the label of the place where it was. Were loading allowed only by the label of the folders searched for plugins, a plugin moved there from the downloads folder would not work. Loading is therefore allowed for files with the ordinary labels of the home folder too. Writing to the folders searched for plugins is forbidden by the labels of the folders themselves, and Landlock protects the contents of the files moved there.
@@ -1202,6 +1482,7 @@ The worth of this layer is that it is **independent of the bugs of MUTOS's imple
 #### What is not done
 
 - **Plugins do not get SELinux categories (MCS) of their own.** Separate domains of Landlock isolate them from each other well enough. The labels of the user's files would have to be rewritten, which would break more than it would gain.
+- **A strict package by BPF LSM** for systems without SELinux is not made. Loading its rules takes a service that runs with administrator rights, which would be a new attack surface itself.
 
 #### The strict package (SELinux only, optional)
 
@@ -1232,7 +1513,7 @@ The ordinary policy does not protect the protected record (§11.8) from the user
 
 #### The order of the implementation, and its tests
 
-- AppArmor comes first: the development environment and the CI run on Ubuntu, and it gives the layer of namespaces back there. SELinux (Fedora and openSUSE Tumbleweed) comes next.
+- AppArmor comes first: the development environment and the CI run on Ubuntu, and it gives the layer of namespaces back there. SELinux (Fedora and openSUSE Tumbleweed) comes next. SELinux's policy is one source, built against the policy of each distribution. That of openSUSE is derived from Fedora's.
 - The tests of the isolation run both with this layer and without it. With it, they also check that what is never allowed is refused to **a host without Landlock and seccomp**, as it could not be told otherwise whether this layer works.
 - The tests of SELinux need a virtual machine rather than a container, whose kernel is the runner's.
 
@@ -1254,6 +1535,7 @@ Even with plugins and ASIO kept apart, merely using the features of a system can
 - **On Linux, the desktop portal's file chooser is required.** The portals of KDE Plasma, GTK, LXQt, COSMIC and Hyprland all have it. MUTOS has no dialog of its own: it would be one more part that does the same, and would hand the contents of the user's folders to the UI process (§8.6).
   - Where no portal has it (as where there is only the one for wlroots), MUTOS shows this, and which packages would add it.
   - Even then, a project can be opened by an argument at the start or by drag and drop, and one that is open can be saved in its place.
+- **The media browser is another feature than the file dialog.** This panel lists the folders that the user has registered, and lets media be heard before they are placed on the timeline. The core process makes the list, the media reader (§11.7) decodes, and the UI process only draws what it receives.
 - **The clipboard and drag and drop:** where the application that provides the contents does not respond, the reader stops too. The threads of the user interface do not wait for it, and reading has limits of time and size.
 - **Files of media and projects are not memory-mapped.** Once an external disk is pulled out, or another application truncates the file, the process would crash at the moment of reading. `pread` returns an error (§5.1).
 
@@ -1276,9 +1558,9 @@ project.mutos/
     tempo               the tempo map and metre
     lanes/<lane ID>     a file for each lane
   media/
-    sha256-<hex>.<extension>  audio media (named by the hash of their contents; the extension is that of the format told from the contents)
+    sha512-<hex>.<extension>  audio media (named by the hash of their contents; the extension is that of the format told from the contents)
   states/
-    sha256-<hex>        the states of plugins (named by the hash of their contents)
+    sha512-<hex>        the states of plugins (named by the hash of their contents)
   meta                  metadata (title, author, date of creation and so on)
 ```
 
@@ -1318,13 +1600,14 @@ project.mutos/
   - Rational times (§4). The times of SMF are integer ticks, at a resolution per quarter note.
   - Control lanes with value spaces (§3.1). Meta events could extend it, but other tools would not interpret them.
 - Times are rational numbers. The contents of events such as notes take the meaning of MIDI 2.0's UMP (Universal MIDI Packet) as it is, so that the expressiveness of MIDI 2.0, such as velocities of 16 bits and per-note controllers, is kept.
+- What MIDI does not have is added to it: the spelling of a note (optional), and the lanes of the key and the mode (§3.7). Clips that lie over one another at one place can form a set of takes (§3.8).
 - SMF and MIDI 2.0's clip files are supported in import and export.
 
 ### 11.5 Hashes and robustness
 
-- The hash is SHA-256. Users can check it with standard tools such as `sha256sum`. It is computed fast with the SHA extensions of x86-64 and the cryptographic extension of AArch64, which suits the policy of assembly (§7).
-  - Why not SHA-512: SHA-512 computes on 64-bit words, so among implementations without dedicated instructions it is faster than SHA-256 on 64-bit CPUs (by about 1.5 times, as a rough guide). But most of the CPUs targeted have dedicated instructions for SHA-256 (on x86-64, AMD's from Zen and Intel's from Ice Lake and Alder Lake; on AArch64, models with the cryptographic extension, such as Apple silicon), and SHA-256 with dedicated instructions is several times faster than SHA-512 without. Few CPUs have dedicated instructions for SHA-512 yet.
-  - On CPUs without dedicated instructions (such as the desktop Intel processors of the 8th to 10th generations, which Windows 11 supports), SHA-256 is slower, but still hashes hundreds of MB a second on one core. Hashes are computed once when media are imported and once when saving, and several files are hashed in parallel, so hashing limits nothing.
+- The hash is SHA-512. It serves media, the states of plugins, the manifest, the keys of prerendered outputs, the approval of plugins and the authentication codes (§11.8), and is the one hash that MUTOS implements itself. Users can check it with standard tools such as `sha512sum`.
+  - Why not SHA-256: on CPUs with instructions for SHA-256, SHA-512 takes about 2.3 times as long. But hashes are computed once when media are imported and once when they are saved, and several files are hashed in parallel, so this does not hold the work up. On CPUs without such instructions, SHA-512 is the faster of the two, as it computes on 64-bit words (by about 1.5 times, as a guide).
+  - Its strength against collisions is 256 bits, in balance with the cryptography between people who work together (§8.9), where media that others hand over are checked by their hashes alone.
 - **Media:** the name of a file is the hash of its contents (content addressing). The name itself is the check value, so it need not be recorded apart, and identical media become one by themselves. The file of a medium never changes once written.
   - Media that users import (WAV, FLAC, MP3 and so on) are stored **byte for byte, without encoding them again**. They have the same hash as the original files, which users can check against the files they have, and lossy formats are not degraded by conversion. (An audio track taken out of a container has a hash different from the original file's; the hash of the original file is recorded in the manifest as its provenance.)
   - **Media in lossy formats are stored as their encoded bits too.** Keeping only the decoded PCM would lose the information of the quantization inside the coding (the quantized values of the MDCT's coefficients, their steps, the shapes of windows and so on), and with it decoding that removes the degradation of lossy coding by those intervals (the extension of bit completion, docs/NODES.md §2.6). Decoded results are derived data, which can be made again from the bits.
@@ -1334,6 +1617,9 @@ project.mutos/
   - **Containers and codings are handled apart.**
     - From containers (MP4, MOV, MKV and so on), the access units of an audio track are taken out **without encoding them again**, and stored with the decoder's configuration (AAC's AudioSpecificConfig and the like) in a simple format of MUTOS's own (a sequence of access units with their lengths). The video as a whole is not stored. Taking a container apart is much simpler than decoding, so the parts needed to take out an audio track are written by MUTOS itself, and fuzzed (§13.1).
     - MUTOS has decoders of its own for the codings (MP3, AAC and so on). For decoding by intervals, the insides of the decoders are divided into stages, which are exposed (docs/NODES.md §2.6).
+  - **Codings for which MUTOS has no decoder yet** can be decoded by an `ffmpeg` that the user provides (an optional feature), in the isolation of §10.2. It can read that one file, has no network, and writes raw PCM into a pipe.
+    - It decodes once, at the import. The result is saved in the project as audio that MUTOS makes (§11.6), with the version of `ffmpeg` and its arguments as the provenance, as the output of a lossy decoder can change with its version and the CPU.
+    - The encoded bits are stored all the same. Once MUTOS has a decoder of its own, they can be decoded anew.
 - **Text files edited by hand (the graph, the timeline, the metadata):** their hashes are recorded in the manifest, but a mismatch is taken **not as damage but as a mark of "edited outside MUTOS"**. Reading is left to the checks of the strict parsers, and a mismatch gives a warning and goes on. The design does not make users fix the hash at every edit by hand.
 - **The manifest:** damage to the manifest itself must be detectable, so the manifest ends with its own hash.
 
@@ -1386,15 +1672,15 @@ project.mutos/
 #### Verifying the integrity of media
 
 - FLAC holds the MD5 of its decoded audio inside the file (STREAMINFO). WAV and BW64 have no standard chunk for a check value (some tools write a chunk of MD5, but it is not standard).
-- The media inside a project need no check value inside their files: the name of a medium is the SHA-256 of the whole file (§11.5), a stronger check than FLAC's MD5.
-  - FLAC's MD5 covers only the decoded audio, so it cannot detect damage to the metadata, and it can be checked only by decoding the whole. Content addressing by SHA-256 checks the whole file, headers included, without decoding.
+- The media inside a project need no check value inside their files: the name of a medium is the SHA-512 of the whole file (§11.5), a stronger check than FLAC's MD5.
+  - FLAC's MD5 covers only the decoded audio, so it cannot detect damage to the metadata, and it can be checked only by decoding the whole. Content addressing by SHA-512 checks the whole file, headers included, without decoding.
   - In the single-file form, ZIP's CRC-32 of each entry is added to it.
   - FLAC media that users import are checked with FLAC's own MD5 as well when they are decoded, which costs nothing.
-- Exported files (which leave the project) have no content address. Export therefore offers to write their SHA-256 into a separate file (in the format of `sha256sum`).
+- Exported files (which leave the project) have no content address. Export therefore offers to write their SHA-512 into a separate file (in the format of `sha512sum`).
 
 #### A reversible transform before compression
 
-- Whether to apply a reversible transform to the samples of WAV files when they are packed into the single-file form, to help the outer Zstandard, is decided by measuring real media when the single-file form is implemented.
+- To help the outer Zstandard, a reversible transform can be applied to the samples of WAV files when they are packed into the single-file form: the difference of each sample's bits from those of the sample before, and the grouping of the first bytes of all samples, the second bytes and so on. Both take a few dozen lines, and work on integers and floating point alike. They are adopted if real media become smaller by a tenth or more, measured when the single-file form is implemented.
 - If a transform is applied, these invariants hold:
   - **The hash is always taken of the bytes of the WAV before the transform.** The transform is a representation inside the ZIP container alone, below the layer of hashes, so that one medium has the same hash in the folder form and in the single-file form.
   - The kind of transform is recorded in the manifest for each entry, and undone when the single-file form is turned back into the folder form. The conversion between the two forms is exact byte for byte.
@@ -1426,8 +1712,8 @@ The basis of the defence is not to run dangerous code in isolation, but **not to
 #### The record of trust
 
 - **The trust level is never put into the project.** Otherwise, whoever made the project could write "trusted" there. It is recorded in the local data of the application, and §11.8 sets the defences against tampering with it. It does not affect the sound. It is the judgement of the machine's owner, so the rule of principle 5 that settings which affect the sound are saved in the project does not cover it.
-- What is recorded is not the path but a **fingerprint of the contents**: the SHA-256 of the names and the SHA-256, in the order of the names, of all the files of the manifest, the graph, the timeline, the metadata and the states of the plugins.
-  - **The SHA-256 are computed from the files themselves. Those written in the manifest are not used.** Files that are edited by hand are read even where their hashes do not match (§11.5), so trusting the values of the manifest would open a project whose graph alone was exchanged as trusted still.
+- What is recorded is not the path but a **fingerprint of the contents**: the SHA-512 of the names and the SHA-512, in the order of the names, of all the files of the manifest, the graph, the timeline, the metadata and the states of the plugins.
+  - **The SHA-512 are computed from the files themselves. Those written in the manifest are not used.** Files that are edited by hand are read even where their hashes do not match (§11.5), so trusting the values of the manifest would open a project whose graph alone was exchanged as trusted still.
   - Media are left out of the fingerprint, as the graph and the manifest point to them by the hashes of their contents. Their contents are compared with their names when they are read.
 - When MUTOS saves a project that is trusted or restricted, the new fingerprint is recorded at the same level. Projects of one's own open without being asked about.
 - **Trusted folders:** projects in the folders that the user has registered open as trusted even when they are unknown. This serves where the contents change outside MUTOS, as in projects under Git.
@@ -1446,6 +1732,7 @@ The basis of the defence is not to run dangerous code in isolation, but **not to
   - **When it crashes:** the core process opens it again, stops only the medium that was being read, and goes on with the rest. If this is in time while the buffers that were read ahead last, the sound of the other media does not break off. On import, each medium is examined in a throwaway process of its own.
 - The formats of the graph, the timeline and the manifest are read in the core process. Were they read in another process, the structure received would have to be checked in full once more, which is no different from writing the same parser twice. But an unknown project is first read by a trial opening (§11.12), and only once this has shown that nothing crashes does the core process read the same bytes.
 - Images inside media (cover art and the like) are turned into pixels in this process too before they are handed over. Neither the core process nor the UI process interprets formats of images.
+- **The media reader does not use virtualization.** It could run in a small virtual machine without a system in it. On Windows, however, the user would have to enable the Windows Hypervisor Platform, a dependency would be added, and little would be gained against parsers in Safe Rust.
 
 #### What is tested
 
@@ -1508,10 +1795,10 @@ The last of them need not deceive MUTOS: they can read and write the user's file
 
 #### The authentication code
 
-- The protected record carries an authentication code by **HMAC-SHA-256**. SHA-256 is MUTOS's own implementation (§11.5).
-  - **SHA-256 is in balance with a key of 256 bits.** The strength of SHA-256 is 128 bits against the search for collisions, which can be computed by oneself, without any key. With HMAC, finding the key takes about $`2^{256}`$ tries, and so does guessing an authentication code. Forgery through a collision of the internal state takes only about $`2^{128}`$ tries, but each needs an authentication code computed with the real key. Whoever can obtain those can obtain the code of the record that they want directly, so the attack is pointless.
-  - Why neither HMAC-SHA-512 nor SHA-3 (KMAC included): both are strong enough, but the weak point here is where the key lies, which another hash function does not change. SHA-3 is not open to length extension, but HMAC prevents it by its construction as well. SHA-256 can use the implementation made for the hashes of media, and its tests (§13), as they are.
-  - Should SHA-256 have to be replaced one day, the version of the format is raised. The name of the algorithm is never read from the record to choose by it, which would let an attacker choose a weak one.
+- The protected record carries an authentication code by **HMAC-SHA-512**, with MUTOS's own implementation of SHA-512 (§11.5).
+  - **It is in balance with a key of 256 bits.** Finding the key takes about $`2^{256}`$ tries. Forgery through a collision of the internal state takes about $`2^{256}`$ too, and each try needs an authentication code computed with the real key.
+  - Why not SHA-3 (KMAC included): it is strong enough, but the weak point here is where the key lies, which another hash function does not change. SHA-3 is not open to length extension, but HMAC prevents it by its construction as well. Without instructions of its own, SHA3-512 takes about three times as long as SHA-512.
+  - Should SHA-512 have to be replaced one day, the version of the format is raised. The name of the algorithm is never read from the record to choose by it, which would let an attacker choose a weak one.
   - Nothing is encrypted. The record is no secret, and what is to be prevented is tampering. It also remains readable by hand.
   - No public-key signature is used here. The same MUTOS writes and verifies, so an authentication code with a shared key is just as strong.
   - What it covers includes a fixed string that tells its use, and the version of the format.
@@ -1600,17 +1887,20 @@ Signatures do not depend on SELinux, so they can be used on Ubuntu, Windows and 
 
 #### The formats of keys
 
-These three are supported. The format of SSH comes first, WebAuthn and OpenPGP after it.
+These two are supported. The format of SSH comes first, and WebAuthn after it.
 
 | Format | Whether the touch can be verified | How uses are told apart |
 | --- | --- | --- |
 | **SSH signatures** (`ssh-keygen -Y sign`), with FIDO2 keys (`ed25519-sk`, `ecdsa-sk`) | Whether the key was touched, and whether the PIN was checked, **is written in the signature**, and the verifier can check it | The format has namespaces |
 | **WebAuthn signatures** (passkeys): smartphones, authenticators built into the system, security keys | Whether the user acted, and whether the person was verified, is written in the signature | By a domain of its own (the RP ID) |
-| **OpenPGP signatures** (`gpg`) | The signature does not tell. It depends on how the key is set | By the fixed string at the head of what is signed |
 
 - In the formats that say whether the key was touched and the person verified, signatures that do not say so are refused. How much is required is set under where the key lies, below.
-- With OpenPGP, the touch cannot be verified, and MUTOS shows it. The OpenPGP function of a YubiKey does not ask for a touch by default, and a PIN, once entered, can stay valid for as long as the key is connected. Malware could then sign unnoticed with a key left plugged in. MUTOS advises requiring the touch by `ykman openpgp keys set-touch sig on`. This also affects the other uses of the same key, such as signing commits of Git.
+- Signatures in the format of SSH by keys that are not of FIDO2 do not tell whether the key was touched, and MUTOS shows it.
 - Keys on the disk are not refused (principle 5). But MUTOS shows that they do not protect as hardware keys do, since code with the user's rights can use them.
+- **The format of OpenPGP is not supported.**
+  - Its signatures tell neither whether the key was touched nor what they were made for.
+  - There are two standards of it, RFC 9580 and LibrePGP, and neither can read the other's new keys (versions 6 and 5). Supporting one of them would shut out the users of the other. Supporting both would put two more formats, which go on diverging, into the core process.
+  - **The keys of OpenPGP can still be used.** GnuPG's `gpg-agent`, and agents for OpenPGP cards, offer an authentication key as a key of SSH, with which `ssh-keygen` signs in the format of SSH.
 
 #### Where the key lies, and how strong it is
 
@@ -1645,8 +1935,8 @@ How strong the protection is depends less on the format than on **whether the pr
 
 #### Signing and verifying
 
-- **Signing is left to external tools and the systems' APIs** (`ssh-keygen`, `gpg`, the APIs of WebAuthn), which already handle PINs, touches and agents. The output of a tool is not trusted, and is always verified. Requests that come with a screen (WebAuthn and so on) are made by the UI process, which hands the signature that comes back to the core process.
-- **Verifying is done inside the core process.** An external program would run outside the protection of the strict package (§10.11), and its result could be forged. The cryptography is not MUTOS's own: well-tried crates compute it, and are recorded in `docs/DEPENDENCIES.md` when they are adopted.
+- **Signing is left to external tools and the systems' APIs** (`ssh-keygen`, the APIs of WebAuthn), which already handle PINs, touches and agents. The output of a tool is not trusted, and is always verified. Requests that come with a screen (WebAuthn and so on) are made by the UI process, which hands the signature that comes back to the core process.
+- **Verifying is done inside the core process.** An external program would run outside the protection of the strict package (§10.11), and its result could be forged. The cryptography is not MUTOS's own: well-tried crates compute it, and are recorded in `docs/DEPENDENCIES.md` when they are adopted. The standards of FIDO2 and WebAuthn use SHA-256, which comes from these crates too (§11.5).
 - **A key has no screen.** It does not show what is signed at the moment of the touch, so an attacker may slip a request of their own over the genuine one. MUTOS shows the changes before the request, and verifies the signature that comes back against what it showed. Where it does not match, MUTOS warns that something else may have been signed.
 - Starting MUTOS only verifies, and does not ask for the key.
 
@@ -1934,6 +2224,9 @@ crates/
   mutos-dialog-host/    the executable that opens file dialogs and does operations of the shell (Windows, §10.12)
   mutos-probe/          the executable of trial openings (in an isolated process, §11.12)
   mutos-media-reader/   the executable that reads ahead, decompresses and decodes in an isolated process (§11.7)
+  mutos-counterpoint/   the rules of counterpoint, their evaluation, and the making and improving of voices (§3.7)
+  mutos-net/            the network process of people who work together (§8.9)
+  mutos-session/        the session processes: the cryptography of a connection, the interpretation of its messages (§8.9)
 shell/
   winui/                C# / WinUI (Fluent 2)
   macos/                Swift / SwiftUI (HIG, Liquid Glass), and the host of AUv3
@@ -1941,6 +2234,7 @@ shell/
 policy/
   apparmor/             the profiles of AppArmor (§10.11), installed by the packages for the distributions
   selinux/              the policy modules of SELinux (likewise): the ordinary one, and that of the strict package
+packaging/              the packages for the Linux distributions: deb, rpm and PKGBUILD (§8.3)
 tests/layout/           the checks of the plugins' ABI layouts, in C23
 thirdparty/             submodules (the headers of CLAP and of the VST 3 C API and so on), pinned to commits
 ```
@@ -1956,8 +2250,9 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **Project files:** the formats of the manifest, the graph, the timeline and the metadata (§11).
 - **Containers and compression:** ZIP (ZIP64 included) and the decompression of Zstandard (§11.6).
 - **Audio media:** every decoder of media that users import, WAV and BW64, FLAC, MP3 and the rest (§11.5). The parser of ADM's XML (§11.6).
-- **Containers of video:** the parts that take audio tracks out of MP4, MOV, MKV and the like, and MUTOS's format for the access units taken out (§11.5).
-- **Inputs to come:** head-related transfer functions in SOFA, and the communication with a video editor (§2.5). They are added to this list when implemented.
+- **Containers of video:** the parts that take audio tracks out of MP4, MOV, MKV and the like, and MUTOS's format for the access units taken out (§11.5). The output of an isolated `ffmpeg`, where one is used.
+- **Inputs to come:** head-related transfer functions in SOFA, the communication with a video editor (§2.5), and files with sets of rules for counterpoint (§3.7). They are added to this list when implemented.
+- **People who work together, and what arrives on the line (§8.9):** the text of invitations, messages before and after the authentication, operations with gaps or doubled numbers, operations beyond the permissions, broken records of the order, news of revocations and lists of members, media that break off. Even someone who is rightly authenticated is treated as one who may have been taken over.
 - **The boundary with the processes of plugins:** IPC messages, the contents of shared memory, and the latencies, parameter information and name strings (invalid UTF-8 included) that plugins report (§10.1).
 - **seccomp's user notifications:** their contents, and the destination addresses read through them (§10.8).
 - **Values received from the display server:** XSETTINGS, `Xft.dpi` and the like (§10.7).
@@ -1973,7 +2268,7 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **The boundary with the media reader:** it is taken as a process that could be taken over, and its messages and the contents of its shared memory are checked (§11.7).
 - **The protected record (§11.8):** a broken record, one whose authentication code does not match, and one of an old format count as no record. It never fails towards trust. In a build without the verification of the authentication code (§13.2), the parser behind it is fuzzed too.
 - **The bundles of plugins:** before the approval, only the names of the files, their permissions, the hashes of their contents and the signer that the system returns are read. Extremely many files, cycles of symbolic links and links that lead outside the bundle are given (§10.10).
-- **The user's signature (§11.9):** the parsers of SSH, WebAuthn (clientDataJSON and authenticatorData included) and OpenPGP signatures and of the list of public keys, and the output of external tools. In a build without the verification of signatures (§13.2), what lies behind is fuzzed too. The results of the verification are compared with reference implementations (`ssh-keygen -Y verify`, `gpg --verify`).
+- **The user's signature (§11.9):** the parsers of the signatures of SSH and WebAuthn (clientDataJSON and authenticatorData included) and of the list of public keys, and the output of external tools. In a build without the verification of signatures (§13.2), what lies behind is fuzzed too. The results of the verification are compared with a reference implementation (`ssh-keygen -Y verify`).
 - **ASIO drivers (§8.2):** a driver for tests is made to misbehave on purpose: numbers and sizes out of range, long strings without a terminator, callbacks after stopping, a crash on release, functions that do not return, changes of the floating-point environment. With each, the DAW does not stop, no memory is corrupted, and the prerendered outputs stay within their bounds of error.
 - **The faults of external processes (§10.1):** plugins that break on purpose are made for each of CLAP, VST3 and AU: crashes and endless loops at each stage (loading, initializing, processing, saving and loading the state, opening and closing the GUI, releasing), memory allocated without end, ever more threads, huge output, runaway threads of high priority, a reset of the GPU.
   - In addition, external processes are killed at every boundary between IPC messages and at random moments, during playback, export, prerendering, saving and editing.
@@ -1986,7 +2281,7 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 
 ### 13.2 Reaching deep without restricting the inputs
 
-- Entirely random bytes are mostly rejected by the identifiers or checksums at the head of a file, and do not reach the code beyond, the more so with the SHA-256 of the manifest and the CRC-32 of ZIP. To raise the coverage without restricting the inputs, the following are combined:
+- Entirely random bytes are mostly rejected by the identifiers or checksums at the head of a file, and do not reach the code beyond, the more so with the SHA-512 of the manifest and the CRC-32 of ZIP. To raise the coverage without restricting the inputs, the following are combined:
   - **Inputs as they are:** testing the checks themselves too.
   - **Builds without the checks:** in builds for fuzzing alone, mismatches of hashes and checksums are not errors (they are only recorded), as libpng and others do for fuzzing. Random inputs then reach the parsers beyond the checksums.
   - **Mutation that knows the structure:** valid projects are generated, and mutators break them, mutations that follow the grammar of the line-oriented format (§11.3) included.
@@ -2018,7 +2313,7 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **Differential fuzzing:** the same input is given to MUTOS's implementation and to a reference implementation, and the results are compared.
   - The kernels, portable forms and those in assembly alike, each against a reference of higher precision (§6.1).
   - MUTOS's own decoders against reference implementations (libFLAC, FFmpeg and so on), used in the CI alone.
-  - MUTOS's own decompression of Zstandard against the reference zstd, and its own SHA-256 against `sha256sum`.
+  - MUTOS's own decompression of Zstandard against the reference zstd, and its own SHA-512 against `sha512sum`.
 - **Fuzzing of prerendering:** for projects that fuzzing generates, each of the following outputs is checked to lie within its bounds of a rendering of the same project by the references of its parts (§5.2, §6.1). The parts covered are those made of MUTOS's own nodes alone.
   - Playback with prerendered outputs, and playback without them.
   - Exports with different block lengths (one sample included).
@@ -2027,8 +2322,9 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **Round-trip fuzzing:** writing, reading and writing again gives the same bytes (the deterministic writing of §11.2). The conversion between the folder form and the single-file form is exact byte for byte (§11.6).
 - **Coverage:** fuzzing is guided by coverage, and reports of coverage are made regularly to find the branches not reached (after ADLplug-Next's `ci/coverage.sh`).
 - **Sanitizers:** the parts in C and C++ (the Qt frontend, the layout checks) are fuzzed under AddressSanitizer, UndefinedBehaviorSanitizer and MemorySanitizer (after ADLplug-Next's `ci/msan-libraries.sh`). Where fuzzing Rust needs a nightly Rust for sanitizers or fuzzing tools, it is used in the CI of fuzzing alone, with its version pinned and recorded in `docs/DEPENDENCIES.md` (§9).
-- **Checking the Rust code:** the tests of the crates that contain unsafe code run under Miri. Miri cannot execute assembly, so the kernels (§7.2) run in their portable forms there. Shared memory and lock-free exchanges are checked by tools that go through the orders of threads exhaustively, as loom does. Adding a dependency follows the rules of §9.
-- **Checking the procedures:** the synchronization of the copies in the core process, the audio process and the UI process (§8.4), and the steps of the recovery journal and of saving (§11.11), are made into small models, and the moments of a crash and the orders of arrival are tried exhaustively. Killing processes at random moments alone does not reach the rare combinations.
+- **Checking the Rust code:** the tests of the crates that contain unsafe code run under Miri. Miri cannot execute assembly, so the kernels (§7.2) run in their portable forms there. Shared memory and lock-free exchanges are checked with loom, which goes through the orders of threads exhaustively. Kani proves, for every input up to a set size, that the parsers and the computations of sizes and indices neither panic nor overflow. Adding a dependency follows the rules of §9.
+- **Checking the assembly:** the tests give the kernels buffers that end at pages without access, so that any read or write past an end crashes at once. This works at every level of the instruction set. Valgrind is not used, as it does not support AVX-512.
+- **Checking the procedures:** the synchronization of the copies in the core process, the audio process and the UI process (§8.4), the steps of the recovery journal and of saving (§11.11), and the order of the operations of people who work together (§8.9), are made into small models in Rust, and the moments of a crash and the orders of arrival are tried exhaustively. Killing processes at random moments alone does not reach the rare combinations.
 - **Regressions:** the inputs that fuzzing finds are kept in `fuzz/regressions/` under names that say what they are, and run as ordinary tests every time (as in ADLplug-Next).
 - **Fuzzing in the CI:** every push fuzzes each target for a minute, and once a day each target is fuzzed for half an hour, from the corpus that the last day's run kept, after replaying the inputs that failed then (`ci/fuzz.sh`, `.github/workflows/fuzz.yml`). The targets are built with the address sanitizer by a nightly Rust pinned for the fuzzing alone.
 
@@ -2040,13 +2336,15 @@ A tool that exports without a user interface comes before the user interface, bu
 | --- | --- | --- |
 | M0 | The scaffolding: the workspace, lints, pinned toolchains, REUSE, `docs/DEPENDENCIES.md`, and the skeleton of the CI (three systems). | With empty crates, the CI passes on the three systems. |
 | M1 | The first shared computational parts (docs/ALGORITHMS.md): the FFT (real, Bluestein), the design of IIR filters and running them as second-order sections, halfband and multistage resampling, the sum over a binary tree of fixed shape. References, and tests of accuracy. | Each part keeps its bounds of error in every form and at each level of instruction set (under SDE for the levels that no runner has), each measured against the reference itself (§6.1). |
-| M2 | The graph, the timeline and the project: type checks, the check of cycles, the expansion of subgraphs, rational time and the tempo map, reading and writing the folder form (the manifest, hashes, atomic saving, versions and unknown items, where the states of plugins lie, §11), edit operations and undo (§3.6). Fuzzing of each parser and of the edit operations. Parsers separate from I/O, which do not recurse in proportion to depth (§13.3). The checks of the names and kinds of files (§11.13). Computing the size of subgraphs after the expansion (§13.3). Reading and writing the recovery journal (§11.11), which takes the key of the authentication code from outside; M6 connects it to the keystore (§11.8). | Round trips match byte for byte. Arbitrary sequences of edit operations keep the invariants, and undoing them gives back the original. The recovery journal passes the tests of cutting and breaking it (§11.11). A day of fuzzing in the CI finds nothing. |
+| M2 | The graph, the timeline and the project: type checks, the check of cycles, the expansion of subgraphs, rational time and the tempo map, reading and writing the folder form (the manifest, hashes, atomic saving, versions and unknown items, where the states of plugins lie, §11), edit operations and undo (§3.6). Fuzzing of each parser and of the edit operations. Parsers separate from I/O, which do not recurse in proportion to depth (§13.3). The checks of the names and kinds of files (§11.13). Computing the size of subgraphs after the expansion (§13.3). The spelling of notes and the lanes of the key (§3.7), takes (§3.8), the names and icons of instruments (§8.8), the value space of positions (§2.4). Reading and writing the recovery journal (§11.11), which takes the key of the authentication code from outside; M6 connects it to the keystore (§11.8). | Round trips match byte for byte. Arbitrary sequences of edit operations keep the invariants, and undoing them gives back the original. The recovery journal passes the tests of cutting and breaking it (§11.11). A day of fuzzing in the CI finds nothing. |
 | M3 | The engine without a user interface: the compilation into a schedule, parallel execution, delay compensation, the first nodes (clip playback, gain, mixer, a single filter, delay, file output), reading WAV and BW64 (`mutos-media`), and the tool that exports (`mutos-tools render`). | Exports lie within their bounds of error at any block length (one sample and random lengths included) and with any timing of the threads (§6.2). No subnormal number is carried over. |
 | M4 | Prerendering (§5.2): snapshots of internal states, keys, invalidation, rendering in the background. | The fuzzing of prerendering (§13.4) finds the outputs with and without it within their bounds of error. |
-| M5 | Device input and output (§8.2): starting with Linux (PipeWire, ALSA's `hw`), then WASAPI (shared and exclusive) and Core Audio. ASIO needs the exchange between processes (§10.4), and comes in M6. Real-time priorities, the detection of allocations, RTSan. The protection against excessive amplitudes (§13.3). The separation of the core process and the audio process, the protection of the communication between them, and the isolation of the audio process (§8.4 to §8.6). Waking from sleep (§8.7). | RTSan reports nothing. In exclusive mode, 32-bit integer samples are checked to reach the device bit for bit (through a digital loopback or the like). Killing the audio process does not lose the project, and the process can be opened again. |
+| M5 | Device input and output (§8.2): starting with Linux (PipeWire, ALSA's `hw`), then WASAPI (shared and exclusive) and Core Audio. ASIO needs the exchange between processes (§10.4), and comes in M6. Real-time priorities, the detection of allocations, RTSan. The protection against excessive amplitudes (§13.3). The separation of the core process and the audio process, the protection of the communication between them, and the isolation of the audio process (§8.4 to §8.6). Waking from sleep (§8.7). Recording (§3.8). | RTSan reports nothing. In exclusive mode, 32-bit integer samples are checked to reach the device bit for bit (through a digital loopback or the like). Killing the audio process does not lose the project, and the process can be opened again. |
 | M6 | Hosting plugins (§10), starting with the isolation on Linux. The management of external processes, and the rules that keep faults from spreading (§10.1). The approval of plugins (§10.10). The trust levels and their record (§11.7). The protection of the local record (§11.8). The records of where a crash happened, and trial openings (§11.12). The processes that read media and render (§8.4). Noticing a shortage of memory, and committing the journal sooner (§11.11). The ASIO host (§8.2). After the tests of the required layers pass, AppArmor and then SELinux as optional layers (§10.11). | The tests of the faults of external processes (§13.1) pass on the three systems. IPC and seccomp's notifications are fuzzed. The tests of isolation (forbidden operations are refused) pass both with the optional layers and without them. In the fuzzing of the protected view (§11.7), no process of a plugin starts. No binary that has not been approved is loaded. Tampering with the record does not loosen the defences. |
-| M7 | The frontends: the model of the canvases (§8.1), Qt first (the development environment is Kubuntu), then WinUI and SwiftUI. The separation of the UI process, the protection of its communication, and its isolation (§8.4 to §8.6). What is done against updates, hangs and a project open in two places (§8.7). Showing strings from outside (§11.13). The bar of the protected view, and changing the level (§11.7). The screens of the recovery (§11.11). Safe mode, and the screens that find the cause (§11.12). | The fuzzing of sequences of edit operations passes on the model of the user interface too. Each system's design guidelines are checked to be followed. Killing the UI process does not interrupt playback. |
+| M7 | The frontends: the model of the canvases (§8.1), Qt first (the development environment is Kubuntu), then WinUI and SwiftUI. The separation of the UI process, the protection of its communication, and its isolation (§8.4 to §8.6). What is done against updates, hangs and a project open in two places (§8.7). Showing strings from outside (§11.13). The bar of the protected view, and changing the level (§11.7). The screens of the recovery (§11.11). Safe mode, and the screens that find the cause (§11.12). The main screen (§8.8), with recording (§3.8). | The fuzzing of sequences of edit operations passes on the model of the user interface too. Each system's design guidelines are checked to be followed. Killing the UI process does not interrupt playback. |
 | M8 | The rest of the initial nodes (docs/NODES.md), decoders of FLAC and MP3, the export dialog (dither, §2.2), the single-file form (§11.6). | Each node lies within its bounds of error of its reference. The conversion between the single-file form and the folder form is exact byte for byte. |
+| M9 | The counterpoint mode (§3.7): the screen of the voices, the rules and their evaluation, making one voice, improving a voice with a set number of changed notes, making two voices at once. | On short examples, the least penalty and the number of melodies that reach it are those of an exhaustive search. The evaluation of Fux's examples agrees with the literature. The computation can be stopped midway. |
+| M10 | Working together (§8.9): the two kinds of processes, invitations and check numbers, the orderer and its exchange, permissions, revocations, handing over media and prerendered outputs. | All that §8.9 lists as tested passes. The messages that arrive are fuzzed. Whichever process is ended by force, the project is not lost. |
 
 These belong to the conditions of none of the stages, and come after M6.
 

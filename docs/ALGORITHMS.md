@@ -34,12 +34,14 @@ It assumes every principle of [docs/DESIGN.md](DESIGN.md): principle 5 (no const
 - **Fuzzing:** every part is fuzzed over the whole space of its settings and over any signal, NaN, infinities, subnormal numbers, huge values, and lengths of 0 and extreme lengths included (DESIGN §13). It must not panic, a failed allocation must be an error, and its output must lie within its bounds however its input is divided.
 - **Values that are not finite:** an output is not finite where a number that is not finite goes into it, an input or a state. Whether it is an infinity or a NaN is not promised, as this goes by the order of the operations.
 
-## 2. Settled parts
+## 2. The parts
+
+The parts of §2.1, §2.3 and §2.7 to §2.9 are in the code, and state the bounds of their errors here. The others are designs. Each gets its bounds in its section when it is made.
 
 ### 2.1 Resampling by powers of 2: multistage halfband filters
 
 - Conversion by a ratio that is a power of 2 is made by **multistage halfband filters, each stage converting by 2**. Most oversampling is of this kind.
-- Halfband FIR filters (linear phase) and IIR filters (low latency, light) can be chosen (principle 5). The default is FIR for the reading of clips and for device output; for the oversampling inside nodes, it is decided by measurement for each use.
+- Halfband FIR filters (linear phase) and IIR filters (low latency, light) can be chosen (principle 5). The default is FIR for the reading of clips and for device output; inside nodes, it is FIR where the sound itself is oversampled, and IIR for detection alone and for monitoring with low latency (NODES §1.3). On every processor measured (DESIGN §7.3), a stage of either form takes less than 4 µs for 512 samples, so that the phase and the delay decide, not the speed.
 - **The stages** (`mutos_kernels::halfband`). A plan of $`m`$ stages resamples by $`2^m`$. Stage $`\ell`$, from 1 beside the base rate $`f_{\mathrm{s}}`$ to $`m`$ beside the highest, runs between $`2^{\ell-1}f_{\mathrm{s}}`$ and $`2^{\ell}f_{\mathrm{s}}`$, and its passband $`p`$ is in cycles per sample of its higher rate. A decimating stage folds the band $`[1/2 - p, 1/2]`$ onto its passband $`[0, p]`$ as it keeps every second sample, and an interpolating stage puts the image of its passband there as it inserts a zero after each sample, so that each stage stops that band. For a passband of $`p_0`$ cycles per sample of the base rate, stage $`\ell`$ passes $`p_0/2^{\ell}`$, and its transition, $`1/2 - p_0/2^{\ell-1}`$, is the narrowest at stage 1: a decimator's last stage and an interpolator's first are the steepest, and the others take fewer coefficients (Crochiere and Rabiner 1976). Each stage has a kind, a passband and an attenuation of its own, which a plan takes as they are or changed stage by stage.
 - **Kaiser-windowed stages** (linear phase) have $`2d + 1`$ taps, $`d`$ odd, the ideal halfband's under a Kaiser window (Kaiser 1974): $`h_0 = 1/2`$, $`h_n = 0`$ at every other even $`n`$, $`h_{-n} = h_n`$, and at odd $`n`$
 
@@ -95,6 +97,10 @@ q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
 ### 2.2 Partitioned convolution
 
 - The arrangement of the partitions (the sequence of block lengths) can be set (principle 5): the partitions decide the delay, so they are among what changes behaviour (§1). The default is found from the required delay and the length of the FIR, by an optimization over a model of the cost (an estimate of the number of operations). Execution time is not measured.
+- **Short filters,** of some dozens of taps, are convolved directly. The length from which the FFT is faster is measured during development, and fixed in the code (§1).
+- **Partitions of equal length** use a delay line in the frequency domain. Their length sets the delay. The best length of the FFT is not always twice that of a block (Wefers and Vorländer 2011).
+- **Partitions of unequal lengths,** short ones first and longer ones behind, have the delay of the short ones and come near the efficiency of the long ones (Gardner 1995). The work of a long block is spread over the time until it is due.
+- **Sparse filters,** whose coefficients are mostly 0 and otherwise ±1 (velvet noise), take additions and subtractions alone, without the delay of a block (Belloch and others 2024).
 
 ### 2.3 IIR filters
 
@@ -209,6 +215,7 @@ s_{n+M} = A^M s_n + \sum_{i=0}^{M-1} A^{M-1-i}Bx_{n+i}, \qquad y_{n+j} = CA^j s_
   - that they lie within both bounds of the exact recursion in double-double, and near what mpmath makes of their sections (`scripts/run_references.py`);
   - that they give the response of the plan in every structure, flush their states by the rules and allocate nothing.
 - The fuzz target checks the same on cascades of any coefficients and of designs of any parameters, and on any signal.
+- **Peaking and shelving filters of high order** are still to be made, in two designs to choose from: that of Orfanidis (2005), from the prototypes of Butterworth, Chebyshev and elliptic filters, and that of Holters and Zölzer (2006). In the latter, the gain changes without the other coefficients being computed again, which suits automation of the gain.
 
 ### 2.4 Antiderivative antialiasing by tables
 
@@ -219,6 +226,11 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 ```
 
 - MUTOS holds the nonlinear function as a table, and obtains its antiderivative by numerical integration of the table (ADAA-LUT, Gabrielli and Squartini 2025). No analytic antiderivative is needed, so ADAA applies as it is to **any transfer function that a user draws**, which suits principle 5. It also takes less time to compute than analytic ADAA.
+- **It is combined with a low factor of oversampling.** In the comparison of Zheleznov and Bilbao (2024), a cubic kernel of interpolation reduced aliasing about as much as oversampling by 3, for fewer operations.
+- Its first order adds a delay of half a sample, which the node reports (NODES §1.1).
+- Where two consecutive inputs are close, the quotient is ill-conditioned. Below a threshold, which is a setting, the value of $`f`$ at their midpoint takes its place.
+- For systems with states of their own, there is an extension (Holters 2019). Linear interpolation is used there, for the sake of stability.
+- For hard clipping, correcting the samples around the points of clipping (polyBLAMP, Esqueda and others 2016) can be chosen as well.
 
 ### 2.5 LTI analysis: the frequency responses of subgraphs
 
@@ -293,6 +305,124 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - The double-double operations are within these bounds of their results: a sum $`3u^2/(1 - 4u)`$ (Joldes, Muller and Popescu 2017), a product $`5u^2/(1 + u)^2`$ (Muller and Rideau 2022), a product and a quotient by a binary64 $`2u^2`$ and $`3u^2`$ (Joldes, Muller and Popescu 2017), the quotient of two $`10u^2 + 2u^3`$, taken as the quotient by the divisor's first part times one less the quotient of its parts, and the square root $`6u^2`$. So each function's double-double is within a few tens of $`u^2`$ of its value: rounded once, a binary64 result is the binary64 nearest to its value unless that lies within about $`2^{-90}`$ of itself of a midpoint, errs by at most $`\mu = u\,(1 + 2^{-40})`$ of itself, and below the normal numbers, where it is rounded once as a count of $`2^{-1074}`$, by at most $`2^{-1074}`$. Every zero that they give is +0.
 - The tests check the functions on 5552 arguments against mpmath at 300 bits (`scripts/elementary_references.py`): every binary64 result the nearest binary64 to its value, every double-double result within its bound, and the special points and the seams of their forms.
 
+### 2.10 Cosine transforms and the STFT
+
+- The DCT-II, the DCT-IV and the MDCT are computed through the FFT (§2.8). An MDCT of a block of $`n`$ samples takes one complex FFT of length $`n/4`$ and rotations before and after it (Lincoln), far less than an FFT of length $`2n`$.
+- The decoders of lossy codings and bit completion (NODES §2.6) share one MDCT.
+- The STFT has its analysis and its synthesis as a pair. The window, its length and its hop can be set.
+- The optimizations of §2.16 take windows and hops that make a **Parseval tight frame**, in which the synthesis is the adjoint of the analysis, so that their proximal maps stay simple. The part finds out whether a choice makes one, and computes the factor that normalizes it.
+
+### 2.11 Resampling by other ratios
+
+- **A rational ratio** is divided into a power of 2, made by halfband stages (§2.1), and a remainder $`L/M`$, made by a polyphase filter of a windowed sinc. The work of the polyphase stage grows with its rate, so it stands at the lowest rate of the chain.
+  - From 44.1 to 96 kHz, for instance, the ratio is $`2 \times 160/147`$: first $`160/147`$, to 48 kHz, and then one halfband stage.
+- **For any other ratio,** the windowed sinc is kept as a table of fine steps, and interpolated between them (Smith).
+- The length of the filter, its window and that window's parameters, its transition band, the step of the table and the interpolation in it can all be set. The phase can be linear or minimum. Coefficients of minimum phase are made from those of linear phase, by the cepstrum.
+- The delays of all stages are summed, and reported as the node's (NODES §1.1).
+
+### 2.12 Fractional delays
+
+- Linear interpolation, Lagrange interpolation of any order, Thiran's allpass filters and a windowed sinc can be chosen (Laakso and others 1996).
+- Allpass filters have a flat amplitude response, but let transients out when the delay changes fast. Where the delay is modulated, as in a chorus or by the Doppler effect, Lagrange interpolation or the windowed sinc is the default.
+
+### 2.13 Dynamics
+
+Compressors, limiters, gates and envelope followers are built of these parts, divided as by Giannoulis and others (2012).
+
+| Part | What can be set |
+| --- | --- |
+| Detecting the level | Peak, RMS with its window, or true peak (§2.14) |
+| Computing the gain | Threshold, ratio and width of the knee, for compression and expansion |
+| Its course in time | Attack and release, in the linear domain or in dB, before or after the gain is computed, and the kind of release |
+| Lookahead | A delay (§2.12) in the path of the signal |
+
+### 2.14 Metering
+
+- **Loudness** follows ITU-R BS.1770-5: the K-weighting (two second-order sections, §2.3), the weights of the channels and the gating. Its annexes for advanced layouts of loudspeakers and for object-based audio serve spatial audio (DESIGN §2.4).
+- **The measures of EBU R 128 and the loudness range** follow EBU R 128 and EBU Tech 3342.
+- **True peaks** are found by oversampling (§2.1), as annex 2 of BS.1770-5 describes.
+- The test signals of these standards check them.
+
+### 2.15 Reverberation
+
+- **Feedback delay networks (FDN)** join several delay lines by a feedback matrix (Jot and Chaigne 1991). A Hadamard matrix takes $`O(N\,\log\,N)`$ operations for $`N`$ lines, a Householder matrix $`O(N)`$.
+- **Scattering:** where the matrix consists of lossless FIR filters, the reflections spread in time, and the density rises without more delay lines. With sparse matrices of ±1 after velvet noise, on 16 lines, the time until the reverberation is dense fell to about a tenth of that of a usual FDN (Schlecht and Habets 2020).
+- **Networks of few lines without colouration:** the matrix and the gains of about four lines are optimized offline, for a flat spectrum and a dense response (Dal Santo and others 2024). The result is saved as ordinary parameters.
+- **An FDN from a measured impulse response** is to come later: the decay of its energy is estimated, and a network of six lines made after it (RIR2FDN, Dal Santo and others 2024).
+
+### 2.16 Optimization
+
+- **Proximal maps:** soft thresholding for the $`\ell_1`$ norm, the projection onto intervals, squared norms.
+- **Convex problems** are solved by the primal-dual method of Chambolle and Pock, by Douglas and Rachford's, or by FISTA. **Problems that are not convex** are solved by Levenberg and Marquardt's method, from initial values that a convex problem gives (NODES §3.1).
+- The number of iterations, the step sizes and the conditions for stopping can be set.
+- **Bit completion** (NODES §2.6) can keep every sample inside its interval, or allow it outside at a penalty. For both, sparsity of the analysis and of the synthesis, and penalties convex and not, have been compared (Záviška and others 2021).
+- **The term that takes the phase into account (PHADQ)** is the $`\ell_1`$ norm of the differences in time between Gabor coefficients whose phases are corrected by the instantaneous frequency (Kovanda and Rajmic 2025).
+  - It did better than sparsity in listening tests and by a perceptual measure (PEMO-Q), and worse by the signal-to-distortion ratio. It takes 60 iterations instead of 500.
+  - It is the default, as completed bits are made to be heard. Real media are to confirm the choice.
+
+### 2.17 Optimization over sequences: shortest paths
+
+A problem that chooses in the order of time, such as the notes of a melody, can be solved exactly as a shortest path, if every rule looks back only over a bounded stretch. With $`x_n`$ the choice at step $`n`$, and $`s_n`$ the state, which holds what the rules have to remember, the sum of the penalties is
+
+```math
+J(x) = \sum_{n=1}^{N} c_n(s_{n-1}, x_n), \qquad s_n = g_n(s_{n-1}, x_n)
+```
+
+For every state, only the least penalty of reaching it is kept (dynamic programming). The work is the product of the length, the number of states and the number of choices. It grows in proportion to the length, where trying every sequence grows exponentially.
+
+- **Rules are written as automata.** Each rule is a small finite automaton, and all of them side by side make the state. This is the idea of the constraints `regular` (Pesant 2004) and `cost-regular` (Demassey and others 2006).
+- **Penalties are integers,** so that sums compare exactly, and the result can be checked against an exhaustive search.
+- **Priorities are pairs, compared in lexicographic order:** first how often strict rules are broken, then the sum of the rest. Where strict rules cannot all be kept, the answer is the one that breaks the fewest, not "no solution".
+- **Several answers:** the $`k`$ shortest paths (Eppstein 1998) are mostly alike. To find different ones, the choices of the answers already given are penalized, and the problem is solved again.
+- **A set number of changes:** when the state counts the choices that differ from a given sequence, one computation finds the best sequence with no change, with one, with two, and so on.
+- **The limit:** relations between notes far apart, as in imitation, make the number of states grow exponentially with the distance.
+
+### 2.18 Counterpoint
+
+The notes of one voice are chosen against voices that stay (DESIGN §3.7). Time is a grid, of quarter notes for instance. At each point, a new note begins, the last one goes on, or there is a rest. Machine learning takes no part.
+
+| Kind of rule | Examples |
+| --- | --- |
+| Notes that sound together | Consonances on strong beats. Imperfect consonances rather than perfect ones |
+| The motion of two voices | No parallel fifths and octaves. Contrary motion is preferred |
+| The line of one voice | No leaps of an augmented fourth or a seventh. After a leap, a step back. A range that is not too wide |
+| Dissonances | Passing notes go by in steps. Suspensions are prepared, and resolved a step downwards |
+
+All of these can be judged from about the last two notes and their lengths, so §2.17 applies. Most of the traditional rules follow from a few principles of hearing (Huron 2001). MUTOS's explanations of the rules, and its first set of weights, go back to these.
+
+| What is sought | How | Is it the least? |
+| --- | --- | --- |
+| One voice, the others given | A shortest path | Yes |
+| Two voices together, note against note | A shortest path over pairs of states | Yes |
+| Two voices in free rhythm, three voices or more | One or two voices at a time solved exactly, from many starting points | Not proven, which the screen says (NODES §3.1) |
+
+- **Two voices are solved together because improving them in turn falls short.** For the six cantus firmi of Fux, note against note, improving one voice at a time reached the least penalty from only 0 to 94 of 200 random starting points.
+- **The least penalty does not make the best music.** By one set of penalties, an example of Fux's own costs 56, where the least is 24, and the authors find that melodies of low cost resemble one another (Sprockeels and others 2023). MUTOS therefore offers several different candidates, and shows which rule is touched where.
+- **A weighted sum alone can hide a grave fault:** many light ones can cost as much. Strict rules therefore come first in the order of priorities (§2.17).
+- The tests use the examples in Fux's edition of 1725.
+
+| Earlier work | Voices | Treatment of the rules | Method |
+| --- | --- | --- | --- |
+| Schottstaedt 1984 | All five species, several voices | Sums of penalties | Recursion with pruning, best-first search |
+| Herremans and Sörensen 2012 | Fifth species, two voices | A weighted sum of 38 scores | Variable neighbourhood search |
+| Komosinski and Szachewicz 2015 | First species, two voices | Dominance among 7 criteria, without weights | Exhaustive enumeration |
+| Sprockeels and others 2023 | All five species, two voices | Constraints, and a sum of costs that the user can change | Constraint programming |
+
+### 2.19 Rendering spatial audio
+
+The scene (DESIGN §2.4) is rendered for loudspeakers at any places and for headphones. The method can be chosen.
+
+| From | To | Default | Also |
+| --- | --- | --- | --- |
+| Objects | Loudspeakers | VBAP (Pulkki 1997), with MDAP (Pulkki 1999) for the spread of a source | DBAP (Lossius and others 2009), which assumes no place of the listener, for installations |
+| Ambisonics | Loudspeakers | AllRAD (Zotter and Frank 2012), which also suits irregular layouts and those that cover a part of the sphere | |
+| Ambisonics | Headphones | MagLS (Schörkhuber and others 2018), which gives up the phase between the ears at high frequencies for the sake of the magnitude | |
+
+- Other methods (EFAP, wave field synthesis) may come later. Before a method is made, it is checked for patents.
+- Head-related transfer functions are read from SOFA files (AES69). MUTOS reads the parts that it needs by itself, in the media reader (DESIGN §11.7), as the library for the container (HDF5) is a large body of C.
+- The axes of Ambisonics (x to the front, y to the left) differ from those of MUTOS (DESIGN §2.4). The encoder converts between them, and nothing else sees them.
+- The tests compare with the renderer of ITU-R BS.2127, through its implementations by the EBU, which are used in the CI alone.
+
 ## 3. Sources
 
 Planning and execution:
@@ -314,6 +444,8 @@ IIR filters:
 - R. Bristow-Johnson, "Audio EQ Cookbook," ed. R. Toy, W3C Working Group Note, 2021. https://www.w3.org/TR/audio-eq-cookbook/
 - M. Vicanek, "Matched Second Order Digital Filters," 2016. https://www.vicanek.de/articles/BiquadFits.pdf
 - S. J. Orfanidis, "Lecture Notes on Elliptic Filter Design," Rutgers University, 2006, as archived. https://web.archive.org/web/20220626012950/https://www.ece.rutgers.edu/~orfanidi/ece521/notes.pdf
+- S. J. Orfanidis, "High-Order Digital Parametric Equalizer Design," *Journal of the Audio Engineering Society*, 53(11), 2005. https://aes2.org/publications/elibrary-page/?id=13397
+- M. Holters, U. Zölzer, "Parametric Higher-Order Shelving Filters," EUSIPCO 2006. https://new.eurasip.org/Proceedings/Eusipco/Eusipco2006/papers/1568980789.pdf
 - O. Aberth, "Iteration Methods for Finding All Zeros of a Polynomial Simultaneously," *Mathematics of Computation*, 27(122), 339–344, 1973. https://doi.org/10.1090/S0025-5718-1973-0329236-7
 - W. E. Thomson, "Delay Networks Having Maximally Flat Frequency Characteristics," *Proceedings of the IEE, Part III*, 96(44), 487–490, 1949. https://doi.org/10.1049/pi-3.1949.0101
 - S. H. Linkwitz, "Active Crossover Networks for Noncoincident Drivers," *Journal of the Audio Engineering Society*, 24(1), 2–8, 1976. https://aes2.org/publications/elibrary-page/?id=2649
@@ -325,6 +457,7 @@ Partitioned convolution:
 - G. Garcia, "Optimal Filter Partition for Efficient Convolution with Short Input/Output Delay," AES 113th Convention, Paper 5660, 2002. https://aes2.org/publications/elibrary-page/?id=11275
 - F. Wefers, M. Vorländer, "Optimal Filter Partitions for Real-Time FIR Filtering using Uniformly-Partitioned FFT-based Convolution in the Frequency-Domain," DAFx-2011. https://dafx.de/paper-archive/details/fWi-8K36aSnULRLT-W7z2A
 - F. Wefers, *Partitioned convolution algorithms for real-time auralization*, doctoral thesis, RWTH Aachen, 2015. https://doi.org/10.18154/RWTH-2015-02185
+- J. A. Belloch, J. M. Badia, G. Leon, V. Välimäki, "Efficient Velvet-Noise Convolution in Multicore Processors," *Journal of the Audio Engineering Society*, 72(6), 2024. https://acris.aalto.fi/ws/portalfiles/portal/150959684/Efficient_Velvet-Noise_Convolution_in_Multicore_Processors.pdf
 
 State variable filters:
 
@@ -336,6 +469,9 @@ Antiderivative antialiasing:
 - J. D. Parker, V. Zavalishin, E. Le Bivic, "Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time Convolution," DAFx-2016. https://dafx.de/paper-archive/details/vem_XXF5qBbfiWOH2RVVAA
 - S. Bilbao, F. Esqueda, J. D. Parker, V. Välimäki, "Antiderivative Antialiasing for Memoryless Nonlinearities," *IEEE Signal Processing Letters*, 24(7), 2017. https://aaltodoc.aalto.fi/items/470aab15-1702-4ccf-a148-24e6173079fb
 - L. Gabrielli, S. Squartini, "Simplifying Antiderivative Antialiasing with Lookup Table Integration," DAFx-2025. https://dafx25.dii.univpm.it/wp-content/uploads/2025/08/DAFx25_paper_30.pdf
+- F. Esqueda, S. Bilbao, V. Välimäki, "Aliasing Reduction in Clipped Signals," *IEEE Transactions on Signal Processing*, 64(20), 2016. https://www.pure.ed.ac.uk/ws/files/26997332/07499828.pdf
+- M. Holters, "Antiderivative Antialiasing for Stateful Systems," DAFx-2019. https://dafx.de/paper-archive/details/lp5GcJOo79OBkfcMfN3N_g
+- V. Zheleznov, S. Bilbao, "Interpolation Filters for Antiderivative Antialiasing," DAFx-2024. https://dafx.de/paper-archive/2024/papers/DAFx24_paper_33.pdf
 
 Sums and error-free transformations:
 
@@ -352,3 +488,55 @@ The discrete Fourier transform:
 - C.-P. Jeannerod, P. Kornerup, N. Louvet, J.-M. Muller, "Error Bounds on Complex Floating-Point Multiplication with an FMA," *Mathematics of Computation*, 86(304), 881–898, 2017. https://doi.org/10.1090/mcom/3123
 - M. Joldes, J.-M. Muller, V. Popescu, "Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic," *ACM Transactions on Mathematical Software*, 44(2), 2017. https://doi.org/10.1145/3121432
 - J.-M. Muller, L. Rideau, "Formalization of Double-Word Arithmetic, and Comments on 'Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic'," *ACM Transactions on Mathematical Software*, 48(1), 1–24, 2022. https://doi.org/10.1145/3484514
+
+Cosine transforms:
+
+- B. Lincoln, "A Fast MDCT Implementation," in *An Experimental High Fidelity Perceptual Audio Coder*, CCRMA, Stanford University. https://ccrma.stanford.edu/~jos/bosse/Fast_MDCT_Implementation.html
+
+Resampling by other ratios, and fractional delays:
+
+- J. O. Smith, "Digital Audio Resampling Home Page," CCRMA, Stanford University. https://ccrma.stanford.edu/~jos/resample/
+- T. I. Laakso, V. Välimäki, M. Karjalainen, U. K. Laine, "Splitting the Unit Delay," *IEEE Signal Processing Magazine*, 13(1), 1996. https://doi.org/10.1109/79.482137
+
+Dynamics and metering:
+
+- D. Giannoulis, M. Massberg, J. D. Reiss, "Digital Dynamic Range Compressor Design—A Tutorial and Analysis," *Journal of the Audio Engineering Society*, 60(6), 399–408, 2012. https://aes2.org/publications/elibrary-page/?id=16354
+- ITU-R BS.1770-5, "Algorithms to measure audio programme loudness and true-peak audio level," 2023. https://www.itu.int/rec/R-REC-BS.1770-5-202311-I
+- EBU R 128, "Loudness normalisation and permitted maximum level of audio signals." https://tech.ebu.ch/publications/r128
+- EBU Tech 3342, "Loudness Range: A measure to supplement EBU R 128 loudness normalisation." https://tech.ebu.ch/publications/tech3342
+
+Reverberation:
+
+- J.-M. Jot, A. Chaigne, "Digital Delay Networks for Designing Artificial Reverberators," AES 90th Convention, Paper 3030, 1991. https://aes2.org/publications/elibrary-page/?id=5663
+- S. J. Schlecht, E. A. P. Habets, "Scattering in Feedback Delay Networks," arXiv:1912.08888, 2020. https://arxiv.org/abs/1912.08888
+- G. Dal Santo, K. Prawda, S. J. Schlecht, V. Välimäki, "Optimizing tiny colorless feedback delay networks," 2024. https://arxiv.org/abs/2402.11216
+- G. Dal Santo, B. Alary, K. Prawda, S. J. Schlecht, V. Välimäki, "RIR2FDN: An Improved Room Impulse Response Analysis and Synthesis," DAFx-2024. https://dafx.de/paper-archive/2024/papers/DAFx24_paper_20.pdf
+
+Bit completion:
+
+- P. Záviška, P. Rajmic, O. Mokrý, "Audio Dequantization Using (Co)Sparse (Non)Convex Methods," ICASSP 2021. https://arxiv.org/abs/2010.16386
+- V. Kovanda, P. Rajmic, "Audio Dequantization Using Instantaneous Frequency," 2025. https://arxiv.org/abs/2510.16813
+
+Sequences and counterpoint:
+
+- J. J. Fux, *Gradus ad Parnassum*, 1725.
+- B. Schottstaedt, "Automatic Species Counterpoint," Stanford University, Report STAN-M-19, 1984. https://ccrma.stanford.edu/files/papers/stanm19.pdf
+- D. Huron, "Tone and Voice: A Derivation of the Rules of Voice-Leading from Perceptual Principles," *Music Perception*, 19(1), 2001. https://doi.org/10.1525/mp.2001.19.1.1
+- D. Herremans, K. Sörensen, "Composing Fifth Species Counterpoint Music With Variable Neighborhood Search," University of Antwerp, 2012. https://repository.uantwerpen.be/docman/irua/93e44d/cff18030.pdf
+- M. Komosinski, P. Szachewicz, "Automatic species counterpoint composition by means of the dominance relation," *Journal of Mathematics and Music*, 9(1), 2015. https://doi.org/10.1080/17459737.2014.935816
+- D. Sprockeels, T. Wafflard, P. Van Roy, K. Haddad, "A Constraint Formalization of Fux's Counterpoint," JIM 2023. https://webperso.info.ucl.ac.be/~pvr/SPROCKEELS-JIM2023.pdf
+- G. Pesant, "A Regular Language Membership Constraint for Finite Sequences of Variables," CP 2004. https://doi.org/10.1007/978-3-540-30201-8_36
+- S. Demassey, G. Pesant, L.-M. Rousseau, "A Cost-Regular Based Hybrid Column Generation Approach," *Constraints*, 11(4), 2006. https://doi.org/10.1007/s10601-006-9003-7
+- D. Eppstein, "Finding the k Shortest Paths," *SIAM Journal on Computing*, 28(2), 1998. https://ics.uci.edu/~eppstein/pubs/p-kpath.html
+
+Spatial audio:
+
+- V. Pulkki, "Virtual Sound Source Positioning Using Vector Base Amplitude Panning," *Journal of the Audio Engineering Society*, 45(6), 456–466, 1997. https://aes2.org/publications/elibrary-page/?id=7853
+- V. Pulkki, "Uniform Spreading of Amplitude Panned Virtual Sources," IEEE WASPAA 1999, 187–190. https://research.aalto.fi/en/publications/uniform-spreading-of-amplitude-panned-virtual-sources/
+- T. Lossius, P. Baltazar, T. de la Hogue, "DBAP – Distance-Based Amplitude Panning," ICMC 2009, revised. https://www.jamoma.org/publications/attachments/icmc2009-dbap-rev1.pdf
+- F. Zotter, M. Frank, "All-Round Ambisonic Panning and Decoding," *Journal of the Audio Engineering Society*, 60(10), 807–820, 2012. https://aes.org/e-lib/download.cfm?ID=16554
+- C. Schörkhuber, M. Zaunschirm, R. Höldrich, "Binaural Rendering of Ambisonic Signals via Magnitude Least Squares," DAGA 2018.
+- F. Zotter, M. Frank, *Ambisonics: A Practical 3D Audio Theory for Recording, Studio Production, Sound Reinforcement, and Virtual Reality*, Springer, 2019. https://link.springer.com/10.1007/978-3-030-17207-7
+- AES69-2022, "AES standard for file exchange – Spatial acoustic data file format." https://aes.org/publications/standards/preview.cfm?ID=99
+- ITU-R BS.2127-0, "Audio Definition Model renderer for advanced sound systems," 2019. https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.2127-0-201906-S!!PDF-E.pdf
+- EBU ADM Renderer (EAR). https://github.com/ebu/ebu_adm_renderer

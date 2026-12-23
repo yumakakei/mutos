@@ -19,6 +19,9 @@ English | [日本語](README.ja.md)
 - **Plugins kept apart.** CLAP, VST3 and AU plugins run in processes of their own, isolated by every means that each system offers, so that a plugin that crashes does not bring MUTOS down.
 - **At home on each system.** WinUI on Windows, SwiftUI on macOS, and Qt with KDE Frameworks on Linux (Wayland), each following its system's design guidelines. The timeline and the graph can be operated with the keyboard alone.
 - **Spatial audio to come.** Channel layouts are data rather than a fixed list of formats, so that sound can later be placed anywhere in space and rendered for any arrangement of loudspeakers or for headphones.
+- **Counterpoint.** Beside the piano roll, which stacks notes into chords, a screen is to join notes into melodies and lay the melodies over one another. Countermelodies are to be made, and existing ones evaluated and improved, by optimization over a mathematical model of the rules, without machine learning.
+- **States told at a glance.** What is on or off is a switch that slides, not a button that changes its shade. The fonts can be changed freely.
+- **Several people on one project.** They work at the same time over a network, some on the timeline and others on the graph, encrypted from end to end with post-quantum exchange of keys and signatures.
 
 ## Where it stands
 

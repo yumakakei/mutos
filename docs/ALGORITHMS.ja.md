@@ -34,12 +34,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - **ファズ：** すべての部品を，設定の空間全体と，任意の信号（NaN，無限大，非正規化数，巨大な値，長さ 0 と極端な長さを含む）でファズする（DESIGN §13）．パニックしないこと，確保の失敗がエラーになること，入力をどう分けても出力が上界に収まることを確かめる．
 - **非有限の値：** 有限でない入力や状態が加わった出力は，有限にならない．それが無限大になるか NaN になるかは，演算の順序で変わるので，約束しない．
 
-## 2. 決まっている部品
+## 2. 部品
+
+§2.1，§2.3，§2.7〜§2.9 の部品はコードにあり，その誤差の上界を，ここに示している．それ以外は設計である．作るときに，それぞれの節に誤差の上界を書き加える．
 
 ### 2.1 2 のべき乗倍のリサンプリング：多段のハーフバンドフィルター
 
 - 変換の比が 2 のべき乗のときは，**2 倍ずつの段を重ねる多段のハーフバンドフィルター**で行う．オーバーサンプリングの多くは，この場合に当たる．
-- ハーフバンドの FIR（線形位相）と IIR（低遅延，軽量）は選べる（原則 5）．既定は，クリップの読み込みとデバイス出力では FIR とし，ノードの内部のオーバーサンプリングでは，用途ごとに測定して決める．
+- ハーフバンドの FIR（線形位相）と IIR（低遅延，軽量）は選べる（原則 5）．既定は，クリップの読み込みとデバイス出力では FIR とし，ノードの内部では，音そのものをオーバーサンプリングするところは FIR，検出だけのところと低遅延のモニターは IIR とする（NODES §1.3）．測定したどのプロセッサー（DESIGN §7.3）でも，1 つの段が 512 サンプルにかける時間は，どちらの形でも 4 マイクロ秒に満たないので，速さではなく，位相と遅延で決める．
 - **段**（`mutos_kernels::halfband`）．$`m`$ 段のプランは $`2^m`$ 倍のリサンプリングを行う．段 $`\ell`$ は，基本のレート $`f_{\mathrm{s}}`$ の側の 1 から最も高いレートの側の $`m`$ まであり，$`2^{\ell-1}f_{\mathrm{s}}`$ と $`2^{\ell}f_{\mathrm{s}}`$ の間で動く．通過域 $`p`$ は，高い方のレートの 1 サンプルあたりの周期数で表す．間引きの段は，1 サンプルおきに残すときに帯域 $`[1/2 - p, 1/2]`$ を通過域 $`[0, p]`$ に折り返し，補間の段は，各サンプルの後に 0 を挿入するときに通過域の像をそこに置くので，各段はその帯域を阻止する．基本のレートの 1 サンプルあたり $`p_0`$ の通過域に対して，段 $`\ell`$ は $`p_0/2^{\ell}`$ を通し，遷移帯域 $`1/2 - p_0/2^{\ell-1}`$ は段 1 で最も狭い．間引きでは最後の段が，補間では最初の段が最も急峻で，ほかの段は係数が少なくて済む（Crochiere と Rabiner 1976）．各段は自分の種類，通過域，減衰を持ち，プランはそれらをそのまま，あるいは段ごとに変えて受け取る．
 - **Kaiser 窓の段**（線形位相）は，$`d`$ を奇数として $`2d + 1`$ 個のタップを持ち，理想のハーフバンドのタップに Kaiser 窓を掛けたものである（Kaiser 1974）．$`h_0 = 1/2`$，ほかの偶数の $`n`$ では $`h_n = 0`$，$`h_{-n} = h_n`$ で，奇数の $`n`$ では次のとおりである．
 
@@ -95,6 +97,10 @@ q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
 ### 2.2 分割畳み込み
 
 - 分割の配置（ブロックの長さの列）は設定できる（原則 5）．分割は遅延を決めるので，振る舞いを変えるもの（§1）に当たる．既定値は，遅延の要求と FIR の長さから，コストモデル（演算の回数の見積もり）による最適化で求める．実行時間は測らない．
+- **短いフィルター**（数十タップ程度）は，直接畳み込む．FFT のほうが速くなる長さは，開発のときに測り，コードに固定する（§1）．
+- **一様な分割**は，周波数領域のディレイラインを使う．分割の長さが遅延を決める．最適な FFT の長さは，ブロックの長さの 2 倍とは限らない（Wefers と Vorländer 2011）．
+- **一様でない分割**は，先頭を短く，後ろを長くする．短い分割の遅延のまま，長い分割の効率に近づけられる（Gardner 1995）．長いブロックの計算は，期限までの時間に分散させる．
+- **スパースなフィルター**，すなわち係数の大半が 0 で，残りが ±1 のもの（ベルベットノイズ）は，加減算だけで畳み込め，ブロックの遅延もない（Belloch ら 2024）．
 
 ### 2.3 IIR フィルター
 
@@ -209,6 +215,7 @@ s_{n+M} = A^M s_n + \sum_{i=0}^{M-1} A^{M-1-i}Bx_{n+i}, \qquad y_{n+j} = CA^j s_
   - double-double での正確な漸化式に対して両方の上界に収まり，mpmath がセクションから計算した値の近くにあること（`scripts/run_references.py`）．
   - どの構造でもプランの応答を与え，規則どおりに状態を 0 にし，メモリを確保しないこと．
 - ファズのターゲットは，任意の係数と任意のパラメーターの設計のカスケードと，任意の信号について，同じことを確かめる．
+- **高次のピーキングとシェルフ**は，これから作る．Butterworth，Chebyshev，楕円の原型による Orfanidis（2005）の設計と，Holters と Zölzer（2006）の設計から選べるようにする．後者では，ゲインを変えても，ほかの係数を計算し直さなくてよいので，ゲインのオートメーションに向く．
 
 ### 2.4 テーブルによる反微分アンチエイリアシング
 
@@ -219,6 +226,11 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 ```
 
 - MUTOS は，非線形の関数をテーブルとして持ち，その反微分をテーブルの数値積分で求める（ADAA-LUT，Gabrielli と Squartini 2025）．解析的な反微分が要らないので，**利用者が描いた任意の伝達関数**にも，そのまま ADAA をかけられる．原則 5 と相性がよい．計算時間も，解析的な ADAA より短い．
+- **低い倍率のオーバーサンプリングと組み合わせる．** Zheleznov と Bilbao（2024）の比較では，補間に 3 次のカーネルを使うと，3 倍のオーバーサンプリングと同じくらいエイリアシングが減り，演算の回数は少なかった．
+- 1 次の場合は，半サンプルの遅延が加わる．ノードの遅延として報告する（NODES §1.1）．
+- 隣り合う入力の値が近いと，割り算が悪条件になる．差が閾値より小さいときは，中点での $`f`$ の値を使う．閾値は設定できる．
+- 内部に状態を持つ系への拡張もある（Holters 2019）．その場合は，安定性のために，線形補間を使う．
+- ハードクリップには，クリップの点の前後のサンプルを補正する方式（polyBLAMP，Esqueda ら 2016）も選べるようにする．
 
 ### 2.5 LTI の解析：サブグラフの周波数応答
 
@@ -257,9 +269,9 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - **プランの選択**は，長さだけの関数である（§1）．長さは決まった順で基数に分ける．まず因数 2 を，残りが 4 の冪になるだけの 8 と，2 個以下の 4 に分ける（因数 2 が 1 個か 4 個のときは，最後に 2 を 1 つ使う）．次に，そのほかの素因数を小さい順に取る．因数 2 が 1 個以下のときは，因数 7，5，3 のうち最も大きいものを，ほかのすべての基数より前に置く．最初の基数が，1 つのブロックに入る数の個数になる（下の「並べ方」）ためである．各段は Stockham の自己整列の形で動き，バッファを順に読み書きするので，ビット反転の並べ替えは要らない．
 - **バタフライ．** 基数 2，4，8 のものは個別に書く．奇数の基数 $`p`$ は，どれも 1 つの書き方で計算する．入力を対にして，素朴な和の半分の積で済ませる．出力 $`r`$ と $`p - r`$ は $`t_r - \mathrm{j}u_r`$ と $`t_r + \mathrm{j}u_r`$ で，$`t_r = v_0 + \sum_k\cos(2\pi rk/p)\,(v_k + v_{p-k})`$，$`u_r = \sum_k\sin(2\pi rk/p)\,(v_k - v_{p-k})`$ である．$`k`$ は 1 から $`(p - 1)/2`$ まで動く．
 - **並べ方．** 複素数は，実部の配列と虚部の配列で受け渡す．そのため逆変換は，前後で 2 つの配列を入れ替えた順変換になる．段と段の間では，$`W`$ 個の実部と $`W`$ 個の虚部を 1 つのブロックにして並べる．長さが 8 で割り切れれば $`W`$ は 8 で，AVX-512 なら 1 本，AVX2 なら 2 本，NEON なら 4 本のベクトルに当たる．バタフライはブロックの中のどの場所にも同じ計算をするので，どの長さのベクトルでも，数を並べ替えずに使える．最初の段は，回転因子が 1 で，各バタフライの出力を 1 つのブロックにする．$`W`$ は，最初の基数が 8，7，5 なら 8，4 か 3 なら 4 で，7 個，5 個，3 個の出力で余る場所には 0 を入れる．こうすると，因数 2 の少ない長さでも，ほかの長さと同じベクトルが使える．最初の基数が 2 なら $`W`$ は 2，7 より大きい素数なら 1 である．
-- **アセンブリのカーネル**（docs/DESIGN.md §7）は，x86-64 で，8 個ずつのブロックの段を受け持つ．基数 8 の最初の段と，その後の基数 2，3，4，5，8 の段である．AVX-512 では，実数の変換の，複素変換の前後の処理も受け持つ．portable 版と同じく，プランの上界（下）を求める．かかる時間はプロセッサーの演算器で決まるので，それに合わせて，次のように組む．
+- **アセンブリのカーネル**（docs/DESIGN.ja.md §7）は，x86-64 で，8 個ずつのブロックの段を受け持つ．基数 8 の最初の段と，その後の基数 2，3，4，5，8 の段である．AVX-512 では，実数の変換の，複素変換の前後の処理も受け持つ．portable 版と同じく，プランの上界（下）を求める．かかる時間はプロセッサーの演算器で決まるので，それに合わせて，次のように組む．
   - **読み出しの回数．** メモリのベクトルは，回転因子も含めて 1 回ずつしか読まない．読み出しにも，演算と同じだけの時間がかかるためである．基数 8 のバタフライは，途中の数を，AVX-512 の 32 本のレジスタならすべて，AVX2 の 16 本でも 2 つを除いて，レジスタに置く．
-  - **最初の段の和．** 最初の段は積が少なく，4 つか 8 つのバタフライの出力をブロックに並べ替えるシャッフルが多い．そこで，和の一部を，1 を掛けて足す 1 回の融合積和にして，積の演算器に受け持たせる．丸めは加算と同じである．AMD の Zen 3 と，Intel のプロセッサーの 512 ビットのベクトルでは，演算器の割り当てが違うので，別の形にする（docs/DESIGN.md §7.3）．
+  - **最初の段の和．** 最初の段は積が少なく，4 つか 8 つのバタフライの出力をブロックに並べ替えるシャッフルが多い．そこで，和の一部を，1 を掛けて足す 1 回の融合積和にして，積の演算器に受け持たせる．丸めは加算と同じである．AMD の Zen 3 と，Intel のプロセッサーの 512 ビットのベクトルでは，演算器の割り当てが違うので，別の形にする（docs/DESIGN.ja.md §7.3）．
   - **実数の変換の入力．** 実部と虚部の対が並んだ入力を，前もって分けることなく，最初の段がそのまま読む．
   - **短い変換．** 数百点までの変換では，カーネルを呼ぶ前後の手間も無視できない．そこで，各段のカーネルと，それが使う数の場所は，プランを作るときに求めておく．レベルによって 32 点または 48 点より短い変換には，portable 版を使う．
   - **バッファ．** 呼び出し側の配列がキャッシュラインの先頭から始まるときは，最初と最後の間の段は，2 つのバッファの代わりに，1 つのバッファとその配列を交互に使う．数千点の変換でも，より多くが 1 次キャッシュに収まる．
@@ -293,6 +305,124 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - double-double の演算の誤差は，結果に対して次の上界以内にある．和は $`3u^2/(1 - 4u)`$（Joldes，Muller，Popescu 2017），積は $`5u^2/(1 + u)^2`$（Muller と Rideau 2022），binary64 との積と商は $`2u^2`$ と $`3u^2`$（Joldes，Muller，Popescu 2017），2 つの商は $`10u^2 + 2u^3`$（除数の最初の部分による商に，1 から除数の部分の商を引いたものを掛ける），平方根は $`6u^2`$ である．このため，各関数の double-double は真の値から $`u^2`$ の数十倍以内にある．1 回だけ丸めた binary64 の結果は，真の値が中点から自身の約 $`2^{-90}`$ 以内にある場合を除いて，真の値に最も近い binary64 になり，誤差は自身の $`\mu = u\,(1 + 2^{-40})`$ 以下である．正規化数より小さいところでは $`2^{-1074}`$ の個数として 1 回だけ丸め，誤差は $`2^{-1074}`$ 以下である．返す 0 はすべて +0 である．
 - テストは，5552 個の引数で関数を 300 ビットの mpmath と比べ（`scripts/elementary_references.py`），binary64 の結果がすべて真の値に最も近い binary64 であること，double-double の結果がすべて上界以内にあることを確かめる．特殊な点と，計算の形が切り替わる境目も確かめる．
 
+### 2.10 余弦変換と STFT
+
+- DCT-II，DCT-IV，MDCT は，FFT（§2.8）に帰着させて計算する．$`n`$ サンプルのブロックの MDCT は，長さ $`n/4`$ の複素 FFT 1 回と，前後の回転で済む（Lincoln）．長さ $`2n`$ の FFT より，ずっと軽い．
+- 非可逆圧縮のデコーダーとビット補完（NODES §2.6）は，同じ MDCT を共有する．
+- STFT は，解析と合成を対で持つ．窓関数，窓の長さ，ずらし幅を設定できる．
+- §2.16 の最適化では，合成が解析の随伴になる **Parseval のタイトフレーム**を作る窓とずらし幅を使う．近接写像が，簡単な形のままになるためである．この部品は，選んだ組がタイトフレームになるかを判定し，正規化の係数を計算する．
+
+### 2.11 任意の比のリサンプリング
+
+- **有理数の比**は，2 のべき乗と $`L/M`$ に分ける．2 のべき乗はハーフバンドの段（§2.1）で，$`L/M`$ は窓付きシンクのポリフェーズのフィルターで行う．ポリフェーズの段の計算量は，レートに比例する．そのため，変換の中で最も低いレートの位置に置く．
+  - たとえば，44.1 kHz から 96 kHz への比は $`2 \times 160/147`$ である．先に $`160/147`$ で 48 kHz にし，次にハーフバンドの 1 段をかける．
+- **それ以外の比**では，窓付きシンクを細かい刻みのテーブルとして持ち，その間を補間する（Smith）．
+- フィルターの長さ，窓関数とそのパラメーター，遷移帯域，テーブルの刻みと補間は，すべて設定できる．位相は，線形と最小から選べる．最小位相の係数は，線形位相の係数から，ケプストラムによって求める．
+- すべての段の遅延を合計し，ノードの遅延として報告する（NODES §1.1）．
+
+### 2.12 分数遅延
+
+- 線形補間，任意の次数の Lagrange 補間，Thiran のオールパスフィルター，窓付きシンクから選べる（Laakso ら 1996）．
+- オールパスは振幅特性が平坦だが，遅延を速く変えると，過渡応答が出る．コーラスやドップラー効果のように，遅延を変調するところでは，Lagrange 補間か窓付きシンクを既定とする．
+
+### 2.13 ダイナミクス
+
+コンプレッサー，リミッター，ゲート，エンベロープフォロワーは，次の部品で構成する．分け方は，Giannoulis ら（2012）による．
+
+| 部品 | 設定できるもの |
+| --- | --- |
+| レベルの検出 | ピーク，RMS（窓の長さ），トゥルーピーク（§2.14） |
+| ゲインの計算 | 閾値，比率，ニーの幅．圧縮と伸張の両方 |
+| 時間の挙動 | アタックとリリース．線形の領域か dB の領域か．ゲインの計算の前か後か．リリースの方式 |
+| 先読み | 信号の経路に置く遅延（§2.12） |
+
+### 2.14 計測
+
+- **ラウドネス**は，ITU-R BS.1770-5 に従う．K 特性の重み付け（2 次セクション 2 つ，§2.3），チャンネルの重み，ゲーティングである．高度なスピーカーの配置と，オブジェクトベースの音響のための附属書は，立体音響（DESIGN §2.4）で使う．
+- **EBU R 128 の指標とラウドネスレンジ**は，EBU R 128 と EBU Tech 3342 に従う．
+- **トゥルーピーク**は，BS.1770-5 の附属書 2 に従い，オーバーサンプリング（§2.1）で求める．
+- これらの規格のテスト信号で確かめる．
+
+### 2.15 残響
+
+- **フィードバックディレイネットワーク**（FDN）は，複数のディレイラインを，フィードバック行列でつなぐ（Jot と Chaigne 1991）．$`N`$ 本のディレイラインに対して，Hadamard 行列は $`O(N\,\log\,N)`$，Householder 行列は $`O(N)`$ の演算で掛けられる．
+- **散乱：** 行列を，損失のない FIR フィルターで構成すると，反射が時間方向に広がり，ディレイラインを増やさずに密度が上がる．ベルベットノイズに倣った ±1 のスパースな行列では，16 本のディレイラインで，残響が十分に密になるまでの時間が，標準的な FDN の約 10 分の 1 になった（Schlecht と Habets 2020）．
+- **少ない本数で，着色のないネットワーク：** 4 本ほどのディレイラインの行列とゲインを，平坦なスペクトルと密な応答を目的に，オフラインで最適化する（Dal Santo ら 2024）．結果は，普通のパラメーターとして保存する．
+- **測定したインパルス応答からの FDN** は，後で加える．エネルギーの減衰を推定し，それに合わせた 6 本のネットワークを作る（RIR2FDN，Dal Santo ら 2024）．
+
+### 2.16 最適化
+
+- **近接写像：** $`\ell_1`$ ノルムの軟閾値処理，区間への射影，二乗ノルム．
+- **凸の問題**は，Chambolle と Pock の主双対法，Douglas–Rachford 法，FISTA で解く．**非凸の問題**は，凸の問題で求めた初期値から，Levenberg–Marquardt 法で解く（NODES §3.1）．
+- 反復の回数，ステップ幅，停止の条件は設定できる．
+- **ビット補完**（NODES §2.6）では，すべてのサンプルを区間の中に収める定式化と，罰則付きで区間の外を許す定式化を選べる．その両方について，解析型と合成型のスパース性，凸と非凸の罰則が比較されている（Záviška ら 2021）．
+- **位相を考慮した項**（PHADQ）は，瞬時周波数で位相を補正した Gabor 係数の，時間方向の差分の $`\ell_1`$ ノルムである（Kovanda と Rajmic 2025）．
+  - 聴取試験と知覚的な指標（PEMO-Q）ではスパース性に勝り，信号対歪み比では劣った．反復は，500 回に対して 60 回で済む．
+  - 補完したビットは聴くためのものなので，これを既定とする．実際の素材で確かめる．
+
+### 2.17 系列の最適化：最短経路
+
+旋律の音のように，時刻の順に選んでいく問題は，どの規則も過去の限られた範囲しか見ないなら，最短経路として厳密に解ける．時刻 $`n`$ の選択を $`x_n`$，規則が覚えておくべきものを持つ状態を $`s_n`$ とすると，罰則の合計は次のようになる．
+
+```math
+J(x) = \sum_{n=1}^{N} c_n(s_{n-1}, x_n), \qquad s_n = g_n(s_{n-1}, x_n)
+```
+
+状態ごとに，そこへ至る最小の罰則だけを残す（動的計画法）．手間は，長さ，状態の数，選択肢の数の積になる．長さに比例するだけで，すべての列を試すときのように，指数で増えることはない．
+
+- **規則は，オートマトンとして書く．** 1 つの規則を小さな有限オートマトンとし，すべてを並べたものを状態とする．`regular` 制約（Pesant 2004）と `cost-regular` 制約（Demassey ら 2006）の考え方である．
+- **罰則は整数とする．** 合計を正確に比べられ，すべてを調べた結果と照合できる．
+- **優先順位は，組にして，辞書の順に比べる．** 先に，厳格な規則に触れた回数，次に，それ以外の合計を比べる．厳格な規則をすべては守れないとき，答えは「解なし」ではなく，触れる回数の最も少ないものになる．
+- **複数の答え：** $`k`$ 最短経路（Eppstein 1998）は，似たものになりやすい．違う答えを出すには，すでに出した答えの選択に罰則を足し，もう一度解く．
+- **変える数の指定：** 元の列と違う選択の数を状態に加えると，1 つも変えない場合，1 つ変える場合，2 つ変える場合，というそれぞれの最良が，1 回の計算で求まる．
+- **限界：** 模倣のように，離れた音どうしの関係を条件にすると，状態の数が，距離に対して指数で増える．
+
+### 2.18 対位法
+
+固定した声部に対して，1 つの声部の音を選ぶ（DESIGN §3.7）．時間は，4 分音符などの格子とする．格子の点ごとに，新しい音を始めるか，前の音を延ばすか，休む．機械学習は使わない．
+
+| 規則の種類 | 例 |
+| --- | --- |
+| 同時に鳴る音 | 強拍は協和音程にする．完全協和音程より，不完全協和音程を好む |
+| 2 つの声部の動き | 並行 5 度と並行 8 度を避ける．反行を好む |
+| 1 つの声部の線 | 増 4 度や 7 度の跳躍を避ける．跳躍の後は，順次進行で戻る．音域を広げすぎない |
+| 不協和音 | 経過音は，順次進行で通り過ぎる．掛留音は，準備をして，順次下行で解決する |
+
+どれも，直前の 2 音ほどと，その長さから判定できるので，§2.17 の方法で解ける．伝統的な規則の大半は，聴覚のいくつかの原理から導ける（Huron 2001）．MUTOS が示す規則の説明と，最初の重みは，これに基づく．
+
+| 求めるもの | 方法 | 最小か |
+| --- | --- | --- |
+| 1 つの声部（ほかは固定） | 最短経路 | 最小である |
+| 2 つの声部を同時に（音符対音符） | 状態の組の上の最短経路 | 最小である |
+| 自由なリズムの 2 つの声部，3 つ以上の声部 | 1 つか 2 つの声部ずつ厳密に解くことを，多くの出発点から繰り返す | 保証はなく，画面でそのことを示す（NODES §3.1） |
+
+- **2 つの声部を同時に解くのは，交互に直しても届かないためである．** Fux の 6 つの定旋律（音符対音符）で，1 つの声部ずつ直す方法が最小の罰則に届いたのは，乱数で決めた 200 の出発点のうち，0 から 94 だけだった．
+- **罰則が最小の旋律が，最もよい音楽とは限らない．** ある罰則の組では，Fux 自身の例の費用が 56 で，最小は 24 である．費用の低い旋律は互いに似ると，著者らも書いている（Sprockeels ら 2023）．そこで，MUTOS は，違う候補をいくつか示し，どの規則にどこで触れたかも示す．
+- **重み付きの和だけでは，重い誤りが隠れうる．** 軽い誤りがいくつもあれば，同じ費用になるためである．そこで，厳格な規則を，優先順位の先に置く（§2.17）．
+- テストには，1725 年の Fux の版の譜例を使う．
+
+| これまでの研究 | 声部 | 規則の扱い | 解き方 |
+| --- | --- | --- | --- |
+| Schottstaedt 1984 | 第 1〜5 類，多声 | 罰則の和 | 枝刈りをする再帰，最良優先探索 |
+| Herremans と Sörensen 2012 | 第 5 類，2 声 | 38 個の点数の，重み付きの和 | 可変近傍探索 |
+| Komosinski と Szachewicz 2015 | 第 1 類，2 声 | 7 つの基準の優越関係．重みは使わない | 全数の列挙 |
+| Sprockeels ら 2023 | 第 1〜5 類，2 声 | 制約と，利用者が変えられる費用の和 | 制約プログラミング |
+
+### 2.19 立体音響のレンダリング
+
+シーン（DESIGN §2.4）を，任意の位置のスピーカーと，ヘッドホンに向けてレンダリングする．方式は選べる．
+
+| 元 | 先 | 既定 | ほかの選択肢 |
+| --- | --- | --- | --- |
+| オブジェクト | スピーカー | VBAP（Pulkki 1997）．音源の広がりには MDAP（Pulkki 1999） | DBAP（Lossius ら 2009）．聴取者の位置を仮定しないので，展示などに向く |
+| アンビソニックス | スピーカー | AllRAD（Zotter と Frank 2012）．不規則な配置や，球の一部だけを覆う配置にも使える | |
+| アンビソニックス | ヘッドホン | MagLS（Schörkhuber ら 2018）．高い周波数では，両耳の間の位相を捨てて，振幅を合わせる | |
+
+- ほかの方式（EFAP，波面合成）は，後で加えることがある．どの方式も，作る前に，特許の状況を確かめる．
+- 頭部伝達関数は，SOFA（AES69）のファイルから読む．容器（HDF5）のライブラリは大きな C のコードなので，必要な部分だけを，素材の読み取りプロセス（DESIGN §11.7）で，自前で読む．
+- アンビソニックスの軸（x が前，y が左）は，MUTOS の軸（DESIGN §2.4）と違う．エンコーダーが変換し，ほかの部分には見せない．
+- テストでは，ITU-R BS.2127 のレンダラーと比べる．EBU による実装を，CI でだけ使う．
+
 ## 3. 文献
 
 プランと実行：
@@ -314,6 +444,8 @@ IIR フィルター：
 - R. Bristow-Johnson, "Audio EQ Cookbook," ed. R. Toy, W3C Working Group Note, 2021. https://www.w3.org/TR/audio-eq-cookbook/
 - M. Vicanek, "Matched Second Order Digital Filters," 2016. https://www.vicanek.de/articles/BiquadFits.pdf
 - S. J. Orfanidis, "Lecture Notes on Elliptic Filter Design," Rutgers University, 2006（アーカイブ）． https://web.archive.org/web/20220626012950/https://www.ece.rutgers.edu/~orfanidi/ece521/notes.pdf
+- S. J. Orfanidis, "High-Order Digital Parametric Equalizer Design," *Journal of the Audio Engineering Society*, 53(11), 2005. https://aes2.org/publications/elibrary-page/?id=13397
+- M. Holters, U. Zölzer, "Parametric Higher-Order Shelving Filters," EUSIPCO 2006. https://new.eurasip.org/Proceedings/Eusipco/Eusipco2006/papers/1568980789.pdf
 - O. Aberth, "Iteration Methods for Finding All Zeros of a Polynomial Simultaneously," *Mathematics of Computation*, 27(122), 339–344, 1973. https://doi.org/10.1090/S0025-5718-1973-0329236-7
 - W. E. Thomson, "Delay Networks Having Maximally Flat Frequency Characteristics," *Proceedings of the IEE, Part III*, 96(44), 487–490, 1949. https://doi.org/10.1049/pi-3.1949.0101
 - S. H. Linkwitz, "Active Crossover Networks for Noncoincident Drivers," *Journal of the Audio Engineering Society*, 24(1), 2–8, 1976. https://aes2.org/publications/elibrary-page/?id=2649
@@ -325,6 +457,7 @@ IIR フィルター：
 - G. Garcia, "Optimal Filter Partition for Efficient Convolution with Short Input/Output Delay," AES 113th Convention, Paper 5660, 2002. https://aes2.org/publications/elibrary-page/?id=11275
 - F. Wefers, M. Vorländer, "Optimal Filter Partitions for Real-Time FIR Filtering using Uniformly-Partitioned FFT-based Convolution in the Frequency-Domain," DAFx-2011. https://dafx.de/paper-archive/details/fWi-8K36aSnULRLT-W7z2A
 - F. Wefers, *Partitioned convolution algorithms for real-time auralization*, doctoral thesis, RWTH Aachen, 2015. https://doi.org/10.18154/RWTH-2015-02185
+- J. A. Belloch, J. M. Badia, G. Leon, V. Välimäki, "Efficient Velvet-Noise Convolution in Multicore Processors," *Journal of the Audio Engineering Society*, 72(6), 2024. https://acris.aalto.fi/ws/portalfiles/portal/150959684/Efficient_Velvet-Noise_Convolution_in_Multicore_Processors.pdf
 
 状態変数フィルター：
 
@@ -336,6 +469,9 @@ IIR フィルター：
 - J. D. Parker, V. Zavalishin, E. Le Bivic, "Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time Convolution," DAFx-2016. https://dafx.de/paper-archive/details/vem_XXF5qBbfiWOH2RVVAA
 - S. Bilbao, F. Esqueda, J. D. Parker, V. Välimäki, "Antiderivative Antialiasing for Memoryless Nonlinearities," *IEEE Signal Processing Letters*, 24(7), 2017. https://aaltodoc.aalto.fi/items/470aab15-1702-4ccf-a148-24e6173079fb
 - L. Gabrielli, S. Squartini, "Simplifying Antiderivative Antialiasing with Lookup Table Integration," DAFx-2025. https://dafx25.dii.univpm.it/wp-content/uploads/2025/08/DAFx25_paper_30.pdf
+- F. Esqueda, S. Bilbao, V. Välimäki, "Aliasing Reduction in Clipped Signals," *IEEE Transactions on Signal Processing*, 64(20), 2016. https://www.pure.ed.ac.uk/ws/files/26997332/07499828.pdf
+- M. Holters, "Antiderivative Antialiasing for Stateful Systems," DAFx-2019. https://dafx.de/paper-archive/details/lp5GcJOo79OBkfcMfN3N_g
+- V. Zheleznov, S. Bilbao, "Interpolation Filters for Antiderivative Antialiasing," DAFx-2024. https://dafx.de/paper-archive/2024/papers/DAFx24_paper_33.pdf
 
 合算と誤差のない変換：
 
@@ -352,3 +488,55 @@ IIR フィルター：
 - C.-P. Jeannerod, P. Kornerup, N. Louvet, J.-M. Muller, "Error Bounds on Complex Floating-Point Multiplication with an FMA," *Mathematics of Computation*, 86(304), 881–898, 2017. https://doi.org/10.1090/mcom/3123
 - M. Joldes, J.-M. Muller, V. Popescu, "Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic," *ACM Transactions on Mathematical Software*, 44(2), 2017. https://doi.org/10.1145/3121432
 - J.-M. Muller, L. Rideau, "Formalization of Double-Word Arithmetic, and Comments on 'Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic'," *ACM Transactions on Mathematical Software*, 48(1), 1–24, 2022. https://doi.org/10.1145/3484514
+
+余弦変換：
+
+- B. Lincoln, "A Fast MDCT Implementation," in *An Experimental High Fidelity Perceptual Audio Coder*, CCRMA, Stanford University. https://ccrma.stanford.edu/~jos/bosse/Fast_MDCT_Implementation.html
+
+任意の比のリサンプリングと分数遅延：
+
+- J. O. Smith, "Digital Audio Resampling Home Page," CCRMA, Stanford University. https://ccrma.stanford.edu/~jos/resample/
+- T. I. Laakso, V. Välimäki, M. Karjalainen, U. K. Laine, "Splitting the Unit Delay," *IEEE Signal Processing Magazine*, 13(1), 1996. https://doi.org/10.1109/79.482137
+
+ダイナミクスと計測：
+
+- D. Giannoulis, M. Massberg, J. D. Reiss, "Digital Dynamic Range Compressor Design—A Tutorial and Analysis," *Journal of the Audio Engineering Society*, 60(6), 399–408, 2012. https://aes2.org/publications/elibrary-page/?id=16354
+- ITU-R BS.1770-5, "Algorithms to measure audio programme loudness and true-peak audio level," 2023. https://www.itu.int/rec/R-REC-BS.1770-5-202311-I
+- EBU R 128, "Loudness normalisation and permitted maximum level of audio signals." https://tech.ebu.ch/publications/r128
+- EBU Tech 3342, "Loudness Range: A measure to supplement EBU R 128 loudness normalisation." https://tech.ebu.ch/publications/tech3342
+
+残響：
+
+- J.-M. Jot, A. Chaigne, "Digital Delay Networks for Designing Artificial Reverberators," AES 90th Convention, Paper 3030, 1991. https://aes2.org/publications/elibrary-page/?id=5663
+- S. J. Schlecht, E. A. P. Habets, "Scattering in Feedback Delay Networks," arXiv:1912.08888, 2020. https://arxiv.org/abs/1912.08888
+- G. Dal Santo, K. Prawda, S. J. Schlecht, V. Välimäki, "Optimizing tiny colorless feedback delay networks," 2024. https://arxiv.org/abs/2402.11216
+- G. Dal Santo, B. Alary, K. Prawda, S. J. Schlecht, V. Välimäki, "RIR2FDN: An Improved Room Impulse Response Analysis and Synthesis," DAFx-2024. https://dafx.de/paper-archive/2024/papers/DAFx24_paper_20.pdf
+
+ビット補完：
+
+- P. Záviška, P. Rajmic, O. Mokrý, "Audio Dequantization Using (Co)Sparse (Non)Convex Methods," ICASSP 2021. https://arxiv.org/abs/2010.16386
+- V. Kovanda, P. Rajmic, "Audio Dequantization Using Instantaneous Frequency," 2025. https://arxiv.org/abs/2510.16813
+
+系列の最適化と対位法：
+
+- J. J. Fux, *Gradus ad Parnassum*, 1725.
+- B. Schottstaedt, "Automatic Species Counterpoint," Stanford University, Report STAN-M-19, 1984. https://ccrma.stanford.edu/files/papers/stanm19.pdf
+- D. Huron, "Tone and Voice: A Derivation of the Rules of Voice-Leading from Perceptual Principles," *Music Perception*, 19(1), 2001. https://doi.org/10.1525/mp.2001.19.1.1
+- D. Herremans, K. Sörensen, "Composing Fifth Species Counterpoint Music With Variable Neighborhood Search," University of Antwerp, 2012. https://repository.uantwerpen.be/docman/irua/93e44d/cff18030.pdf
+- M. Komosinski, P. Szachewicz, "Automatic species counterpoint composition by means of the dominance relation," *Journal of Mathematics and Music*, 9(1), 2015. https://doi.org/10.1080/17459737.2014.935816
+- D. Sprockeels, T. Wafflard, P. Van Roy, K. Haddad, "A Constraint Formalization of Fux's Counterpoint," JIM 2023. https://webperso.info.ucl.ac.be/~pvr/SPROCKEELS-JIM2023.pdf
+- G. Pesant, "A Regular Language Membership Constraint for Finite Sequences of Variables," CP 2004. https://doi.org/10.1007/978-3-540-30201-8_36
+- S. Demassey, G. Pesant, L.-M. Rousseau, "A Cost-Regular Based Hybrid Column Generation Approach," *Constraints*, 11(4), 2006. https://doi.org/10.1007/s10601-006-9003-7
+- D. Eppstein, "Finding the k Shortest Paths," *SIAM Journal on Computing*, 28(2), 1998. https://ics.uci.edu/~eppstein/pubs/p-kpath.html
+
+立体音響：
+
+- V. Pulkki, "Virtual Sound Source Positioning Using Vector Base Amplitude Panning," *Journal of the Audio Engineering Society*, 45(6), 456–466, 1997. https://aes2.org/publications/elibrary-page/?id=7853
+- V. Pulkki, "Uniform Spreading of Amplitude Panned Virtual Sources," IEEE WASPAA 1999, 187–190. https://research.aalto.fi/en/publications/uniform-spreading-of-amplitude-panned-virtual-sources/
+- T. Lossius, P. Baltazar, T. de la Hogue, "DBAP – Distance-Based Amplitude Panning," ICMC 2009, revised. https://www.jamoma.org/publications/attachments/icmc2009-dbap-rev1.pdf
+- F. Zotter, M. Frank, "All-Round Ambisonic Panning and Decoding," *Journal of the Audio Engineering Society*, 60(10), 807–820, 2012. https://aes.org/e-lib/download.cfm?ID=16554
+- C. Schörkhuber, M. Zaunschirm, R. Höldrich, "Binaural Rendering of Ambisonic Signals via Magnitude Least Squares," DAGA 2018.
+- F. Zotter, M. Frank, *Ambisonics: A Practical 3D Audio Theory for Recording, Studio Production, Sound Reinforcement, and Virtual Reality*, Springer, 2019. https://link.springer.com/10.1007/978-3-030-17207-7
+- AES69-2022, "AES standard for file exchange – Spatial acoustic data file format." https://aes.org/publications/standards/preview.cfm?ID=99
+- ITU-R BS.2127-0, "Audio Definition Model renderer for advanced sound systems," 2019. https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.2127-0-201906-S!!PDF-E.pdf
+- EBU ADM Renderer (EAR). https://github.com/ebu/ebu_adm_renderer

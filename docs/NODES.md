@@ -56,6 +56,7 @@ Each node has the following:
 
 - Nonlinear processing (distortion, the detection of compressors, limiters, the metering of true peaks) creates aliasing. These nodes have oversampling inside.
 - Factors that are powers of 2 are made by multistage halfband filters (ALGORITHMS §2.1). Halfband FIR filters (linear phase) and IIR filters (low latency, light) can be chosen.
+- By default, FIR filters oversample the sound itself. Their linear phase leaves no peaks and troughs in the frequency response where the result is mixed with the unprocessed sound. IIR filters are the default for detection alone, and for monitoring with low latency.
 - The factor and the design of each stage's filter (length, stopband attenuation, width of the transition band, window, minimum or linear phase) can be set.
 - The implementation uses the same shared parts as the resampler (§2.1). This is the first target of optimization in assembly (DESIGN §7).
 - Combined with antiderivative antialiasing (ADAA, ALGORITHMS §2.4), lower factors give the same effect.
@@ -96,12 +97,39 @@ Each node has the following:
 - The whole space of parameters is fuzzed. Extreme values (cutoff frequencies of 0 Hz and of exactly the Nyquist frequency, Q near 0 and huge, time constants of 0 and so on) are always included (DESIGN principle 7).
 - Where the values are known, outputs are compared with analytic solutions (the frequency responses of filters, the test signals of loudness standards and so on).
 
-## 2. Decisions on particular nodes
+## 2. The nodes
+
+"Initial" marks the nodes that the basic work of making music needs: recording, editing, mixing, mastering and exporting.
+
+| Kind | Nodes | When |
+| --- | --- | --- |
+| Input and output | Playing audio clips, device input, device output, file output | Initial |
+| Sources | Note lanes, control lanes, test signals, noise, metronome | Initial |
+| Sources | A simple sampler | Later |
+| Routing and structure | Mixer (DESIGN §2.1), gain, inversion of polarity, pan, balance and width, splitting and joining channels, matrix of channels, conversion of layouts, conversion to and from M/S, delay, removal of DC | Initial |
+| Control | Constant, arithmetic, conversion of value spaces, smoothing, LFO, envelope follower | Initial |
+| Control | Envelopes started by notes (ADSR and the like), random values, sample and hold | Later |
+| Notes | Transposition, velocity curve, splitting and selecting by range, changing channels | Initial |
+| Notes | Arpeggiator, making chords | Later |
+| Filters and EQ | Single filters of any order, parametric EQ (a subgraph) | Initial |
+| Filters and EQ | Linear-phase EQ, general FIR filter, crossover | Later |
+| Dynamics | Compressor, limiter, expander and gate | Initial |
+| Dynamics | Multiband dynamics (a subgraph), dynamic EQ | Later |
+| Effects of time | Echo, algorithmic reverb, convolution reverb | Initial |
+| Effects of time | Chorus, flanger, phaser | Later |
+| Quantization and distortion | Dither, noise shaping | Initial |
+| Quantization and distortion | Bit completion, saturation, reduction of bit depth and of sample rate as effects | Later |
+| Meters | Peak, true peak, RMS, loudness | Initial |
+| Meters | Correlation, spectrum, oscilloscope and goniometer | Later |
+| Spatial audio | Spatial mixer, encoding, decoding and rotation of Ambisonics, renderers for loudspeakers and headphones | With spatial audio (DESIGN §2.4) |
 
 ### 2.1 Playing audio clips
 
 - Where the sample rate of a medium differs from the project's, it is resampled right after it is read (DESIGN §2.3). The order is decoding, then bit completion or decoding by intervals (§2.6, where used), then resampling.
 - Resampling by a ratio that is a power of 2 is made by multistage halfband filters (ALGORITHMS §2.1).
+- Any other ratio is divided into a power of 2 and a remainder L/M, which a polyphase filter makes at the lowest rate of the chain (ALGORITHMS §2.11).
+- The length of the filters, their stopband attenuation, transition band, window and phase (linear or minimum) can be set.
+- The length and the curve of fades and crossfades can be set for each clip.
 
 ### 2.2 Device output
 
@@ -115,6 +143,8 @@ Each node has the following:
 
 - It is the end point of an export. The format is chosen among BW64 and WAV, with 16, 24 or 32-bit integers or 32 or 64-bit floating point. The options of dither and noise shaping are shown only for integer formats (DESIGN §2.2).
 - It checks for non-finite values (DESIGN §13.3).
+- At the end of its range, an export adds the longest tail of the nodes upstream (§1.1), or a length that the user gives.
+- It can write the SHA-512 of the output as a file of its own (DESIGN §11.6).
 
 ### 2.4 Filters and EQ
 
@@ -125,14 +155,28 @@ Each node has the following:
   - The order and the characteristic of each band (structural parameters) are exposed structural parameters (DESIGN §3.4). They can differ from instance to instance, and changing them compiles the schedule again.
 - **Its screen:** the settings screen of an EQ subgraph draws the curve of the whole, composed from the frequency responses of the filters inside, and each band can be moved on the curve (the LTI analysis of ALGORITHMS §2.5). This agrees with settings screens being the settings of nodes (DESIGN principle 4).
 - **Speed:** the chain of filters in series of an expanded subgraph is fused into one kernel at the compilation of the schedule (ALGORITHMS §2.6), so that the block is not read and written again for each band. The fused kernel is held to the bounds of error of its parts.
+- **The kinds:** lowpass, highpass, bandpass, bandstop, peaking, low shelf, high shelf, allpass and tilt. Each is a node of its own.
+- **The design and the structure can be chosen** (ALGORITHMS §2.3): the bilinear transform or a matched design, and direct form I, transposed direct form II or the state variable filter. The state variable filter is the default where a parameter changes in time.
+- **The linear-phase EQ (later)** is an FIR filter made from the composed amplitude response of an EQ subgraph (ALGORITHMS §2.5). One design can then be switched between IIR filters, with low latency, and linear phase, with a delay and without distortion of the phase.
+- **The general FIR filter (later)** is given by its coefficients. Long ones use partitioned convolution (ALGORITHMS §2.2).
+- **The crossover (later)** divides a signal into bands (by Linkwitz–Riley filters and the like), each with an output port of its own. Multiband processing is built on it.
 
 ### 2.5 Dither and noise shaping
 
 - The options of dither and noise shaping in the export dialog (DESIGN §2.2) and the dither node placed in the graph share one implementation.
+- **Dither:** the distribution (rectangular, triangular, Gaussian) and the amplitude can be chosen. The random numbers come from the seed (§1.4).
+- **Noise shaping:** a filter feeds the error of the quantization back, and so shapes the spectrum of its noise. A curve that comes with MUTOS can be chosen, or the coefficients given. The curves follow the sample rate of the output (DESIGN §2.2).
 
 ### 2.6 Bit completion
 
 - The bits that quantization has lost are estimated by mathematical optimization, and restored as a smooth signal of 64-bit float. The idea is the same as that of [JPEG-Unround](https://github.com/yumakakei/JPEG-Unround), which processes JPEG images and 8-bpc PNG images in the same way.
+- **A quantized sample stands for an interval.** A value $`q`$ says only that the signal lay somewhere in $`[q - \Delta/2,\ q + \Delta/2]`$, with $`\Delta`$ the step of the quantization. Among the signals within all their intervals, the most natural by a regularization term is sought, which is a convex optimization (ALGORITHMS §2.16).
+- **The regularization is not that of images.** The total variation of images presumes flat pieces, and would shave the peaks off a signal that oscillates.
+  - The default is the term that takes the phase into account (PHADQ), which prefers sinusoidal components that go on in time.
+  - Sparsity in time and frequency (the $`\ell_1`$ norm), the energy above a frequency, and differences of higher order can be chosen too, and combined.
+- **It comes before resampling,** as the intervals are right only for values as they were quantized. As a node of its own, it takes the step and the offset from the user, for signals that are still on their grid.
+- **Media with dither** need not lie in their intervals. A term that models the noise can be used in their place.
+- The iterations are heavy, so by default they run once, when a medium is imported, and the result is saved in the project (DESIGN §11.5). A form in real time solves overlapping sections with a fixed number of iterations, and reports its lookahead as a delay.
 - **The decoders are divided into stages.** MUTOS's own decoders of lossy codings (MP3, AAC and so on) are built in these stages:
   1. Parsing the bitstream: reading the syntax from the access units.
   2. **The description of quantization:** the quantized value of each coefficient, its step (scale factor), the shape of windows and their switching, the processing of stereo (M/S, intensity), TNS and so on, gathered into an intermediate representation independent of the syntax.
@@ -140,6 +184,75 @@ Each node has the following:
   4. The synthesis filter bank: the inverse MDCT and the overlap of windows.
   - Decoding as the standard specifies is ready at once, and is computed at every reading without being saved. Decoding by optimization is heavy, so it is computed once, at import or in the background, and saved in the project (where derived data is kept, DESIGN §11.5). The conditions it was made under (the hash of the bitstream, the parameters of decoding, the version of MUTOS) are recorded as its provenance.
   - It is placed, as the bit completion of PCM is, at the reading of media, before resampling.
+- **The intervals of lossy codings** need care where decoding is an optimization.
+  - Their bounds depend on how the encoder rounded, which no standard fixes. The range to assume is a parameter, and wide by default.
+  - They are not of equal width: AAC and MP3 dequantize by $`\lvert q\rvert^{4/3}`$. They still make a box in the space of the coefficients, which is a convex set.
+  - The filter bank of AAC is orthogonal, so that projecting onto the box takes one transform, a clipping and the inverse transform. That of MP3 is not quite orthogonal, and its projection is not so simple.
+  - Bands that are synthesized from parameters (SBR, PS, PNS) have no intervals, and are decoded as the standard specifies.
+
+### 2.7 Device input
+
+- It takes the input of an audio device, for recording (DESIGN §3.8).
+- The latency of the input (what the device reports, and a correction by the user) sets the recorded clip back to its place.
+- Where the device's rate differs from the project's, the input is resampled right after it arrives.
+
+### 2.8 Sources
+
+- **Note lanes and control lanes** output what lies on their lanes (DESIGN §3.3): notes with the meaning of UMP, and sequences of breakpoints in a value space.
+- **Test signals:** sine, sweep (linear or logarithmic), impulse, square wave and the like. An impulse sent through a graph also checks delay compensation, by the times at which it arrives on each path.
+- **Noise:** white, pink and brown. The distribution, and the filter that approximates pink noise, can be set.
+- **The metronome** clicks along the tempo map and the time signature, with other sounds for the first beat of a bar. Its edges decide where it goes, to the headphones of the player alone for instance (DESIGN §3.8).
+- **The simple sampler (later)** plays media by notes.
+
+### 2.9 Routing and structure
+
+- **Gain** moves in the space of dB. The polarity can be inverted channel by channel.
+- **Pan, balance and width:** a mono input is panned. For a stereo input, the ratio of left and right, or the place of each, can be moved. The pan law can be chosen (0, −3, −4.5 or −6 dB, or any curve), and is shared with the mixer. Width changes the share of S in M/S.
+- **The matrix of channels** adds each input channel, times a coefficient, to each output channel. Exchanging and copying channels are cases of it.
+- **The conversion of layouts** is always explicit (DESIGN §2.4). By default, the coefficients of a downmix follow ITU-R BS.775, and all of them can be set.
+- **Delay:** by a time in samples, seconds or beats, with the interpolation of ALGORITHMS §2.12. Delay compensation (DESIGN §3.5) uses the same part.
+- **The removal of DC** is a highpass filter of the first order.
+
+### 2.10 Control
+
+- **Arithmetic** (sums, products, scaling with an offset) combines several sources of control, which a parameter does not do by itself (DESIGN §3.2).
+- **Smoothing:** by a limit on the rate of change, or by a lag of the first order.
+- **LFO:** the waveform (sine, triangle, sawtooth, square, any table), the frequency (in Hz or by beats) and the phase can be set.
+- **The envelope follower** outputs the amplitude of audio as a control (§1.7), detected by peak or RMS, with times of attack and release.
+
+### 2.11 Notes
+
+- **Transposition** by semitones, and by cents through the pitch of each note in MIDI 2.0.
+- **The velocity curve** maps velocities by any curve, with the 16 bits of MIDI 2.0.
+- **Splitting and selecting:** only notes in a range of pitch, of velocity and of channels pass. Two such nodes split a keyboard.
+
+### 2.12 Dynamics
+
+- **The compressor** is built of the parts of ALGORITHMS §2.13.
+  - Detection from the input (feedforward) or from the output (feedback). As the latter is a cycle, the compressor is one node (§1.5).
+  - Threshold, ratio, width of the knee, attack and release, lookahead (reported as a delay), the degree of the link between channels, processing in M/S, makeup gain, and the mix with the unprocessed sound.
+  - A sidechain input, and a filter before the detection, by which it also serves as a de-esser.
+  - The reduction of the gain is shown, and output as a control.
+- **The limiter** looks ahead, and lets no peak go above the limit. True peaks, between the samples, are found by oversampling as ITU-R BS.1770 describes. It is meant for mastering, and is another thing than the protection of the device output (§2.2).
+- **The expander and gate:** threshold, ratio, range, attack, hold, release and hysteresis, with a sidechain input.
+- **The dynamic EQ (later)** is one node, as it moves the gains of its filters sample by sample. On control edges, that would take a breakpoint for every sample. Multiband dynamics is a subgraph of the crossover and compressors.
+
+### 2.13 Effects of time
+
+- **The echo:** a time in seconds or beats, feedback with a filter in its path, the crossed feedback of a ping-pong, and the mix. Moving the time can either bend the pitch or crossfade.
+- **The algorithmic reverb** is a feedback delay network (ALGORITHMS §2.15). The number and lengths of the delay lines, the feedback matrix, the reverberation time for each band, early reflections, diffusion, predelay and modulation can be set. Matrices optimized for a colourless sound are saved as ordinary parameters.
+- **The convolution reverb** convolves the input with an impulse response, which is a medium of the project (DESIGN §11.5), by partitioned convolution (ALGORITHMS §2.2). Predelay, truncation, decay and true stereo (four responses) can be set.
+
+### 2.14 Distortion
+
+- **Saturation (later):** the transfer function is a formula, a function in pieces, or a curve that the user draws. Its aliasing is reduced by oversampling (§1.3) and by antiderivative antialiasing with tables (ALGORITHMS §2.4), which works on drawn curves too.
+- **The reductions of bit depth and of sample rate (later)** are effects. The samples are held inside the node, and the rate of the graph does not change (DESIGN §2.3).
+
+### 2.15 Meters
+
+- **Loudness** follows ITU-R BS.1770 and EBU R 128: momentary (400 ms), short-term (3 s), integrated (gated), and the loudness range (EBU Tech 3342). The windows and the thresholds of the gates have the values of the standards, and can be set. The test signals of the standards check them.
+- **True peak** is measured as BS.1770 describes. For peak and RMS, the hold, the decay and the window can be set.
+- The values go to the user interface (§1.6), and to control outputs where wanted.
 
 ## 3. Analysis and automatic optimization
 
@@ -155,3 +268,22 @@ Each node has the following:
 ### 3.2 What the engine provides
 
 - For analysis, the engine can **render the input of any node, over a given range of time, offline and faster than real time**. The rendering is held to the same bounds of error as playback (DESIGN §6), and does not hinder the audio thread.
+
+### 3.3 Three ways
+
+- **Once (static):** a range of time is analysed, and static values of parameters are written.
+- **Changing in time:** a solution is found for each window, and written as an automation lane. It belongs to a place in the song, so it lies on the timeline (DESIGN principle 2).
+- **Adapting in real time** is signal processing, and is the behaviour of a node, such as the dynamic EQ.
+
+### 3.4 Objectives
+
+| Purpose | What is optimized |
+| --- | --- |
+| EQ | The difference in dB from a target spectrum (a slope, or the long-term average of a reference), weighted and squared, over logarithmic frequency |
+| EQ of several tracks | The energy that overlaps in the same bands, for all tracks together |
+| Pan | Tracks whose spectra overlap are moved apart, with left and right kept in balance |
+| Gain | The distance from a target loudness or peak |
+
+- Frequencies can be weighted by a scale of hearing (ERB, Bark) or by the equal-loudness contours of ISO 226.
+- **No learned models are used.** Their results change with the machine and with the versions of libraries, by amounts for which there is no bound (DESIGN §6).
+- The optimization that makes and improves notes (DESIGN §3.7) follows the same principles. It is a function of editing, not a node.
