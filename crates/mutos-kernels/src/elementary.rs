@@ -11,8 +11,8 @@
 //! double-double, and as functions of double-doubles that the designs of filters chain.
 //!
 //! libm takes no part: its results differ among systems and its accuracy is not specified, and a
-//! plan is a function of its parameters alone (docs/ALGORITHMS.md §1), the same bits on every
-//! system. Each double-double result is within a few tens of u² of its exact value relatively,
+//! plan is a function of its parameters alone (docs/ALGORITHMS.md §1).
+//! Each double-double result is within a few tens of u² of its exact value relatively,
 //! u = 2⁻⁵³, as each function's documentation derives from the bounds of [`crate::dd`], so that
 //! rounded once to binary64 it is the nearest binary64 but where the exact value lies that close to
 //! the midpoint between two, and errs by at most μ = u(1 + 2⁻⁴⁰) of itself, or by 2⁻¹⁰⁷⁴ where it

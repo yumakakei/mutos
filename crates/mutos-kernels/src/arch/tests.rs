@@ -7,14 +7,15 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! That the kernels take what they are for: where they leave the samples to the portable form for nothing, the
-//! results are the same and the time alone tells, so that the tests of the results do not. And that they
-//! leave them where a rule for the states has work to do. The kernels of the windowed halfbands, of which there
-//! is one for each number of vectors, are compared with the plain sums for every one of them. The kernels of the
-//! transforms give the bits of the portable form.
+//! results are as good and the time alone tells, so that the tests of the results do not. And that they
+//! leave them where a rule for the states has work to do. The outputs and the states of the kernels, one for each number of
+//! levels or of vectors, are held against exact ones in double-double, within what is far above their roundings and far below
+//! what one wrong operation makes; the crate's integration tests measure their errors.
 //!
 //! Every kernel that runs here has to give its caller's registers back (`set::run`).
 
 use super::{Cascade, Down, Paths, Rows, Signal, Signals, Small, Up, Windowed};
+use crate::dd::DoubleDouble;
 use crate::fft::{ComplexFft, RealFft};
 use crate::flush::{Flush, Nonfinite};
 use crate::iir::{COEFFICIENTS, Section, Structure};
@@ -117,10 +118,23 @@ fn ones(structure: Structure, first: f64) -> [f64; 4] {
     }
 }
 
-/// Whether two sections' states are the same bits.
-fn same_states(one: &[[f64; 4]], other: &[[f64; 4]]) -> bool {
+/// Whether these states are those `before`, which nothing has written to, NaNs among them.
+fn untouched(states: &[[f64; 4]], before: &[[f64; 4]]) -> bool {
     let bits = |states: &[[f64; 4]]| states.as_flattened().iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-    bits(one) == bits(other)
+    bits(states) == bits(before)
+}
+
+/// Whether these numbers, which are made of some of the size of 1, lie within 2⁻⁴⁰ of the exact ones.
+fn near<'a>(made: impl IntoIterator<Item = &'a f64>, exact: impl IntoIterator<Item = DoubleDouble>) -> bool {
+    let near = |&made: &f64, exact: DoubleDouble| (DoubleDouble::from_f64(made) - exact).hi.abs() <= 2.0_f64.powi(-40);
+    let (mut made, mut exact) = (made.into_iter(), exact.into_iter());
+    loop {
+        match (made.next(), exact.next()) {
+            (None, None) => return true,
+            (Some(made), Some(exact)) if near(made, exact) => {}
+            _ => return false,
+        }
+    }
 }
 
 /// The outputs of a cascade's groups one after another, and which of them the kernels took.
@@ -172,7 +186,7 @@ fn leave_one(level: Level, structure: Structure, count: usize, some: bool, index
             if sections.contains(&index) {
                 assert!(!taken, "{what} from {state:?} under {flush:?}");
                 assert!(
-                    same_states(&states[sections.clone()], &before[sections]),
+                    untouched(&states[sections.clone()], &before[sections]),
                     "{what}: states left as they were"
                 );
             } else if others && sections.end <= index {
@@ -375,7 +389,7 @@ fn leave_one_of<const W: usize>(
             if sections.contains(&index) {
                 assert!(!taken[signal], "{what} from {state:?} under {flush:?}");
                 assert!(
-                    same_states(&states[signal][sections.clone()], &before[sections]),
+                    untouched(&states[signal][sections.clone()], &before[sections]),
                     "{what}: states left as they were"
                 );
             } else if sections.end <= index && flush == USUAL {
@@ -413,15 +427,20 @@ fn widest(level: Level) -> usize {
     }
 }
 
-/// Both paths over the pairs by one section after another, the first lane's path `first`.
-fn plain(coefficients: &[f64], first: usize, states: &mut [[f64; 2]], pairs: &mut [[f64; 2]]) {
+/// Both paths over the pairs by one section after another, the first lane's path `first`, in double-double.
+fn exactly(coefficients: &[f64], first: usize, states: &mut [[DoubleDouble; 2]], pairs: &mut [[DoubleDouble; 2]]) {
     for (index, (&a, [x1, y1])) in coefficients.iter().zip(states).enumerate() {
         for pair in &mut *pairs {
             let x = pair[(index % 2) ^ first];
-            let y = (-a).mul_add(*y1, a.mul_add(x, *x1));
+            let y = (x - *y1).mul_f64(a) + *x1;
             (*x1, *y1, pair[(index % 2) ^ first]) = (x, y, y);
         }
     }
+}
+
+/// Pairs of numbers in double-double.
+fn wide(pairs: &[[f64; 2]]) -> Vec<[DoubleDouble; 2]> {
+    pairs.iter().map(|pair| pair.map(DoubleDouble::from_f64)).collect()
 }
 
 /// The outputs of each signal that stand, and its next states.
@@ -496,6 +515,18 @@ fn of_sections(count: usize, first: usize, rows: &[[f64; 2]]) -> Vec<[f64; 2]> {
     rows
 }
 
+/// Whether rows are near the exact states of the sections in turn, those of path 0 in even places, the first lane's path being
+/// `first`.
+fn rows_are(first: usize, rows: &[[f64; 2]], states: &[[DoubleDouble; 2]]) -> bool {
+    let mut wanted = wide(&vec![[0.0; 2]; rows.len()]);
+    for (index, &[x1, y1]) in states.iter().enumerate() {
+        let (level, lane) = (index / 2, (index % 2) ^ first);
+        (wanted[level][lane], wanted[level + 1][lane]) = (x1, y1);
+    }
+    let own = of_sections(states.len(), first, rows);
+    near(own.as_flattened(), wanted.into_iter().flatten())
+}
+
 /// Noise of so many signals in pairs, both numbers of one the same or not.
 fn in_pairs(signals: usize, length: usize, same: bool) -> Vec<Vec<[f64; 2]>> {
     let noise = noise(2 * length + 10 * signals);
@@ -521,32 +552,24 @@ fn take_paths<const W: usize>(level: Level) {
         let first = usize::from(down.is_some());
         let rest = vec![[0.0; 2]; coefficients.len().div_ceil(2) + 1];
         let mut rows = vec![Some(rest.clone()); W];
-        let mut states = vec![vec![[0.0; 2]; coefficients.len()]; W];
-        // The plain states of the sections in turn, those of path 0 in even places, as rows.
-        let as_rows = |states: &[[f64; 2]]| {
-            let mut rows = rest.clone();
-            for (index, &[x1, y1]) in states.iter().enumerate() {
-                let (level, lane) = (index / 2, (index % 2) ^ first);
-                (rows[level][lane], rows[level + 1][lane]) = (x1, y1);
-            }
-            rows
-        };
-        let own = |rows: &[[f64; 2]]| of_sections(coefficients.len(), first, rows);
+        let mut states = vec![wide(&vec![[0.0; 2]; coefficients.len()]); W];
+        let rows_are = |rows: &[[f64; 2]], states: &[[DoubleDouble; 2]]| rows_are(first, rows, states);
         let input = |length: usize| in_pairs(W, length, down.is_none());
         for length in [6, 7, 25, 63, 256] {
             let pairs = input(length);
             let made = through::<W>(&kernels, down, &rows, &pairs, USUAL).expect("a kernel");
-            for (w, (made, mut wanted)) in made.into_iter().zip(pairs).enumerate() {
-                plain(&coefficients, first, &mut states[w], &mut wanted);
+            for (w, (made, pairs)) in made.into_iter().zip(pairs).enumerate() {
+                let mut wanted = wide(&pairs);
+                exactly(&coefficients, first, &mut states[w], &mut wanted);
                 let (made, next) = made.expect("outputs");
-                let wanted: Vec<f64> = if down.is_some() {
-                    wanted.iter().map(|&[a, b]| 0.5_f64.mul_add(b, 0.5 * a)).collect()
+                let wanted: Vec<DoubleDouble> = if down.is_some() {
+                    wanted.iter().map(|&[a, b]| (a + b).scaled(-1)).collect()
                 } else {
                     wanted.into_flattened()
                 };
-                assert!(made == wanted, "{what}: signal {w} over {length} pairs");
+                assert!(near(&made, wanted), "{what}: signal {w} over {length} pairs");
                 assert!(
-                    own(&next) == as_rows(&states[w]),
+                    rows_are(&next, &states[w]),
                     "{what}: the states of signal {w} after {length}"
                 );
                 rows[w] = Some(next);
@@ -609,14 +632,12 @@ fn take_paths<const W: usize>(level: Level) {
         let mut held = rows.clone();
         let before = held[W - 1].as_mut().expect("states");
         before[1][first] = 1e-200;
-        let mut wanted = pairs[W - 1].clone();
-        let mut plainly: Vec<[f64; 2]> = (0..coefficients.len())
-            .map(|index| [index / 2, index / 2 + 1].map(|row| before[row][(index % 2) ^ first]))
-            .collect();
-        plain(&coefficients, first, &mut plainly, &mut wanted);
+        let of = |index: usize| [index / 2, index / 2 + 1].map(|row| before[row][(index % 2) ^ first]);
+        let mut after = wide(&(0..coefficients.len()).map(of).collect::<Vec<_>>());
+        exactly(&coefficients, first, &mut after, &mut wide(&pairs[W - 1]));
         let made = through::<W>(&kernels, down, &held, &pairs, USUAL).expect("a kernel");
         let (_, next) = made[W - 1].as_ref().expect("outputs");
-        assert!(own(next) == as_rows(&plainly), "{what} from a small state");
+        assert!(rows_are(next, &after), "{what} from a small state");
         // Fewer pairs than the levels that lie a pair apart, or as many as go one after another.
         let made = through::<W>(&kernels, down, &rows, &input(1), USUAL);
         assert!(count > 2 || made.is_some(), "{what} over one pair");
@@ -658,30 +679,35 @@ fn the_kernels_of_the_paths_take_noise_and_silence() {
     }
 }
 
-/// The sums of a windowed stage without its middle input, `taps` being those of the inputs from the oldest on, whose
+/// The exact sums of a windowed stage without its middle input, `taps` being those of the inputs from the oldest on, whose
 /// inputs begin `stride` numbers after those of the output before and lie as far apart.
-fn sums(taps: &[f64], inputs: &[f64], stride: usize, count: usize) -> Vec<f64> {
+fn sums(taps: &[f64], inputs: &[f64], stride: usize, count: usize) -> Vec<DoubleDouble> {
     (0..count)
         .map(|output| {
             let inputs = inputs[stride * output..].iter().step_by(stride);
             taps.iter()
                 .zip(inputs)
-                .fold(0.0, |sum, (&tap, &input)| tap.mul_add(input, sum))
+                .fold(DoubleDouble::from_f64(0.0), |sum, (&tap, &input)| {
+                    sum + DoubleDouble::from_f64(input).mul_f64(tap)
+                })
         })
         .collect()
 }
 
-/// Whether two outputs are the same bits, or both of them no number.
-fn same(one: &[f64], other: &[f64]) -> bool {
-    one.len() == other.len()
-        && one
-            .iter()
-            .zip(other)
-            .all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan())
+/// Whether these outputs lie near the exact ones ([`near`]), and are not finite where those are not.
+fn near_or_not_finite(made: &[f64], exact: &[DoubleDouble]) -> bool {
+    let holds = |(made, exact): (&f64, &DoubleDouble)| {
+        if exact.hi.is_finite() {
+            near([made], [*exact])
+        } else {
+            !made.is_finite()
+        }
+    };
+    made.len() == exact.len() && made.iter().zip(exact).all(holds)
 }
 
 #[test]
-fn the_kernels_of_the_windowed_stages_give_the_plain_sums() {
+fn the_kernels_of_the_windowed_stages_give_the_sums_of_their_inputs() {
     const STRIDE: usize = Windowed::STRIDE;
     // An output reaches no further back than its oldest input, and no further on than its newest, whatever else its
     // vector takes: an input that is not finite reaches the outputs that take it alone.
@@ -696,7 +722,7 @@ fn the_kernels_of_the_windowed_stages_give_the_plain_sums() {
             let windowed = Windowed::new(level, &taps).expect("its memory");
             let Some(windowed) = windowed else {
                 assert!(
-                    count < 4 || level.name() == "portable",
+                    count < 6 || level.name() == "portable",
                     "{} and {count} inputs",
                     level.name()
                 );
@@ -707,29 +733,29 @@ fn the_kernels_of_the_windowed_stages_give_the_plain_sums() {
                 let what = format!("{} with {count} inputs, {outputs} outputs", level.name());
                 let mut out = vec![0.0; outputs];
                 windowed.down(&inputs, &middle, Room::over(&mut out));
-                let mut plain = sums(&in_turn, &inputs, STRIDE, outputs);
-                for (sum, &middle) in plain.iter_mut().zip(middle.iter().step_by(STRIDE)) {
-                    *sum = taps[0].mul_add(middle, *sum);
+                let mut exact = sums(&in_turn, &inputs, STRIDE, outputs);
+                for (sum, &middle) in exact.iter_mut().zip(middle.iter().step_by(STRIDE)) {
+                    *sum = *sum + DoubleDouble::from_f64(middle).mul_f64(taps[0]);
                 }
-                assert!(same(&out, &plain), "down by {what}");
+                assert!(near_or_not_finite(&out, &exact), "down by {what}");
                 let mut out = vec![0.0; 2 * outputs];
                 windowed.up(&inputs, &middle, Room::over(&mut out));
                 let sums = sums(&in_turn, &inputs, 1, outputs);
-                let plain: Vec<f64> = sums
+                let exact: Vec<DoubleDouble> = sums
                     .iter()
                     .zip(&middle)
-                    .flat_map(|(&sum, &middle)| [2.0 * sum, middle])
+                    .flat_map(|(&sum, &middle)| [sum.scaled(1), DoubleDouble::from_f64(middle)])
                     .collect();
-                assert!(same(&out, &plain), "up by {what}");
+                assert!(near_or_not_finite(&out, &exact), "up by {what}");
             }
         }
     }
 }
 
 #[test]
-fn the_kernels_of_the_transforms_give_the_portable_bits() {
+fn the_inverse_transforms_by_the_kernels_give_the_inputs_back() {
     // Through every radix that a kernel is for, and few enough butterflies that some run twice, also where a first stage is
-    // taken only for 256 butterflies or more.
+    // taken only for 256 butterflies or more. The inverse of a forward transform of n numbers is n times the input.
     for n in [
         16, 24, 32, 40, 48, 64, 72, 88, 96, 120, 128, 160, 240, 256, 480, 512, 1024, 1920, 2048, 2160,
     ] {
@@ -738,19 +764,22 @@ fn the_kernels_of_the_transforms_give_the_portable_bits() {
             RealFft::new(2 * n).expect("a plan"),
         );
         let input = noise(2 * n);
-        let mut first = None;
+        let size = f64::from(u32::try_from(n).expect("a length"));
         for level in Level::available() {
             (complex, real) = (complex.at(level), real.at(level));
             let mut scratch = vec![0.0; complex.scratch_length().max(real.scratch_length())];
             let mut made = input.clone();
             let (re, im) = made.split_at_mut(n);
             complex.forward(re, im, &mut scratch);
+            complex.inverse(re, im, &mut scratch);
             let (mut re, mut im, mut back) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; 2 * n]);
             real.forward(&input, &mut re, &mut im, &mut scratch);
             real.inverse(&re, &im, &mut back, &mut scratch);
-            let made = [made, re, im, back].concat();
-            let first = first.get_or_insert_with(|| made.clone());
-            assert!(same(&made, first), "length {n} by {}", level.name());
+            for (made, times) in [(made, size), (back, 2.0 * size)] {
+                let made: Vec<f64> = made.iter().map(|x| x / times).collect();
+                let wanted = input.iter().map(|&x| DoubleDouble::from_f64(x));
+                assert!(near(&made, wanted), "length {n} by {}", level.name());
+            }
         }
     }
 }

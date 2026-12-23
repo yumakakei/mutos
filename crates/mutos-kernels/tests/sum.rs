@@ -6,11 +6,10 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The sum by a binary tree of fixed shape (`mutos_kernels::sum`, docs/ALGORITHMS.md §2.7): its
-//! shape and its error, through the property that the fuzz target checks as well
-//! (`properties::sum`), on special numbers, on numbers of every size, on many inputs and on long
-//! ones; that it allocates nothing; and the property on inputs made at random and on the inputs
-//! that once made the fuzzing fail (fuzz/regressions/sum/).
+//! The sum by a binary tree (`mutos_kernels::sum`, docs/ALGORITHMS.md §2.7): its shape, and its error against exact sums,
+//! through the property that the fuzz target checks as well (`properties::sum`), on special numbers, on numbers of every
+//! size, on many inputs, on long ones, and on one input far greater than the others; that it allocates nothing; and the
+//! property on inputs made at random and on the inputs that once made the fuzzing fail (fuzz/regressions/sum/).
 
 mod common;
 mod properties;
@@ -19,6 +18,7 @@ use std::path::Path;
 
 use common::Random;
 use mutos_kernels::sum::{depth, left_size, tree_sum};
+use properties::errors::U;
 use properties::exact::Exact;
 
 /// The numbers that a sum's rounding treats apart: the zeros of both signs, the infinities, NaNs
@@ -70,7 +70,7 @@ fn the_depth_is_that_of_the_tree() {
 }
 
 #[test]
-fn special_numbers_sum_as_the_tree_sums_them() {
+fn special_numbers_are_within_the_bound_or_not_finite() {
     let mut random = Random::new(1);
     for n in 0..=40u16 {
         for _ in 0..20 {
@@ -123,42 +123,87 @@ fn many_inputs_are_within_the_bound() {
     let mut output = [0.0; 2];
     tree_sum(&inputs, &mut output);
     let d = f64::from(depth(n));
-    let u = f64::EPSILON / 2.0;
     for (j, &computed) in output.iter().enumerate() {
         let magnitude = Exact::of(inputs.iter().map(|input| input[j].abs())).approximate();
         let mut error = Exact::of(inputs.iter().map(|input| input[j]));
         error.add(-computed);
         let error = error.approximate().abs();
-        let bound = d * u / (1.0 - d * u) * magnitude * (1.0 + 8.0 * u);
+        let bound = d * U / (1.0 - d * U) * magnitude * (1.0 + 8.0 * U);
         assert!(error <= bound, "element {j}: an error of {error:e}, beyond {bound:e}");
     }
 }
 
 #[test]
-fn long_inputs_give_the_same_bits_however_they_are_divided() {
+fn long_inputs_err_as_independent_roundings_do() {
+    // Noise, in one call and in many, whose sums err by what the roundings of the tree's nodes add up to: each of the d levels
+    // rounds sums that together are of the size of the whole, by some 0.39u of it in the root mean square.
     let mut random = Random::new(4);
-    let length = 1 << 16;
-    // Numbers of every size between 2⁻³⁰ and 2³¹, whose sums round at almost every addition, so
-    // that a tree of another shape gives other bits.
-    let inputs: Vec<Vec<f64>> = (0..7)
-        .map(|_| (0..length).map(|_| random.wide(-30, 30)).collect())
-        .collect();
-    let inputs: Vec<&[f64]> = inputs.iter().map(Vec::as_slice).collect();
-    let mut whole = vec![0.0; length];
-    tree_sum(&inputs, &mut whole);
-    let mut parted = vec![0.0; length];
-    let mut start = 0;
-    while start < length {
-        let end = (start + 1 + random.below(300)).min(length);
-        let parts: Vec<&[f64]> = inputs.iter().map(|input| &input[start..end]).collect();
-        tree_sum(&parts, &mut parted[start..end]);
-        start = end;
+    let length = 1 << 14;
+    for n in [2, 3, 7, 16, 33, 100] {
+        let inputs: Vec<Vec<f64>> = (0..n).map(|_| (0..length).map(|_| random.signed()).collect()).collect();
+        let inputs: Vec<&[f64]> = inputs.iter().map(Vec::as_slice).collect();
+        let mut whole = vec![0.0; length];
+        tree_sum(&inputs, &mut whole);
+        let mut parted = vec![0.0; length];
+        let mut start = 0;
+        while start < length {
+            let end = (start + 1 + random.below(300)).min(length);
+            let parts: Vec<&[f64]> = inputs.iter().map(|input| &input[start..end]).collect();
+            tree_sum(&parts, &mut parted[start..end]);
+            start = end;
+        }
+        for (made, how) in [(&whole, "in one call"), (&parted, "divided")] {
+            let (mut errors, mut sums) = (0.0, 0.0);
+            for (j, &computed) in made.iter().enumerate() {
+                let mut error = Exact::of(inputs.iter().map(|input| input[j]));
+                sums += error.approximate() * error.approximate();
+                error.add(-computed);
+                errors += error.approximate() * error.approximate();
+            }
+            let over = (errors / sums).sqrt() / (U * f64::from(depth(n)).sqrt());
+            assert!(over <= 0.5, "{n} inputs {how}: {over} times u√d of the sums' size");
+        }
     }
-    assert!(whole.iter().zip(&parted).all(|(a, b)| a.to_bits() == b.to_bits()));
-    for j in (0..length).step_by(997) {
-        let column: Vec<f64> = inputs.iter().map(|input| input[j]).collect();
-        let expected = ((column[0] + column[1]) + (column[2] + column[3])) + ((column[4] + column[5]) + column[6]);
-        assert_eq!(whole[j].to_bits(), expected.to_bits(), "element {j}");
+}
+
+#[test]
+fn no_input_goes_through_more_roundings_than_the_depth() {
+    // An input of 1 beside others of up to a unit of its last place, all of them multiples of 2⁻⁷²: every addition that the 1
+    // goes through rounds a sum a little above 1, and errs by any amount up to u alike. After D additions the error's root mean
+    // square is u√(D/3), whatever the order, so that it tells D, which is at most the depth. One addition more than the depth
+    // makes it 1.06 times as large at the depth of 8, and the noise of so many sums some 0.5 %.
+    let mut random = Random::new(5);
+    let length = 1 << 14;
+    let unit = 2.0_f64.powi(-72);
+    let ones = vec![1.0; length];
+    for n in [2, 3, 5, 8, 9, 17, 33, 100, 129] {
+        let mut small = || f64::from(u32::try_from(random.below(1 << 20)).expect("20 bits")) * unit;
+        let others: Vec<Vec<f64>> = (0..n).map(|_| (0..length).map(|_| small()).collect()).collect();
+        // Exact, as all sums of the others are, and those of the errors: multiples of the unit below 2⁵³ of it.
+        let sums: Vec<f64> = (0..length).map(|j| others.iter().map(|other| other[j]).sum()).collect();
+        for great in 0..n {
+            let inputs: Vec<&[f64]> = (0..n)
+                .map(|i| if i == great { &ones[..] } else { &others[i][..] })
+                .collect();
+            let mut output = vec![0.0; length];
+            tree_sum(&inputs, &mut output);
+            let squares: f64 = output
+                .iter()
+                .zip(sums.iter().zip(&others[great]))
+                .map(|(&computed, (&all, &own))| {
+                    let error = ((computed - 1.0) - (all - own)) / U;
+                    error * error
+                })
+                .sum();
+            let count = f64::from(u32::try_from(length).expect("a count"));
+            let additions = 3.0 * squares / count;
+            let over = (additions / f64::from(depth(n))).sqrt();
+            assert!(
+                over <= 1.03,
+                "input {great} of {n} errs as after {additions} additions, beyond {}",
+                depth(n)
+            );
+        }
     }
 }
 

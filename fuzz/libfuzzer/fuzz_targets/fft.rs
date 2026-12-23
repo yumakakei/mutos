@@ -8,7 +8,7 @@
 
 //! mutos-kernels' FFT on what libFuzzer makes up: complex and real transforms, forward and
 //! inverse, of any length and of any numbers, NaN, the infinities and the subnormal numbers among
-//! them, planned and run with no panic, the same numbers when run twice, and within their bounds
+//! them, planned and run with no panic, and at every level of instruction set within their bounds
 //! of a reference in double-double where the numbers are finite (`properties::fft`, which the
 //! crate's tests check as well).
 #![no_main]

@@ -25,9 +25,8 @@ use crate::scratch::{Kept, Room, Scratch};
 impl Filter {
     /// Takes as many signals as there are filters, each through its own by the same plan, and writes the outputs of
     /// each to the front of its place in `outputs`. Where the plan's level has kernels for it, up to four signals at
-    /// a time run side by side, which takes less time than one after another. Each signal's outputs lie within
-    /// the same bounds of the exact ones as those of [`Filter::run`], of which their bits may differ, and do not
-    /// depend on how the input is divided. The rules of `flush` apply to the recursive states. It allocates
+    /// a time run side by side, which takes less time than one after another. Each signal's outputs keep the
+    /// bounds of error of those of [`Filter::run`], however the input is divided. The rules of `flush` apply to the recursive states. It allocates
     /// nothing.
     ///
     /// # Panics

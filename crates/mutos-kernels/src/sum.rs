@@ -6,15 +6,13 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The sum of blocks by a binary tree of fixed shape (docs/ALGORITHMS.md §2.7, docs/DESIGN.md
-//! §6.2).
+//! The sum of blocks by a binary tree (docs/ALGORITHMS.md §2.7, docs/DESIGN.md §6.2).
 //!
 //! A mixer sums its inputs element by element by a binary tree whose shape the number of inputs
 //! alone decides, not in the order in which the threads that compute them finish. Each node of the
-//! tree is one addition, of its left subtree's sum and its right subtree's in that order, so that
-//! the sum is the same number however the nodes are scheduled: the engine makes each node a step
-//! that any thread can take once its two children are done, and [`tree_sum`] takes them all in
-//! turn.
+//! tree is one addition, of its left subtree's sum and its right subtree's: the engine makes
+//! each node a step that any thread can take once its two children are done, and [`tree_sum`]
+//! takes them all in turn.
 //!
 //! The tree over n ≥ 2 inputs, in their order, sums the first ⌈n/2⌉ of them ([`left_size`]) in its
 //! left subtree and the rest in its right, each subtree shaped by the same rule. Its depth is
@@ -27,8 +25,8 @@
 use crate::scratch::Scratch;
 
 /// How many elements of each input one pass of [`tree_sum`] takes through the tree: each level of
-/// the tree that a pass is in holds this many partial sums on the stack. It changes no result, as
-/// every element is summed apart from the others.
+/// the tree that a pass is in holds this many partial sums on the stack. Every
+/// element is summed apart from the others.
 const PASS: usize = 512;
 
 /// The number of the first inputs that the left subtree of the tree over `n` inputs sums: ⌈n/2⌉ for
@@ -49,8 +47,8 @@ pub const fn depth(n: usize) -> u32 {
 /// tree's sum of `inputs[i][j]` over every i, the first ⌈n/2⌉ inputs summed in the left subtree and
 /// the rest in the right. With no input, `output` is +0 throughout; with one, a copy of it.
 ///
-/// It allocates nothing, and the result does not depend on how `output` is divided between calls,
-/// as each element is summed apart from the others.
+/// It allocates nothing. Each element is summed apart from the others, so that `output` may be
+/// divided between calls in any way.
 ///
 /// # Panics
 ///

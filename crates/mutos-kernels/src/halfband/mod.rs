@@ -21,7 +21,7 @@
 //! Each stage is a Kaiser-windowed halfband, of linear phase ([`kaiser`]), or an elliptic halfband
 //! of two allpass paths, lighter and of less delay ([`elliptic`]), each designed in double-double
 //! for its own passband and attenuation ([`Specification`]). Running a stage allocates nothing,
-//! and gives the same output however its input is divided ([`Decimator`], [`Interpolator`]).
+//! and its outputs keep their bounds of error however its input is divided ([`Decimator`], [`Interpolator`]).
 
 use std::collections::TryReserveError;
 use std::fmt;
@@ -183,17 +183,6 @@ impl Stage {
     }
 }
 
-/// The order in which a Kaiser-windowed stage sums its terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Order {
-    /// The two inputs that a tap takes added first, for (d + 1)/2 fused steps from the outermost pair to
-    /// the innermost: the portable form's.
-    Pairs,
-    /// Each input by a fused step of its own, d + 1 of them from the oldest to the newest: the kernels',
-    /// which hand each input to all lanes of a vector at once.
-    Inputs,
-}
-
 /// A plan of halfband stages, from stage 1 beside the base rate: their designs, and what the kernels
 /// of its level go by.
 #[derive(Debug)]
@@ -294,16 +283,6 @@ impl Plan {
     #[must_use]
     pub fn level(&self) -> Level {
         self.level
-    }
-
-    /// The order in which a windowed stage, by its place among [`Plan::stages`], sums its terms at the
-    /// plan's level.
-    #[must_use]
-    pub fn order(&self, stage: usize) -> Order {
-        match self.kernels.get(stage) {
-            Some(Laid::Windowed(_)) => Order::Inputs,
-            _ => Order::Pairs,
-        }
     }
 
     /// The stages' designs, from stage 1 beside the base rate.

@@ -6,13 +6,13 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The IIR filters run on any signal (`mutos_kernels::iir`), held to what they promise: the same
-//! numbers however the input is divided and across a snapshot; the operations that their
-//! documentation states, which a plain implementation here mirrors bit for bit; and each section
-//! within an a posteriori bound of the same section in double-double: each rounding of each
-//! operation, at most u of what it rounds, reaches the section's output through a linear response
-//! whose ℓ₁ norm the impulse response of the section's own recursion, injected at that operation,
-//! gives.
+//! The IIR filters run on any signal (`mutos_kernels::iir`), held to what they promise: outputs within their bounds of the
+//! exact recursion, at every level, for one signal and for several, however the input is divided and across a snapshot.
+//!
+//! The exact recursion is that of the plan's coefficients in double-double, and the bounds are a posteriori: each output and
+//! each state of a section is a sum of terms, which errs by at most γ(m) of the sum of their magnitudes in whichever order it
+//! is taken, m the most roundings that a term goes through, and the error reaches the cascade's output by a response that the
+//! recursion itself gives where it is injected there.
 
 use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::design::{Kind, Matched, cookbook, matched};
@@ -20,20 +20,23 @@ use mutos_kernels::iir::prototype::{
     Normalization, bessel, butterworth, chebyshev_i, chebyshev_ii, elliptic, linkwitz_riley,
 };
 use mutos_kernels::iir::transform::{self, Band};
-use mutos_kernels::iir::{Filter, Flush, Nonfinite, Plan, Section, Structure};
+use mutos_kernels::iir::{COEFFICIENTS, Filter, Flush, Nonfinite, Plan, Section, Structure};
 use mutos_kernels::level::Level;
 
-use super::same;
-
-/// u = 2⁻⁵³.
-const U: f64 = f64::EPSILON / 2.0;
+use super::errors::{LARGE, Number, Reach, Reference, Reset, TINY, gamma, variance};
 
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default.
 pub const BELOW: f64 = f64::from_bits((1023 - 500) << 52);
 
-/// The most operations that a section rounds a sample, the state-variable structure's eight; the last of
-/// them is the output's.
-const POINTS: usize = 8;
+/// The places of a section where errors enter: the state-variable structure's x − s₂; the sums that become the states s₁ and
+/// s₂; the output; and direct form I's last output as a state alone, which the rule of `engine.flush_below` changes when the
+/// output is given.
+const PLACES: usize = 5;
+const DIFFERENCE: usize = 0;
+const FIRST: usize = 1;
+const SECOND: usize = 2;
+const OUTPUT: usize = 3;
+const KEPT: usize = 4;
 
 /// Reads bytes from the front, 0 once they run out.
 struct Reader<'a>(&'a [u8]);
@@ -155,14 +158,11 @@ fn take(reader: &mut Reader<'_>, sections: &mut Vec<Section>) -> bool {
 /// bit 6 whether non-finite states are kept. Then come the sections ([`take`]), the threshold,
 /// eight bytes of seed for the divisions of the input, and the numbers, each eight bytes of any
 /// bits. A plan that cannot be made ends the property. Then, at each level of instruction set that the
-/// processor has:
+/// processor has, the outputs lie within their bounds of the exact ones ([`Reference::holds`]):
 ///
-/// - the output of the input in one call is that of the input divided at points that the seed
-///   chooses, and that of a snapshot taken at one of them and restored ([`same`]);
-/// - the output is that of the plain implementation of [`mirror`], bit for bit but NaN, and so is that of
-///   each of several signals that run side by side;
-/// - with no rule for the states, where the numbers are finite and below 2⁴⁰⁰ in size, each section
-///   within [`check`]'s bound of the same section in double-double on the same input.
+/// - of the input in one call, and divided at points that the seed chooses;
+/// - from a snapshot taken at one of them and restored;
+/// - of each of several signals that run side by side, and then go on by themselves.
 pub fn filter(bytes: &[u8]) {
     let mut reader = Reader(bytes);
     let flags = reader.byte();
@@ -198,8 +198,7 @@ pub fn filter(bytes: &[u8]) {
     let Ok(mut plan) = Plan::new(&sections, structure) else {
         return;
     };
-    let (mirrored, _) = mirror(&plan, &numbers, flush);
-    // From two to five signals of the same numbers, each from another place on and round to it.
+    // The numbers, and from two to five signals of them, each from another place on and round to it.
     let count = usize::try_from(seed % 4).expect("a small number") + 2;
     let signals: Vec<Vec<f64>> = (0..count)
         .map(|index| {
@@ -208,21 +207,15 @@ pub fn filter(bytes: &[u8]) {
             signal
         })
         .collect();
-    let others: Vec<Vec<f64>> = signals.iter().map(|signal| mirror(&plan, signal, flush).0).collect();
+    let responses = Responses::new(&plan, numbers.len());
+    let references: Vec<Reference> = signals
+        .iter()
+        .map(|signal| reference(&plan, &responses, signal, flush))
+        .collect();
     for level in Level::available() {
         plan = plan.at(level).expect("a plan at the level");
-        running(&plan, &numbers, flush, seed, &mirrored);
-        side_by_side(&plan, &signals, flush, seed, &others);
-    }
-    if numbers.iter().all(|x| x.abs() < 2.0_f64.powi(400)) {
-        let none = Flush {
-            below: 0.0,
-            nonfinite: Nonfinite::Keep,
-        };
-        let (_, runs) = mirror(&plan, &numbers, none);
-        for (index, run) in runs.iter().enumerate() {
-            check(&plan, index, run);
-        }
+        running(&plan, &numbers, flush, seed, &references[0]);
+        side_by_side(&plan, &signals, flush, seed, &references);
     }
 }
 
@@ -241,15 +234,13 @@ fn cuts(seed: u64, length: usize) -> Vec<usize> {
     points
 }
 
-/// The promises of running several signals side by side, whose outputs by the plain implementation, in the order
-/// of whose operations every level takes its own, are `mirrored`: each signal's outputs, of the input divided
-/// at points that the seed chooses, and the filters' states, by which each goes on alone.
-fn side_by_side(plan: &Plan, signals: &[Vec<f64>], flush: Flush, seed: u64, mirrored: &[Vec<f64>]) {
+/// The promises of running several signals side by side, the input divided at points that the seed chooses, the last part of
+/// it by each filter alone.
+fn side_by_side(plan: &Plan, signals: &[Vec<f64>], flush: Flush, seed: u64, references: &[Reference]) {
     let length = signals[0].len();
     let mut filters: Vec<Filter> = signals.iter().map(|_| Filter::new(plan).expect("a filter")).collect();
     let mut outputs = vec![vec![0.0; length]; signals.len()];
     let points = cuts(seed, length);
-    // The last part by each filter alone.
     let last = points.len() - 2;
     for (index, pair) in points.windows(2).enumerate() {
         let part = pair[0]..pair[1];
@@ -263,17 +254,17 @@ fn side_by_side(plan: &Plan, signals: &[Vec<f64>], flush: Flush, seed: u64, mirr
             }
         }
     }
-    for (output, mirrored) in outputs.iter().zip(mirrored) {
-        agree("beside others", output, mirrored);
+    for (index, (output, reference)) in outputs.iter().zip(references).enumerate() {
+        reference.holds(format_args!("signal {index} beside others, {}", form(plan)), 0, output);
     }
 }
 
-/// The promises of running a plan's filter on these numbers, whose outputs by the plain implementation are
-/// `mirrored`.
-fn running(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64, mirrored: &[f64]) {
+/// The promises of running a plan's filter on these numbers.
+fn running(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64, reference: &Reference) {
     let mut filter = Filter::new(plan).expect("a filter");
     let mut whole = vec![0.0; numbers.len()];
     filter.run(plan, numbers, &mut whole, flush);
+    reference.holds(format_args!("in one call, {}", form(plan)), 0, &whole);
     // Divided, with a snapshot at the second cut.
     let points = cuts(seed, numbers.len());
     let mut fresh = Filter::new(plan).expect("a filter");
@@ -285,237 +276,370 @@ fn running(plan: &Plan, numbers: &[f64], flush: Flush, seed: u64, mirrored: &[f6
         }
         fresh.run(plan, &numbers[pair[0]..pair[1]], &mut parts[pair[0]..pair[1]], flush);
     }
-    agree("divided", &whole, &parts);
+    reference.holds(format_args!("divided, {}", form(plan)), 0, &parts);
     if let Some((snapshot, at)) = snapshot {
         let mut restored = Filter::new(plan).expect("a filter");
         restored.copy_from(&snapshot);
         let mut out = vec![0.0; numbers.len() - at];
         restored.run(plan, &numbers[at..], &mut out, flush);
-        agree("from a snapshot", &whole[at..], &out);
-    }
-    agree("mirrored", &whole, mirrored);
-}
-
-/// Panics unless two outputs are the same numbers ([`same`]).
-fn agree(what: &str, a: &[f64], b: &[f64]) {
-    assert_eq!(a.len(), b.len(), "{what}: the same count of outputs");
-    for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
-        assert!(same(x, y), "{what}: output {i} is {x:e} against {y:e}");
+        reference.holds(format_args!("from a snapshot, {}", form(plan)), at, &out);
     }
 }
 
-/// One section's input, its output, and the largest magnitude that each of its roundings rounded.
-pub type Run = (Vec<f64>, Vec<f64>, [f64; POINTS]);
-
-/// The filter's output by a plain implementation, a section at a time over the whole input, in the
-/// operations that the documentation of `Filter` states, the rules applied alike; and each
-/// section's [`Run`].
-#[must_use]
-pub fn mirror(plan: &Plan, numbers: &[f64], flush: Flush) -> (Vec<f64>, Vec<Run>) {
-    let mut signal = numbers.to_vec();
-    let mut runs = Vec::new();
-    for index in 0..plan.sections().len() {
-        let mut sizes = [0.0_f64; POINTS];
-        let mut states = [0.0_f64; 4];
-        let output: Vec<f64> = signal
-            .iter()
-            .map(|&x| {
-                let values = step(plan, index, &mut states, x, flush);
-                for (size, value) in sizes.iter_mut().zip(&values) {
-                    *size = size.max(value.abs());
-                }
-                values[POINTS - 1]
-            })
-            .collect();
-        runs.push((signal, output.clone(), sizes));
-        signal = output;
-    }
-    (signal, runs)
+/// What a plan runs, for a message.
+pub fn form(plan: &Plan) -> String {
+    format!(
+        "{:?} of {} sections at {}",
+        plan.structure(),
+        plan.sections().len(),
+        plan.level().name()
+    )
 }
 
-/// The rules applied to one state, which leave a 0 of either sign as it is.
-fn apply(flush: Flush, state: f64) -> f64 {
-    if !state.is_finite() {
-        if flush.nonfinite == Nonfinite::Zero { 0.0 } else { state }
-    } else if state.abs() < flush.below && state != 0.0 {
-        0.0
-    } else {
-        state
-    }
-}
-
-/// One sample of one section in binary64: the values that its roundings round, in order, the output
-/// last, 0 for those its structure does not have.
+/// One sample of one section: its output, and the states after it, before the rules. `errors` are added to the sums at their
+/// places as they are formed.
 #[expect(
     clippy::many_single_char_names,
-    reason = "the names of the operations that the documentation of Filter states"
+    reason = "the names of the recursions that the documentation of Filter states"
 )]
-fn step(plan: &Plan, index: usize, states: &mut [f64; 4], x: f64, flush: Flush) -> [f64; POINTS] {
-    let mut values = [0.0; POINTS];
-    let coefficients = plan.coefficients()[index];
-    match plan.structure() {
-        Structure::DirectI => {
-            let ([b0, b1, b2, a1, a2, ..], [x1, x2, y1, y2]) = (coefficients, *states);
-            let t1 = b2 * x2;
-            let t2 = b1.mul_add(x1, t1);
-            let t3 = b0.mul_add(x, t2);
-            let t4 = (-a2).mul_add(y2, t3);
-            let y = (-a1).mul_add(y1, t4);
-            *states = [x, x1, apply(flush, y), y1];
-            values[..4].copy_from_slice(&[t1, t2, t3, t4]);
-            values[POINTS - 1] = y;
-        }
-        Structure::TransposedII => {
-            let ([b0, e1, e2, a1, a2, ..], [s1, s2, ..]) = (coefficients, *states);
-            let y = b0.mul_add(x, s1);
-            let t1 = e1.mul_add(x, s2);
-            let first = (-a1).mul_add(s1, t1);
-            let t2 = e2 * x;
-            let second = (-a2).mul_add(s1, t2);
-            *states = [apply(flush, first), apply(flush, second), 0.0, 0.0];
-            values[..4].copy_from_slice(&[t1, first, t2, second]);
-            values[POINTS - 1] = y;
-        }
-        Structure::StateVariable => {
-            let ([b0, n1, n2, h, q, p, d], [s1, s2, ..]) = (coefficients, *states);
-            let v = x - s2;
-            let t1 = n2 * s2;
-            let t2 = n1.mul_add(s1, t1);
-            let y = b0.mul_add(x, t2);
-            let t3 = (-d).mul_add(s1, s1);
-            let first = h.mul_add(v, t3);
-            let t4 = q.mul_add(s1, s2);
-            let second = p.mul_add(v, t4);
-            *states = [apply(flush, first), apply(flush, second), 0.0, 0.0];
-            values = [v, t1, t2, t3, first, t4, second, y];
-        }
-    }
-    values
-}
-
-/// One sample of one section in double-double with no rounding but the double-double's, with
-/// `inject` added to the value of each rounding point as it is formed; the output.
-#[expect(
-    clippy::many_single_char_names,
-    reason = "the names of the operations that the documentation of Filter states"
-)]
-fn exact(
-    plan: &Plan,
-    index: usize,
-    states: &mut [DoubleDouble; 4],
-    x: DoubleDouble,
-    inject: &[f64; POINTS],
-) -> DoubleDouble {
-    let at = |i: usize, v: DoubleDouble| v + DoubleDouble::from_f64(inject[i]);
-    let coefficients = plan.coefficients()[index];
-    match plan.structure() {
-        Structure::DirectI => {
-            let ([b0, b1, b2, a1, a2, ..], [x1, x2, y1, y2]) = (coefficients, *states);
-            let t1 = at(0, x2.mul_f64(b2));
-            let t2 = at(1, t1 + x1.mul_f64(b1));
-            let t3 = at(2, t2 + x.mul_f64(b0));
-            let t4 = at(3, t3 - y2.mul_f64(a2));
-            let y = at(POINTS - 1, t4 - y1.mul_f64(a1));
-            *states = [x, x1, y, y1];
-            y
-        }
-        Structure::TransposedII => {
-            let ([b0, e1, e2, a1, a2, ..], [s1, s2, ..]) = (coefficients, *states);
-            let y = at(POINTS - 1, s1 + x.mul_f64(b0));
-            let t1 = at(0, s2 + x.mul_f64(e1));
-            let first = at(1, t1 - s1.mul_f64(a1));
-            let t2 = at(2, x.mul_f64(e2));
-            let second = at(3, t2 - s1.mul_f64(a2));
-            *states = [first, second, states[2], states[3]];
-            y
-        }
-        Structure::StateVariable => {
-            let ([b0, n1, n2, h, q, p, d], [s1, s2, ..]) = (coefficients, *states);
-            let v = at(0, x - s2);
-            let t1 = at(1, s2.mul_f64(n2));
-            let t2 = at(2, t1 + s1.mul_f64(n1));
-            let y = at(POINTS - 1, t2 + x.mul_f64(b0));
-            let t3 = at(3, s1 - s1.mul_f64(d));
-            let first = at(4, t3 + v.mul_f64(h));
-            let t4 = at(5, s2 + s1.mul_f64(q));
-            let second = at(6, t4 + v.mul_f64(p));
-            *states = [first, second, states[2], states[3]];
-            y
-        }
-    }
-}
-
-/// The rounding points of a structure, those together whose errors reach the output by one response, but for
-/// a sample's delay.
-fn responses(structure: Structure) -> &'static [&'static [usize]] {
+fn step<N: Number>(
+    structure: Structure,
+    coefficients: &[f64; COEFFICIENTS],
+    states: &mut [N; 4],
+    x: N,
+    errors: &[f64; PLACES],
+) -> N {
+    let error = |place: usize| N::of(errors[place]);
     match structure {
-        // Every term of the output's sum goes through the recursion as the output does.
-        Structure::DirectI => &[&[7, 0, 1, 2, 3]],
-        Structure::TransposedII => &[&[1, 0], &[3, 2], &[7]],
-        Structure::StateVariable => &[&[0], &[4, 3], &[6, 5], &[7, 1, 2]],
+        Structure::DirectI => {
+            let (&[b0, b1, b2, a1, a2, ..], [x1, x2, y1, y2]) = (coefficients, *states);
+            let y = x.times(b0) + x1.times(b1) + x2.times(b2) - y1.times(a1) - y2.times(a2) + error(OUTPUT);
+            *states = [x, x1, y + error(KEPT), y1];
+            y
+        }
+        Structure::TransposedII => {
+            let (&[b0, e1, e2, a1, a2, ..], [s1, s2, ..]) = (coefficients, *states);
+            let first = s2 + x.times(e1) - s1.times(a1) + error(FIRST);
+            let second = x.times(e2) - s1.times(a2) + error(SECOND);
+            *states = [first, second, N::of(0.0), N::of(0.0)];
+            s1 + x.times(b0) + error(OUTPUT)
+        }
+        Structure::StateVariable => {
+            let (&[b0, n1, n2, h, q, p, d], [s1, s2, ..]) = (coefficients, *states);
+            let v = x - s2 + error(DIFFERENCE);
+            let first = s1 - s1.times(d) + v.times(h) + error(FIRST);
+            let second = s2 + s1.times(q) + v.times(p) + error(SECOND);
+            *states = [first, second, N::of(0.0), N::of(0.0)];
+            x.times(b0) + s1.times(n1) + s2.times(n2) + error(OUTPUT)
+        }
     }
 }
 
-/// The ℓ₁ norm of the response of a section's output to a unit injected at its rounding point
-/// `point` at the first sample, its input 0: its impulse response, until it has stayed below 2⁻⁸⁰
-/// for a thousand samples, raised by 2 % for what that leaves and the sum's roundings; `None` where
-/// it has not within 2¹⁴ samples.
-fn norm(plan: &Plan, index: usize, point: usize) -> Option<f64> {
-    let zero = DoubleDouble::from_f64(0.0);
-    let mut states = [zero; 4];
-    let (mut total, mut quiet) = (0.0_f64, 0);
-    for n in 0..(1 << 14) {
-        let mut inject = [0.0; POINTS];
-        if n == 0 {
-            inject[point] = 1.0;
-        }
-        let y = exact(plan, index, &mut states, zero, &inject).hi;
-        total += y.abs();
-        let settled = y.abs() < 2.0_f64.powi(-80) && states.iter().all(|s| s.hi.abs() < 2.0_f64.powi(-80));
-        quiet = if settled { quiet + 1 } else { 0 };
-        if quiet > 1000 {
-            return Some(total * 1.02);
-        }
+/// The most roundings that a term of the sum at each place goes through, in whichever order it is taken and whether or not its
+/// product is rounded by itself: as many as it has terms, the state-variable structure's x − s₂ taken apart.
+fn roundings(structure: Structure) -> [u32; PLACES] {
+    match structure {
+        Structure::DirectI => [0, 0, 0, 5, 0],
+        Structure::TransposedII => [0, 3, 2, 2, 0],
+        Structure::StateVariable => [0, 4, 4, 3, 0],
     }
-    None
 }
 
-/// Panics unless section `index`'s output on its input lies within its bound of the same section in
-/// double-double: the sum over its rounding points of the ℓ₁ norm ([`norm`]) of their response
-/// ([`responses`]) times u times the largest magnitude rounded there and 2⁻¹⁰⁷⁴ for a rounding below
-/// the normal numbers, raised by 2⁻²⁰ of itself and by 2⁻⁸⁰ of the largest output for the
-/// double-double's own roundings. Sections whose norms do not settle within 2¹⁴ samples, poles that
-/// near the unit circle or beyond it, and those whose values pass binary64, are left out.
-pub fn check(plan: &Plan, index: usize, run: &Run) {
-    let (input, output, sizes) = run;
-    // An earlier section of coefficients of any bits may have carried the signal beyond binary64,
-    // where no bound holds; f64::max would pass over a NaN among the magnitudes.
-    if !input.iter().chain(output).chain(sizes).all(|v| v.is_finite()) {
-        return;
-    }
-    let mut bound = 0.0_f64;
-    for points in responses(plan.structure()) {
-        let Some(gain) = norm(plan, index, points[0]) else {
-            return;
+/// Of one sample of a section, before it is taken: the sum of the magnitudes of the terms at each place, and the variance of
+/// what is rounded there in the order that the documentation of `Filter` states, no unit of a last place being below `least`;
+/// `None` where a sum of finite numbers passes [`LARGE`].
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the names of the recursions that the documentation of Filter states"
+)]
+fn sizes(
+    structure: Structure,
+    coefficients: &[f64; COEFFICIENTS],
+    states: &[DoubleDouble; 4],
+    x: DoubleDouble,
+    least: f64,
+) -> Option<([f64; PLACES], [f64; PLACES])> {
+    let x = x.hi;
+    let states = states.map(|state| state.hi);
+    // The terms of a sum, each a coefficient and what it is multiplied by, and what is rounded as they are added in turn: the
+    // first product, where it is one, and every sum.
+    let of = |terms: &[(f64, f64)]| {
+        let (mut most, mut sum, mut variances) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for &(coefficient, number) in terms {
+            let term = coefficient * number;
+            most += term.abs();
+            sum += term;
+            if sum - number != 0.0 {
+                variances += variance(sum, least);
+            }
+        }
+        let finite = terms.iter().all(|(_, number)| number.is_finite());
+        (!finite || most <= LARGE).then_some((most, variances))
+    };
+    let nothing = (0.0, 0.0);
+    let places = match structure {
+        Structure::DirectI => {
+            let (&[b0, b1, b2, a1, a2, ..], [x1, x2, y1, y2]) = (coefficients, states);
+            let y = of(&[(b2, x2), (b1, x1), (b0, x), (-a2, y2), (-a1, y1)])?;
+            [nothing, nothing, nothing, y, nothing]
+        }
+        Structure::TransposedII => {
+            let (&[b0, e1, e2, a1, a2, ..], [s1, s2, ..]) = (coefficients, states);
+            let first = of(&[(1.0, s2), (e1, x), (-a1, s1)])?;
+            [
+                nothing,
+                first,
+                of(&[(e2, x), (-a2, s1)])?,
+                of(&[(1.0, s1), (b0, x)])?,
+                nothing,
+            ]
+        }
+        Structure::StateVariable => {
+            let (&[b0, n1, n2, h, q, p, d], [s1, s2, ..]) = (coefficients, states);
+            let v = of(&[(1.0, x), (-1.0, s2)])?;
+            // The magnitudes for any order, x − s₂ taken apart, and the roundings of that of the documentation.
+            let state = |own: f64, by: f64, factor: f64| {
+                let (most, _) = of(&[(1.0, own), (by, s1), (factor, x), (-factor, s2)])?;
+                Some((most, of(&[(1.0, own), (by, s1), (factor, x - s2)])?.1))
+            };
+            let y = of(&[(n2, s2), (n1, s1), (b0, x)])?;
+            [v, state(s1, -d, h)?, state(s2, q, p)?, y, nothing]
+        }
+    };
+    Some((places.map(|(most, _)| most), places.map(|(_, variances)| variances)))
+}
+
+/// How an error at each place of each section of a plan reaches the cascade's output within a run of some length.
+#[derive(Debug)]
+pub struct Responses(Vec<[Reach; PLACES]>);
+
+impl Responses {
+    #[must_use]
+    pub fn new(plan: &Plan, length: usize) -> Self {
+        let count = plan.sections().len();
+        let taken: &[usize] = match plan.structure() {
+            Structure::DirectI => &[OUTPUT, KEPT],
+            Structure::TransposedII => &[FIRST, SECOND, OUTPUT],
+            Structure::StateVariable => &[DIFFERENCE, FIRST, SECOND, OUTPUT],
         };
-        for &point in *points {
-            bound = gain.mul_add(U.mul_add(sizes[point], f64::from_bits(1)), bound);
+        let of = |section: usize| {
+            let mut reaches = [Reach::default(); PLACES];
+            for &place in taken {
+                let mut states = vec![[0.0; 4]; count - section];
+                reaches[place] = Reach::of(length, |n| {
+                    let mut value = 0.0;
+                    for (index, states) in states.iter_mut().enumerate() {
+                        let mut errors = [0.0; PLACES];
+                        if n == 0 && index == 0 {
+                            errors[place] = 1.0;
+                        }
+                        let coefficients = &plan.coefficients()[section + index];
+                        value = step(plan.structure(), coefficients, states, value, &errors);
+                    }
+                    let kept = states
+                        .iter()
+                        .flatten()
+                        .fold(0.0_f64, |most, state| most.max(state.abs()));
+                    (value, kept)
+                });
+            }
+            reaches
+        };
+        Self((0..count).map(of).collect())
+    }
+}
+
+/// The exact run of a plan's cascade from rest over this input, and the bounds of the error of any form of it, by the plan's
+/// `responses` over at least as many samples.
+///
+/// The rule for states that are not finite applies as the plan's filter applies it. That of `engine.flush_below` does not, as
+/// what it takes away is an error of the filter's, of less than the threshold wherever and whenever it sets a state to 0.
+/// Numbers so small that binary64 holds few of their digits are taken 2⁶⁰⁰ times as large, exactly.
+#[must_use]
+pub fn reference(plan: &Plan, responses: &Responses, input: &[f64], flush: Flush) -> Reference {
+    let mut states = vec![[DoubleDouble::from_f64(0.0); 4]; plan.sections().len()];
+    let largest = input
+        .iter()
+        .filter(|x| x.is_finite())
+        .fold(0.0_f64, |most, x| most.max(x.abs()));
+    let up = if largest > 0.0 && largest < 2.0_f64.powi(-600) {
+        600
+    } else {
+        0
+    };
+    let scale = 2.0_f64.powi(up);
+    let input: Vec<DoubleDouble> = input.iter().map(|&x| DoubleDouble::from_f64(x * scale)).collect();
+    let mut made = from_states(plan, responses, &mut states, input, flush, scale);
+    if up > 0 {
+        for y in &mut made.outputs {
+            *y = y.scaled(-up);
+        }
+        (made.worst, made.usual) = (made.worst / scale, made.usual / scale);
+    }
+    // What the scaling back rounds.
+    made.worst += TINY;
+    made
+}
+
+/// [`reference`] from these states on, which are those after the input then, all numbers `scale` times as large.
+pub fn from_states(
+    plan: &Plan,
+    responses: &Responses,
+    states: &mut [[DoubleDouble; 4]],
+    input: Vec<DoubleDouble>,
+    flush: Flush,
+    scale: f64,
+) -> Reference {
+    let structure = plan.structure();
+    let least = TINY * scale;
+    let below = if flush.below > 0.0 { flush.below * scale } else { 0.0 };
+    // The states that the rules concern, and the places where the rule of `engine.flush_below` changes them.
+    let ruled: &[(usize, usize)] = match structure {
+        Structure::DirectI => &[(2, KEPT)],
+        Structure::TransposedII | Structure::StateVariable => &[(0, FIRST), (1, SECOND)],
+    };
+    // Only a number that is not finite sets a state to 0.
+    let finite = input.iter().chain(states.as_flattened()).all(|x| x.hi.is_finite());
+    let mut passages = (!finite && flush.nonfinite == Nonfinite::Zero).then(Vec::new);
+    let (mut signal, mut worst, mut squares) = (input, 0.0_f64, 0.0_f64);
+    for (index, states) in states.iter_mut().enumerate() {
+        let coefficients = &plan.coefficients()[index];
+        let (mut most, mut variances) = ([0.0_f64; PLACES], [0.0_f64; PLACES]);
+        let (mut known, mut samples) = (signal.len(), Vec::new());
+        // What a sum at a place errs by at most, by the magnitudes of its terms.
+        let error = |place: usize, terms: f64| {
+            let roundings = roundings(structure)[place];
+            gamma(roundings).mul_add(terms, f64::from(roundings) * least)
+        };
+        for (n, value) in signal.iter_mut().enumerate() {
+            let Some((terms, rounded)) = sizes(structure, coefficients, states, *value, least) else {
+                known = n;
+                break;
+            };
+            for place in 0..PLACES {
+                // A NaN among the terms leaves the most as it is: nothing is within a bound of what goes by it.
+                most[place] = most[place].max(terms[place]);
+                variances[place] += if rounded[place].is_finite() {
+                    rounded[place]
+                } else {
+                    0.0
+                };
+            }
+            *value = step(structure, coefficients, states, *value, &[0.0; PLACES]);
+            let mut zeroed = [false; 4];
+            for &(state, _) in ruled {
+                if flush.nonfinite == Nonfinite::Zero && !states[state].hi.is_finite() {
+                    states[state] = DoubleDouble::from_f64(0.0);
+                    zeroed[state] = true;
+                }
+            }
+            if passages.is_some() {
+                let mut errors = std::array::from_fn(|place| error(place, terms[place]));
+                for &(_, place) in ruled {
+                    errors[place] += below;
+                }
+                samples.push(Sample { errors, zeroed });
+            }
+        }
+        signal.truncate(known);
+        if let Some(passages) = &mut passages {
+            passages.push(Passage {
+                coefficients: *coefficients,
+                samples,
+            });
+        }
+        let count = f64::from(u32::try_from(known.max(1)).expect("a count of samples"));
+        for (place, reach) in responses.0[index].iter().enumerate() {
+            worst = reach.worst.mul_add(error(place, most[place]), worst);
+            squares = reach.squares.mul_add(variances[place] / count, squares);
+        }
+        for &(_, place) in ruled {
+            worst = responses.0[index][place].worst.mul_add(below, worst);
         }
     }
-    let mut states = [DoubleDouble::from_f64(0.0); 4];
-    let largest = output.iter().fold(0.0_f64, |m, y| m.max(y.abs()));
-    let bound = bound * (1.0 + 2.0_f64.powi(-20)) + 2.0_f64.powi(-80) * largest;
-    // Coefficients of any bits may carry a section's values beyond binary64, where it has no bound.
-    if !bound.is_finite() || !largest.is_finite() {
-        return;
+    // An infinite threshold, or a response beyond binary64, bounds nothing, whatever it is multiplied by.
+    let worst = if worst.is_nan() { f64::INFINITY } else { worst };
+    Reference {
+        outputs: signal,
+        // The magnitudes are those of the exact terms, and the double-double's own roundings some u² of them.
+        worst: worst * (1.0 + 2.0_f64.powi(-20)),
+        usual: squares.sqrt(),
+        reset: passages.map(|sections| -> Box<dyn Reset> {
+            Box::new(Passages {
+                structure,
+                sections,
+                scale,
+            })
+        }),
     }
-    for (n, (&x, &got)) in input.iter().zip(output).enumerate() {
-        let want = exact(plan, index, &mut states, DoubleDouble::from_f64(x), &[0.0; POINTS]);
-        let error = (DoubleDouble::from_f64(got) - want).hi.abs();
-        assert!(
-            error <= bound,
-            "section {index} ({:?}) output {n}: {got:e} errs by {error:e} beyond {bound:e}",
-            plan.structure()
-        );
+}
+
+/// One sample of one section of a run: what the sum at each place errs by at most, with what the rule of `engine.flush_below`
+/// takes away there, and the states that the rule of `engine.nonfinite_state` sets to 0 after it.
+#[derive(Debug)]
+struct Sample {
+    errors: [f64; PLACES],
+    zeroed: [bool; 4],
+}
+
+/// The samples of one section of a run.
+#[derive(Debug)]
+struct Passage {
+    coefficients: [f64; COEFFICIENTS],
+    samples: Vec<Sample>,
+}
+
+/// The sections of a run some of whose states were set to 0, on numbers `scale` times as large as its signal's.
+#[derive(Debug)]
+struct Passages {
+    structure: Structure,
+    sections: Vec<Passage>,
+    scale: f64,
+}
+
+impl Reset for Passages {
+    /// Goes back in time through the sections from the last one on, with the weights that an error of each output, of each state
+    /// and at each place has in the output asked for: those of a step's results, times the step's matrix.
+    fn bound(&self, output: usize) -> f64 {
+        let mut weights = vec![0.0_f64; output + 1];
+        weights[output] = 1.0;
+        let mut worst = 0.0_f64;
+        for section in self.sections.iter().rev() {
+            // What a step makes of 1 as each of its states, as its input and as the error at each place: its states and its output.
+            let columns: [[f64; 5]; 5 + PLACES] = std::array::from_fn(|from| {
+                let one = |place: usize| if place == from { 1.0 } else { 0.0 };
+                let (mut states, errors) = (std::array::from_fn(one), std::array::from_fn(|place| one(5 + place)));
+                let y = step(self.structure, &section.coefficients, &mut states, one(4), &errors);
+                let [first, second, third, fourth] = states;
+                [first, second, third, fourth, y]
+            });
+            let mut later = [0.0; 4];
+            for (weight, sample) in weights.iter_mut().zip(&section.samples).rev() {
+                for (state, zeroed) in later.iter_mut().zip(sample.zeroed) {
+                    if zeroed {
+                        *state = 0.0;
+                    }
+                }
+                let [first, second, third, fourth] = later;
+                let made = [first, second, third, fourth, *weight];
+                let of = |from: usize| -> f64 {
+                    columns[from]
+                        .iter()
+                        .zip(made)
+                        .map(|(entry, weight)| entry * weight)
+                        .sum()
+                };
+                for (place, &error) in sample.errors.iter().enumerate() {
+                    let reach = of(5 + place).abs();
+                    // An output that is finite goes by no number that is not.
+                    if reach > 0.0 {
+                        worst = reach.mul_add(error, worst);
+                    }
+                }
+                *weight = of(4);
+                later = std::array::from_fn(of);
+            }
+        }
+        worst / self.scale * (1.0 + 2.0_f64.powi(-20)) + TINY
     }
 }

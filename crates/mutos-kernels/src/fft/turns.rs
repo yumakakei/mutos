@@ -15,7 +15,7 @@
 //! symmetries take them to the angle's. Every value is within about 2⁻¹⁰⁰ of itself relatively, so
 //! that rounded once to binary64 it is the nearest binary64 but where the exact value lies within
 //! that of the midpoint between two, and errs by at most u·(1 + 2⁻⁴⁰) of itself, u = 2⁻⁵³: libm,
-//! whose accuracy differs among systems, takes no part, and a plan holds the same bits everywhere.
+//! whose accuracy differs among systems, takes no part.
 
 use std::collections::TryReserveError;
 

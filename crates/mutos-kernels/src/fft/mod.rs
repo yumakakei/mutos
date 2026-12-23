@@ -18,7 +18,7 @@
 //! A plan is made once, off the audio thread, and is a function of its length alone (docs/
 //! ALGORITHMS.md §1): its factorization into radices, or Bluestein's algorithm where the length has
 //! large prime factors, chosen by a fixed count of operations and never by measuring time, and its
-//! twiddles, computed in double-double and rounded once (`turns`), the same bits on every system.
+//! twiddles, computed in double-double and rounded once (`turns`).
 //! Running a plan allocates nothing: the caller hands it a scratch buffer of
 //! [`ComplexFft::scratch_length`] numbers, so that one read-only plan can serve several nodes.
 //!
@@ -167,8 +167,8 @@ impl ComplexFft {
         Ok(plan.at(Level::best()))
     }
 
-    /// The plan of the same transform for another level of instruction set, which gives the same bits, as every level takes
-    /// the same operations.
+    /// The plan of the same transform for another level of instruction set, whose transforms keep the same bounds of error
+    /// ([`ComplexFft::error_bound`]).
     #[must_use]
     pub fn at(mut self, level: Level) -> Self {
         match &mut self.form {

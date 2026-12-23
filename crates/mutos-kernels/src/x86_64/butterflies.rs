@@ -7,8 +7,8 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The macros of the kernels of the complex transform's stages, whose numbers lie in blocks of 8 real parts and 8
-//! imaginary parts: a block is two vectors of 512 bits, or four of 256. On every lane they take the operations of the
-//! butterflies in `fft::stages`, which say what each one makes, and so give the same bits.
+//! imaginary parts: a block is two vectors of 512 bits, or four of 256. They make what the butterflies in
+//! `fft::stages` say.
 //!
 //! What the compiler makes of those takes twice as many instructions for a block: it holds the numbers of a butterfly in
 //! memory rather than in registers, and calls a function for the places of its blocks. Here the numbers of a butterfly

@@ -6,10 +6,10 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Running the halfband stages: the property that the fuzz target checks, on bytes at random and on
-//! plans and signals made for it; the stages' impulse responses; long runs within their bounds of
-//! double-double; the rules for the recursive states; and running and restoring without
-//! allocating.
+//! Running the halfband stages: the property that the fuzz target checks, on bytes at random and on plans and signals made for
+//! it; the stages' impulse responses; the errors of long runs, of blocks of every length and of several signals at once, at
+//! every level, against the exact stages in double-double; the rules for the recursive states; and running and restoring
+//! without allocating.
 
 mod common;
 mod properties;
@@ -21,10 +21,10 @@ use mutos_kernels::halfband::{
     ATTESTED, Decimator, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, kaiser, specifications,
 };
 use mutos_kernels::level::Level;
+use properties::errors::{ROOM, Reference};
 use properties::resample::{
-    BELOW, LONGEST, RISE_ABOVE, RISE_BELOW, check, halfband, halfband_input, long, mirror_decimate, mirror_interpolate,
+    BELOW, Gains, LONGEST, RISE_ABOVE, RISE_BELOW, Way, form, halfband, halfband_input, long, reference,
 };
-use properties::same;
 
 /// The usual rules: states below 2⁻⁵⁰⁰ and non-finite ones set to 0.
 const USUAL: Flush = Flush {
@@ -48,6 +48,58 @@ fn at_each_level(mut plan: Plan, test: impl Fn(&Plan)) {
         plan = plan.at(level).expect("the plan at a level");
         test(&plan);
     }
+}
+
+/// The exact runs of a plan over signals of one length both ways, and the bounds of their errors at every level.
+fn references(plan: &Plan, signals: &[Vec<f64>], flush: Flush) -> [Vec<Reference>; 2] {
+    [Way::Down, Way::Up].map(|way| {
+        let gains = Gains::new(plan, way, signals[0].len());
+        let each = signals.iter().map(|signal| reference(plan, way, &gains, signal, flush));
+        each.collect()
+    })
+}
+
+/// Several signals through decimators at once, in blocks of a length, and through interpolators: the outputs of each.
+fn both_ways(plan: &Plan, signals: &[Vec<f64>], block: usize, flush: Flush) -> [Vec<Vec<f64>>; 2] {
+    let factor = 1_usize << plan.stages().len();
+    let mut decimators: Vec<Decimator> = signals
+        .iter()
+        .map(|_| Decimator::new(plan).expect("a decimator"))
+        .collect();
+    let mut interpolators: Vec<Interpolator> = signals
+        .iter()
+        .map(|_| Interpolator::new(plan).expect("an interpolator"))
+        .collect();
+    let (mut down, mut up) = (vec![Vec::new(); signals.len()], vec![Vec::new(); signals.len()]);
+    for from in (0..signals[0].len()).step_by(block) {
+        let taken = block.min(signals[0].len() - from);
+        let inputs: Vec<&[f64]> = signals.iter().map(|signal| &signal[from..][..taken]).collect();
+        // The outputs of all signals in one piece of memory, with marks around it.
+        let count = decimators[0].outputs(taken);
+        let made = within(signals.len() * count, |memory| {
+            let mut places: Vec<&mut [f64]> = memory.chunks_mut(count.max(1)).collect();
+            places.resize_with(signals.len(), Default::default);
+            assert_eq!(
+                Decimator::run_all(&mut decimators, plan, &inputs, &mut places, flush),
+                count
+            );
+        });
+        for (index, down) in down.iter_mut().enumerate() {
+            down.extend_from_slice(&made[index * count..][..count]);
+        }
+        let count = factor * taken;
+        let made = within(signals.len() * count, |memory| {
+            let mut places: Vec<&mut [f64]> = memory.chunks_mut(count).collect();
+            assert_eq!(
+                Interpolator::run_all(&mut interpolators, plan, &inputs, &mut places, flush),
+                count
+            );
+        });
+        for (up, made) in up.iter_mut().zip(made.chunks(count)) {
+            up.extend_from_slice(made);
+        }
+    }
+    [down, up]
 }
 
 #[test]
@@ -184,53 +236,58 @@ fn impulse_responses_show_the_stages() {
 }
 
 #[test]
-fn long_runs_lie_within_their_bounds() {
+fn long_runs_err_as_independent_roundings_do() {
+    // Noise of the usual size, near the subnormal numbers and far above 1, through designs of every kind and of as many
+    // sections as the kernels take in one pass and in two, by one signal and by several.
     let mut random = Random::new(41);
-    let plans = [
-        plan(1, 19845.0 / 44100.0, 150.0, Kind::Elliptic),
-        plan(1, 0.45, 150.0, Kind::Windowed),
-        plan(2, 0.45, 150.0, Kind::Elliptic),
-        plan(2, 0.4, 120.0, Kind::Windowed),
-        Plan::new(&[
-            Specification {
-                kind: Kind::Windowed,
-                passband: 0.225,
-                attenuation: 150.0,
-            },
-            Specification {
-                kind: Kind::Elliptic,
-                passband: 0.1125,
-                attenuation: 150.0,
-            },
-        ])
-        .expect("a plan"),
-    ];
-    let noise: Vec<f64> = (0..6000).map(|_| random.signed()).collect();
-    let within = |plan: &Plan| {
-        for scale in [1.0, 2.0_f64.powi(-1000), 2.0_f64.powi(400)] {
-            let numbers: Vec<f64> = noise.iter().map(|x| x * scale).collect();
-            let (_, runs) = mirror_decimate(plan, &numbers, NONE);
-            for (stage, run) in (0..plan.stages().len()).rev().zip(&runs) {
-                check(plan, stage, run, true);
-            }
-            let (_, runs) = mirror_interpolate(plan, &numbers[..1500], NONE);
-            for (stage, run) in runs.iter().enumerate() {
-                check(plan, stage, run, false);
-            }
-            // And the kernel is the mirror, bit for bit.
-            let mut decimator = Decimator::new(plan).expect("a decimator");
-            let mut output = vec![0.0; decimator.outputs(numbers.len())];
-            decimator.run(plan, &numbers, &mut output, NONE);
-            let (mirrored, _) = mirror_decimate(plan, &numbers, NONE);
-            assert!(
-                output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
-                "the decimator is its mirror"
-            );
-        }
+    let noise: Vec<Vec<f64>> = (0..4).map(|_| (0..6000).map(|_| random.signed()).collect()).collect();
+    let mixed = [(Kind::Windowed, 0.225), (Kind::Elliptic, 0.1125)].map(|(kind, passband)| Specification {
+        kind,
+        passband,
+        attenuation: 150.0,
+    });
+    let of = |stages, passband, attenuation, kind| {
+        specifications(stages, passband, attenuation, kind).expect("specifications")
     };
-    for plan in plans {
-        at_each_level(plan, within);
+    let mut cases = Vec::new();
+    for specifications in [
+        of(1, 19845.0 / 44100.0, 150.0, Kind::Elliptic),
+        of(1, 0.45, 150.0, Kind::Windowed),
+        of(2, 0.45, 150.0, Kind::Elliptic),
+        of(3, 0.45, 120.0, Kind::Elliptic),
+        of(1, 0.47, 200.0, Kind::Elliptic),
+        of(2, 0.4, 120.0, Kind::Windowed),
+        mixed.to_vec(),
+    ] {
+        for scale in [0, -1000, 400] {
+            cases.push((specifications.clone(), scale));
+        }
     }
+    common::in_parallel(&cases, |(specifications, scale)| {
+        let scaled = |signal: &Vec<f64>| signal.iter().map(|x| x * 2.0_f64.powi(*scale)).collect();
+        let signals: Vec<Vec<f64>> = noise.iter().map(scaled).collect();
+        let mut plan = Plan::new(specifications).expect("a plan");
+        // The two sums of a windowed stage meet some taps from the middle in the lanes at the ends of a long vector.
+        let windowed = specifications
+            .iter()
+            .any(|specification| specification.kind == Kind::Windowed);
+        let room = if windowed { 1.5 } else { ROOM };
+        let references = references(&plan, &signals, NONE);
+        for level in Level::available() {
+            plan = plan.at(level).expect("the plan at a level");
+            for taken in 1..=signals.len() {
+                let made = both_ways(&plan, &signals[..taken], 6000, NONE);
+                for (way, (made, references)) in ["down", "up"].iter().zip(made.iter().zip(&references)) {
+                    for (index, (output, reference)) in made.iter().zip(references).enumerate() {
+                        let what = format!("{way}, signal {index} of {taken}, 2^{scale} in size, {}", form(&plan));
+                        reference.holds(&what, 0, output);
+                        // Subnormal numbers are rounded in units that are no smaller for smaller ones.
+                        reference.holds_usually(&what, room, output);
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[test]
@@ -286,16 +343,16 @@ fn the_rules_flush_the_recursive_states() {
 }
 
 #[test]
-fn the_rules_reach_states_that_are_small_for_a_moment() {
-    // The states of noise, which every section of a path gives as it takes it, fall below the
-    // threshold time and again, between the first and the last of the samples that the sections take
-    // together as well as at the last. The threshold is one that about one state falls below in a
-    // block, whichever it is, so that each is often the only one that tells of the rule. The designs
-    // have every number of sections up to those that a kernel takes at once, and more.
+fn a_threshold_of_any_size_adds_no_more_than_itself() {
+    // The states of noise, which every section of a path gives as it takes it, fall below a threshold near its own size time
+    // and again: what the rule takes away stays within the bound that counts it, and no state is small after a block. The
+    // designs have every number of sections up to those that a kernel takes at once, and more.
     const BLOCK: usize = 128;
     let mut random = Random::new(67);
-    let numbers: Vec<f64> = (0..200 * BLOCK).map(|_| random.signed()).collect();
-    for (passband, attenuation, sections) in [
+    let signals: Vec<Vec<f64>> = (0..4)
+        .map(|_| (0..50 * BLOCK).map(|_| random.signed()).collect())
+        .collect();
+    let designs = [
         (0.1, 20.0, 1),
         (0.2, 60.0, 2),
         (0.3, 60.0, 3),
@@ -310,49 +367,48 @@ fn the_rules_reach_states_that_are_small_for_a_moment() {
         (0.45, 150.0, 12),
         (0.47, 150.0, 14),
         (0.46, 200.0, 17),
-    ] {
+    ];
+    let cases: Vec<_> = designs
+        .into_iter()
+        .flat_map(|design| [1e-12, 1e-6, 0.002].map(|below| (design, below)))
+        .collect();
+    common::in_parallel(&cases, |&((passband, attenuation, sections), below)| {
         let flush = Flush {
-            below: 0.0125 / f64::from(sections),
+            below,
             nonfinite: Nonfinite::Zero,
         };
-        let plan = plan(1, passband, attenuation, Kind::Elliptic);
+        let mut plan = plan(1, passband, attenuation, Kind::Elliptic);
         let Stage::Elliptic(design) = &plan.stages()[0] else {
             panic!("an elliptic stage")
         };
-        assert_eq!(
-            u32::try_from(design.coefficients.len()),
-            Ok(sections),
-            "sections in the paths"
-        );
-        at_each_level(plan, |plan| {
-            let what = format!("of {sections} sections at {:?}", plan.level());
-            let mut decimator = Decimator::new(plan).expect("a decimator");
-            let mut output = vec![0.0; decimator.outputs(numbers.len())];
-            let mut written = 0;
-            for input in numbers.chunks(BLOCK) {
-                written += decimator.run(plan, input, &mut output[written..], flush);
+        assert_eq!(design.coefficients.len(), sections, "sections in the paths");
+        let references = references(&plan, &signals, flush);
+        for level in Level::available() {
+            plan = plan.at(level).expect("the plan at a level");
+            for taken in [1, 2, 4] {
+                let made = both_ways(&plan, &signals[..taken], BLOCK, flush);
+                for (made, references) in made.iter().zip(&references) {
+                    for (output, reference) in made.iter().zip(references) {
+                        reference.holds(format_args!("a threshold of {below:e}, {}", form(&plan)), 0, output);
+                    }
+                }
             }
-            let (mirrored, _) = mirror_decimate(plan, &numbers, flush);
-            assert!(
-                output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
-                "the decimator {what} is its mirror"
-            );
-            let (kept, _) = mirror_decimate(plan, &numbers, NONE);
-            assert_ne!(output, kept, "the rule sets states of the decimator {what} to 0");
-            let mut interpolator = Interpolator::new(plan).expect("an interpolator");
-            let mut output = vec![0.0; 2 * numbers.len()];
-            for (input, output) in numbers.chunks(BLOCK / 2).zip(output.chunks_mut(BLOCK)) {
-                interpolator.run(plan, input, output, flush);
+            let mut decimator = Decimator::new(&plan).expect("a decimator");
+            let mut interpolator = Interpolator::new(&plan).expect("an interpolator");
+            let mut out = [0.0; 2 * BLOCK];
+            for input in signals[0].chunks(BLOCK) {
+                decimator.run(&plan, input, &mut out, flush);
+                interpolator.run(&plan, input, &mut out, flush);
+                for state in decimator.recursive_states().chain(interpolator.recursive_states()) {
+                    assert!(
+                        state == 0.0 || state.abs() >= below,
+                        "a state of {state:e} kept under a threshold of {below:e}, {}",
+                        form(&plan)
+                    );
+                }
             }
-            let (mirrored, _) = mirror_interpolate(plan, &numbers, flush);
-            assert!(
-                output.iter().zip(&mirrored).all(|(&a, &b)| same(a, b)),
-                "the interpolator {what} is its mirror"
-            );
-            let (kept, _) = mirror_interpolate(plan, &numbers, NONE);
-            assert_ne!(output, kept, "the rule sets states of the interpolator {what} to 0");
-        });
-    }
+        }
+    });
 }
 
 #[test]
@@ -376,6 +432,21 @@ fn non_finite_states_are_reset_or_kept() {
             assert_eq!(output[700].is_finite(), recovers);
         }
     });
+    // The outputs are not finite where the exact ones are not, and nowhere else.
+    for kind in [Kind::Elliptic, Kind::Windowed] {
+        at_each_level(plan(2, 0.4, 100.0, kind), |plan| {
+            for flush in [USUAL, NONE] {
+                let signals = [input.clone()];
+                let references = references(plan, &signals, flush);
+                for block in [1, 7, 71, 400] {
+                    for (made, references) in both_ways(plan, &signals, block, flush).iter().zip(&references) {
+                        let what = format_args!("in blocks of {block} under {flush:?}, {}", form(plan));
+                        references[0].holds(what, 0, &made[0]);
+                    }
+                }
+            }
+        });
+    }
     // A windowed stage's delay line is no recursive state: a NaN passes out of it.
     at_each_level(plan(1, 0.4, 100.0, Kind::Windowed), |windowed| {
         let mut decimator = Decimator::new(windowed).expect("a decimator");
@@ -387,7 +458,7 @@ fn non_finite_states_are_reset_or_kept() {
 }
 
 #[test]
-fn every_length_of_a_block_gives_the_same_bits() {
+fn blocks_of_every_length_lie_within_the_bounds() {
     // Blocks of every length up to a few vectors, and around the chunks that the stages take, with silence
     // before, between and after; and nothing is written but the outputs.
     let mut random = Random::new(83);
@@ -395,37 +466,45 @@ fn every_length_of_a_block_gives_the_same_bits() {
     numbers[..300].fill(0.0);
     numbers[900..1000].fill(0.0);
     numbers[1400..].fill(-0.0);
-    for kind in [Kind::Windowed, Kind::Elliptic] {
-        // From the shortest stages to long ones.
-        for (stages, passband, attenuation) in [(3, 0.3, 40.0), (2, 0.45, 120.0), (1, 0.47, 180.0)] {
-            at_each_level(plan(stages, passband, attenuation, kind), |plan| {
-                let (down, _) = mirror_decimate(plan, &numbers, USUAL);
-                let (up, _) = mirror_interpolate(plan, &numbers[..400], USUAL);
-                let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
-                for block in [1, 2, 3, 5, 8, 13, 31, 64, 511, 513, 1600] {
-                    let what = format!("{kind:?} of {stages} stages at {:?} in blocks of {block}", plan.level());
-                    let mut decimator = Decimator::new(plan).expect("a decimator");
-                    let mut output = Vec::new();
-                    for input in numbers.chunks(block) {
-                        let count = decimator.outputs(input.len());
-                        output.extend(within(count, |output| {
-                            assert_eq!(decimator.run(plan, input, output, USUAL), count, "{what}");
-                        }));
+    let signals: Vec<Vec<f64>> = (0..5)
+        .map(|index| {
+            let mut signal = numbers.clone();
+            signal.rotate_left(311 * index);
+            signal
+        })
+        .collect();
+    // From the shortest stages to long ones.
+    let cases: Vec<(Kind, u32, f64, f64)> = [Kind::Windowed, Kind::Elliptic]
+        .into_iter()
+        .flat_map(|kind| {
+            [(3, 0.3, 40.0), (2, 0.45, 120.0), (1, 0.47, 180.0)]
+                .map(|(stages, passband, attenuation)| (kind, stages, passband, attenuation))
+        })
+        .collect();
+    common::in_parallel(&cases, |&(kind, stages, passband, attenuation)| {
+        let mut plan = plan(stages, passband, attenuation, kind);
+        let references = references(&plan, &signals, USUAL);
+        for level in Level::available() {
+            plan = plan.at(level).expect("the plan at a level");
+            for block in [1, 2, 3, 5, 8, 13, 31, 64, 511, 513, 1600] {
+                for taken in [1, 2, 3, 5] {
+                    let made = both_ways(&plan, &signals[..taken], block, USUAL);
+                    for (way, (made, references)) in ["down", "up"].iter().zip(made.iter().zip(&references)) {
+                        for (index, (output, reference)) in made.iter().zip(references).enumerate() {
+                            assert_eq!(
+                                output.len(),
+                                reference.outputs.len(),
+                                "{way}, as many outputs in blocks of {block}"
+                            );
+                            let what =
+                                format_args!("{way}, signal {index} of {taken} in blocks of {block}, {}", form(&plan));
+                            reference.holds(what, 0, output);
+                        }
                     }
-                    assert!(output.len() == down.len() && same(&output, &down), "down, {what}");
-                    let mut interpolator = Interpolator::new(plan).expect("an interpolator");
-                    let mut output = Vec::new();
-                    for input in numbers[..400].chunks(block) {
-                        let count = input.len() << stages;
-                        output.extend(within(count, |output| {
-                            assert_eq!(interpolator.run(plan, input, output, USUAL), count, "{what}");
-                        }));
-                    }
-                    assert!(output.len() == up.len() && same(&output, &up), "up, {what}");
                 }
-            });
+            }
         }
-    }
+    });
 }
 
 #[test]

@@ -10,8 +10,8 @@
 //! IIR filters and the elliptic halfband stages. The kind gives one section's step ([`Step`]); the
 //! cascade takes its sections in groups, of which every sample goes through all sections before the
 //! next ([`in_turn`]) or which run side by side, each some samples behind the one before it
-//! ([`together`]). Either way every section takes its samples in order with its step's operations, so
-//! that the result has the same bits however the sections are grouped and the block is divided.
+//! ([`together`]). Either way every section takes its samples in order, so that the result keeps
+//! the bounds of error of the recursion however the sections are grouped and the block is divided.
 
 use crate::flush::Flush;
 use crate::scratch::Scratch;
@@ -211,8 +211,7 @@ impl<const L: usize, const LAG: usize> Lanes<L, LAG> {
 /// L sections over at most [`CHUNK`] samples in place, each LAG samples behind the one before it, so that
 /// their steps wait for none of one another's and run side by side ([`swift`]): each section's
 /// recursion, which its own next step waits for, then serves L sections. Every section takes its
-/// samples in order and with the same operations as it would alone, so that the result has the same
-/// bits.
+/// samples in order, as it would alone.
 ///
 /// Section l has its samples at the steps from LAG·l on; before them and after them its states are 0,
 /// and it makes zeros of zeros. The sections run without the rules, and where these had work to do on

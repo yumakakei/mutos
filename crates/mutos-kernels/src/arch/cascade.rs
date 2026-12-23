@@ -8,8 +8,7 @@
 
 //! The cascades of second-order sections of the IIR filters by the kernels: up to eight sections side by
 //! side, each LAG samples behind the one before it, so that none waits for another in the same step and
-//! a vector holds one operation of all of them. A section's steps are those of the portable form, in the
-//! same order, so that the bits are the same too.
+//! a vector holds one operation of all of them.
 
 use std::collections::TryReserveError;
 use std::mem::MaybeUninit;

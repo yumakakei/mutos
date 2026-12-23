@@ -9,9 +9,9 @@
 //! mutos-kernels' halfband stages on what libFuzzer makes up: plans of up to three stages, windowed
 //! and elliptic, of any passbands and attenuations, every bit of them where the input asks, run as
 //! decimators and interpolators on any numbers, NaN, the infinities and the subnormal numbers among
-//! them, under any threshold of the rules for their states: designed and run with no panic, the
-//! same numbers however the input is divided and across a snapshot, the operations that their
-//! documentation states, and within their bounds of double-double where the numbers are finite
+//! them, under any threshold of the rules for their states: designed and run with no panic, and at
+//! every level of instruction set, for one signal and for several, however the input is divided and
+//! across a snapshot, within their bounds of the exact stages in double-double
 //! (`properties::resample::halfband`, which the crate's tests check as well).
 #![no_main]
 #![forbid(unsafe_code)]

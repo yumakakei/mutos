@@ -18,10 +18,10 @@
 //! The numbers between the stages lie in blocks of W, which the stages' loops (`stages`) take as
 //! vectors, the first R₁ places of each holding numbers and the others zeros: W is 8 for a first
 //! radix of 8, 7 or 5, 4 for one of 4 or 3, 2 for 2, and 1 for a greater prime. Every operation runs
-//! in each lane of a block alike, so that the vectors change no result.
+//! in each lane of a block alike.
 //!
-//! Blocks of 8 go through the kernels in assembly (`arch::stages`) where the plan's level has one for the radix, by
-//! the same operations. They may also lie in the caller's own arrays, half of them in each: where a stage of an even
+//! Blocks of 8 go through the kernels in assembly (`arch::stages`) where the plan's level has one for the radix.
+//! They may also lie in the caller's own arrays, half of them in each: where a stage of an even
 //! radix takes them from there, a transform goes back and forth between these and one buffer rather than two, and more
 //! of its numbers stay in the cache.
 //!

@@ -22,10 +22,14 @@ use crate::iir::Structure;
 /// 0's alone and the last one lane 1's: there the other lane multiplies +0 by the row's −1, whose sum
 /// with −0 changes nothing.
 ///
-/// x1 the rows, x2 the inputs, x3 the middle ones, x4 the outputs, x5 half the rows between; v0 and v1 two
+/// Every output is two sums, one of its older inputs, from the first row on, and one of its newer ones, from the last row
+/// back, which meet near the middle: the taps grow towards it, so that each sum is small, and rounded in small units, until
+/// its last terms. The first sums wait in the place of the outputs, `$step` bytes a vector.
+///
+/// x1 the rows, x2 the inputs, x3 the middle ones, x4 the outputs, x5 half the rows of a sum but its first ones; v0 and v1 two
 /// rows, v2 the inputs, v7 zeros.
 macro_rules! windowed {
-    ($name:ident, $v:literal, $finish:literal) => {
+    ($name:ident, $v:literal, $step:literal, $finish:literal) => {
         #[unsafe(naked)]
         unsafe extern "C" fn $name(call: *const windowed::Call) {
             naked_asm!(
@@ -34,15 +38,12 @@ macro_rules! windowed {
                 "ldr x5, [x0, #32]",
                 "ldr d6, [x0, #48]",
                 "movi v7.2d, #0",
-                concat!(".irp v, ", $v),
-                "movi v\\v\\().2d, #0",
-                ".endr",
-                // The first row, and the next one, which leaves an even number before the last.
+                // The first row and the next one.
                 "ldp q0, q1, [x1], #32",
                 concat!(".irp v, ", $v),
                 "ldr d2, [x2, #16*(\\v-16)]",
                 "ldr d3, [x2, #16*(\\v-16)+8]",
-                "fmla v\\v\\().2d, v0.2d, v2.2d",
+                "fmul v\\v\\().2d, v0.2d, v2.2d",
                 "fmla v\\v\\().2d, v1.2d, v3.d[0]",
                 ".endr",
                 "add x2, x2, #16",
@@ -60,11 +61,36 @@ macro_rules! windowed {
                 "subs x5, x5, #1",
                 "b.ne 2b",
                 "3:",
+                // The last row, whose inputs are the newest of each vector's lane 1.
+                "ldr x1, [x0, #56]",
+                "ldr x5, [x0, #72]",
+                concat!(".irp v, ", $v),
+                concat!("str q\\v, [x4, #", $step, "*(\\v-16)]"),
+                ".endr",
                 "ldr q0, [x1]",
+                "ldr x2, [x0, #80]",
                 concat!(".irp v, ", $v),
                 "ldr d2, [x2, #16*(\\v-16)]",
                 "zip1 v2.2d, v7.2d, v2.2d",
-                "fmla v\\v\\().2d, v0.2d, v2.2d",
+                "fmul v\\v\\().2d, v0.2d, v2.2d",
+                ".endr",
+                "lsr x5, x5, #1",
+                "cbz x5, 5f",
+                ".p2align 4",
+                "4:",
+                "ldp q0, q1, [x1, #-32]!",
+                "sub x2, x2, #16",
+                concat!(".irp v, ", $v),
+                "ldr q2, [x2, #16*(\\v-16)]",
+                "fmla v\\v\\().2d, v1.2d, v2.d[1]",
+                "fmla v\\v\\().2d, v0.2d, v2.d[0]",
+                ".endr",
+                "subs x5, x5, #1",
+                "b.ne 4b",
+                "5:",
+                concat!(".irp v, ", $v),
+                concat!("ldr q2, [x4, #", $step, "*(\\v-16)]"),
+                "fadd v\\v\\().2d, v\\v\\().2d, v2.2d",
                 $finish,
                 ".endr",
                 "ret",
@@ -81,6 +107,7 @@ macro_rules! windowed_both {
             windowed!(
                 $down,
                 $v,
+                16,
                 "ldr q2, [x3, #16*(\\v-16)]
                  fmla v\\v\\().2d, v2.2d, v6.d[0]
                  str q\\v, [x4, #16*(\\v-16)]"
@@ -88,6 +115,7 @@ macro_rules! windowed_both {
             windowed!(
                 $up,
                 $v,
+                32,
                 "fadd v\\v\\().2d, v\\v\\().2d, v\\v\\().2d
                  ldr q2, [x3, #16*(\\v-16)]
                  zip1 v3.2d, v\\v\\().2d, v2.2d

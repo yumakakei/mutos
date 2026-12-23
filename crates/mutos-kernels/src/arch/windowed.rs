@@ -9,6 +9,7 @@
 //! The windowed halfband stages by the kernels.
 
 use std::collections::TryReserveError;
+use std::mem::offset_of;
 use std::ptr;
 
 use super::set::{Kernel, STRIDE, run};
@@ -26,15 +27,36 @@ pub struct Call {
     /// The first output's middle input.
     middle: *const f64,
     outputs: *mut f64,
-    /// How many rows every lane takes, at least 1.
-    whole: usize,
+    /// How many of the rows that the older inputs are taken by, from the first on, every lane takes, at least 1.
+    older: usize,
     /// The set's own constants.
     others: *const u64,
     /// The middle input's tap.
     center: f64,
+    /// The last row.
+    last: *const f64,
+    /// The newest input of the last output, for the kernels whose vectors count from the last one on the way back.
+    newest: *const f64,
+    /// How many of the rows that the newer inputs are taken by, from the last back, every lane takes, at least 1: together with
+    /// the others, all rows but the first W − 1 and the last.
+    newer: usize,
+    /// The newest input of the first vector's last output, for the kernels whose vectors count from the first one.
+    first_newest: *const f64,
 }
 
-/// The kernels of the stages at one level.
+const _: () = assert!(
+    offset_of!(Call, older) == 32
+        && offset_of!(Call, others) == 40
+        && offset_of!(Call, center) == 48
+        && offset_of!(Call, last) == 56
+        && offset_of!(Call, newest) == 64
+        && offset_of!(Call, newer) == 72
+        && offset_of!(Call, first_newest) == 80,
+    "the places that the kernels know"
+);
+
+/// The kernels of the stages at one level. They take an output's inputs from both ends towards the middle, in two sums, as the
+/// taps grow that way: the sums are small, and so are the units that they are rounded in, until their last terms.
 #[derive(Clone, Copy, Debug)]
 pub struct Kernels {
     /// W, the lanes of a vector.
@@ -132,14 +154,22 @@ impl Windowed {
             "the inputs of whole vectors, and room for whole outputs"
         );
         let to = outputs.as_mut_ptr();
+        // The rows of the newer inputs are about half of all, and an odd number, by which two lanes take them in pairs but the
+        // last one.
+        let rows = self.taps + lanes - 1;
+        let newer = (rows / 2) | 1;
         let mut call = Call {
             rows: self.rows.numbers().as_ptr(),
             inputs: ptr::null(),
             middle: ptr::null(),
             outputs: ptr::null_mut(),
-            whole: self.taps + 1 - lanes,
+            older: rows - newer + 1 - lanes,
             others: self.kernels.others.as_ptr(),
             center: self.center,
+            last: self.rows.numbers()[(rows - 1) * lanes..].as_ptr(),
+            newest: ptr::null(),
+            newer: newer + 1 - lanes,
+            first_newest: ptr::null(),
         };
         let (mut from, whole) = (0, count / lanes);
         let mut part = [0.0; 2 * WIDEST];
@@ -148,6 +178,8 @@ impl Windowed {
             let tile = if left == 0 { 1 } else { left.div_ceil(tiles) };
             let at = from * lanes;
             call.inputs = inputs[stride * at..].as_ptr();
+            call.newest = inputs[stride * (at + tile * lanes + self.taps - 2)..].as_ptr();
+            call.first_newest = inputs[stride * (at + lanes + self.taps - 2)..].as_ptr();
             call.middle = middle[stride * at..].as_ptr();
             let to = to.wrapping_add(made * at);
             call.outputs = if left == 0 { part.as_mut_ptr() } else { to };

@@ -7,8 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The parts of numerical optimisation that the nodes of MUTOS share (docs/ALGORITHMS.md), each
-//! computed deterministically: the same problem and settings give the same result, whatever the
-//! timing of the threads.
+//! of which bounds how far its solution lies from the optimum.
 //!
 //! Nothing is here yet: the crate is filled with the first node that needs it.
 #![forbid(unsafe_code)]

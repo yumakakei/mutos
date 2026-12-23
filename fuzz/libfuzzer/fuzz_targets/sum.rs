@@ -6,10 +6,10 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! mutos-kernels' sum by a binary tree of fixed shape on what libFuzzer makes up: any number of
+//! mutos-kernels' sum by a binary tree on what libFuzzer makes up: any number of
 //! inputs of any length and any numbers, NaN, the infinities, the zeros and the subnormal numbers
-//! among them, summed with no panic, each element as the tree gives it, within its bound where the
-//! inputs are finite, and the same in two calls as in one (`properties::sum`, which the crate's
+//! among them, summed with no panic, each element within its bound of the exact sum where the inputs
+//! are finite, in one call and in two (`properties::sum`, which the crate's
 //! tests check as well).
 #![no_main]
 #![forbid(unsafe_code)]

@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! What the errors of a part are measured by: its exact outputs in double-double, and the two bounds that an analysis of the
+//! roundings gives them (docs/DESIGN.md §6.1). Every form of a part, at every level and however its input is divided, is held
+//! to these, and none to what another form gives: an error that two forms shared would pass.
+
+use std::fmt::{Debug, Display};
+
+use mutos_kernels::dd::DoubleDouble;
+
+/// The unit of rounding of binary64, u = 2⁻⁵³.
+pub const U: f64 = f64::EPSILON / 2.0;
+
+/// The least positive number of binary64, 2⁻¹⁰⁷⁴, twice as much as a rounding below the normal numbers errs by at most.
+pub const TINY: f64 = f64::from_bits(1);
+
+/// The magnitude up to which the references hold: beyond it, a sum in one order may pass binary64's numbers, and in another
+/// not.
+pub const LARGE: f64 = f64::from_bits((1023 + 900) << 52);
+
+/// How many times the root mean square that independent roundings add up to an error's may be: a form may take the
+/// operations in another order than the documentation of its part states, by which the sums that it rounds are of other
+/// sizes, but none may lose half a bit.
+pub const ROOM: f64 = 1.25;
+
+/// γ(m) = mu/(1 − mu), which bounds the relative error of a product of m factors 1 + δ, |δ| ≤ u.
+#[must_use]
+pub fn gamma(roundings: u32) -> f64 {
+    let sum = f64::from(roundings) * U;
+    sum / (1.0 - sum)
+}
+
+/// The variance of the rounding of a value `x` to binary64, all errors within half a unit of its last place alike: a twelfth
+/// of the square of that unit, which is at least `least`; and 0 for 0, which is exact.
+#[must_use]
+pub fn variance(x: f64, least: f64) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return 0.0;
+    }
+    let exponent = f64::from_bits(x.to_bits() & (0x7FF << 52));
+    let place = (exponent * f64::EPSILON).max(least);
+    place * place / 12.0
+}
+
+/// The numbers that the exact runs are taken in, and the responses to an error.
+pub trait Number: Copy + std::ops::Add<Output = Self> + std::ops::Sub<Output = Self> {
+    /// The number of a binary64, exactly.
+    fn of(x: f64) -> Self;
+    /// The product with a binary64.
+    fn times(self, y: f64) -> Self;
+    /// The number rounded to binary64.
+    fn rounded(self) -> f64;
+}
+
+impl Number for f64 {
+    fn of(x: f64) -> Self {
+        x
+    }
+
+    fn times(self, y: f64) -> Self {
+        self * y
+    }
+
+    fn rounded(self) -> f64 {
+        self
+    }
+}
+
+impl Number for DoubleDouble {
+    fn of(x: f64) -> Self {
+        Self::from_f64(x)
+    }
+
+    fn times(self, y: f64) -> Self {
+        self.mul_f64(y)
+    }
+
+    fn rounded(self) -> f64 {
+        self.hi
+    }
+}
+
+/// A run some of whose states the rule of `engine.nonfinite_state` has set to 0. An error that is on its way through a section
+/// goes on from there by the section's other states alone, so that the responses of the part, by which its errors are bounded
+/// otherwise, do not tell what becomes of it.
+pub trait Reset: Debug {
+    /// What the output at this place may err by at most: every error of the run, as many times as much as this run makes of it on
+    /// the way there.
+    fn bound(&self, output: usize) -> f64;
+}
+
+/// The exact outputs of a run, and the bounds of the error of every form of it.
+#[derive(Debug)]
+pub struct Reference {
+    /// The outputs in double-double, a NaN where one is not finite, as far as they are known: from the first one on that goes
+    /// by a value beyond [`LARGE`], none is.
+    pub outputs: Vec<DoubleDouble>,
+    /// What no output may err by more than, for any order of the operations; nothing is promised where it is infinite.
+    pub worst: f64,
+    /// The root mean square over noise of what the roundings of the part's own order add up to, taken as independent.
+    pub usual: f64,
+    /// The run, where some of its states were set to 0: an output may err by the greater one of its own bound and `worst`.
+    pub reset: Option<Box<dyn Reset>>,
+}
+
+impl Reference {
+    /// Panics unless these outputs, those from place `from` on, lie within the worst-case bound of the exact ones, and are not
+    /// finite where those are not. Which number that is not finite an output is goes by the order of the operations.
+    pub fn holds(&self, what: impl Display, from: usize, outputs: &[f64]) {
+        if !self.worst.is_finite() {
+            return;
+        }
+        let known = self.outputs.get(from..).unwrap_or(&[]);
+        for (index, (&got, &want)) in outputs.iter().zip(known).enumerate() {
+            if want.hi.is_finite() {
+                let error = (DoubleDouble::from_f64(got) - want).hi.abs();
+                let place = from + index;
+                let own = || self.reset.as_ref().map_or(0.0, |run| run.bound(place));
+                // A NaN is within no bound.
+                assert!(
+                    error <= self.worst || error <= own(),
+                    "{what}: output {place} is {got:e}, {error:e} from the exact {:e}, beyond {:e} and {:e}",
+                    want.hi,
+                    self.worst,
+                    own()
+                );
+            } else {
+                assert!(
+                    !got.is_finite(),
+                    "{what}: output {} is {got:e}, but a number that is not finite goes into it",
+                    from + index
+                );
+            }
+        }
+    }
+
+    /// The root mean square of the errors of a whole run's outputs over what independent roundings add up to.
+    #[must_use]
+    pub fn over_usual(&self, outputs: &[f64]) -> f64 {
+        assert_eq!(outputs.len(), self.outputs.len(), "an exact output for each");
+        // Taken over the bound, so that no square leaves binary64's numbers.
+        let sum: f64 = outputs
+            .iter()
+            .zip(&self.outputs)
+            .map(|(&got, &want)| {
+                let error = (DoubleDouble::from_f64(got) - want).hi / self.usual;
+                error * error
+            })
+            .sum();
+        let count = u32::try_from(outputs.len()).expect("a count of outputs");
+        (sum / f64::from(count)).sqrt()
+    }
+
+    /// Panics unless a whole run over noise errs at most `room` times as much as independent roundings do, in the root mean
+    /// square.
+    pub fn holds_usually(&self, what: impl Display, room: f64, outputs: &[f64]) {
+        let over = self.over_usual(outputs);
+        assert!(
+            over <= room,
+            "{what}: the errors' root mean square is {over} times what independent roundings add up to, {:e}",
+            self.usual
+        );
+    }
+}
+
+/// How the errors that enter a run at one place reach its outputs: the sum of the magnitudes of the response to one, and the sum
+/// of its squares, over as many samples as the run has.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reach {
+    pub worst: f64,
+    pub squares: f64,
+}
+
+impl Reach {
+    /// Of a response whose samples `next` gives, with the largest magnitude of what it keeps, over at most `length` of them:
+    /// until all stay below 2⁻⁷⁰ of the largest output for 200 samples, raised by 2 % for what that leaves out.
+    pub fn of(length: usize, mut next: impl FnMut(usize) -> (f64, f64)) -> Self {
+        let (mut reach, mut largest, mut quiet) = (Self::default(), 0.0_f64, 0);
+        for n in 0..length {
+            let (y, kept) = next(n);
+            reach.worst += y.abs();
+            reach.squares += y * y;
+            largest = largest.max(y.abs());
+            let settled = y.abs().max(kept) <= largest * 2.0_f64.powi(-70);
+            quiet = if settled && largest > 0.0 { quiet + 1 } else { 0 };
+            if quiet == 200 {
+                break;
+            }
+        }
+        Self {
+            worst: 1.02 * reach.worst,
+            squares: 1.04 * reach.squares,
+        }
+    }
+}

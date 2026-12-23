@@ -29,7 +29,7 @@ This document sets the constraints that the implementation follows. [docs/NODES.
    - Structural premises are not settings: that the graph is a DAG (principle 3), that the inside of the graph runs at one rate (§2.3), that the types of edges are checked (§3.1). Changing them would make another program.
    - Atomic saving (§11.5) and the verification of the hashes of media forbid the user nothing, so there is no means to loosen them.
    - This principle asks the following of the implementation:
-     - **Every setting that affects the sound of the output is saved in the project.** Kept in the application's settings alone, it would make one project sound different on different machines or settings, and the determinism of §6.2 would be lost. The application's settings serve only as the defaults of new projects and nodes.
+     - **Every setting that affects the sound of the output is saved in the project.** Kept in the application's settings alone, it would make one project sound different on different machines or settings. The application's settings serve only as the defaults of new projects and nodes.
      - **Checks refuse only values for which the computation is undefined.** Non-finite values (NaN and infinities) are refused, and so are values with which the computation cannot be made at all, such as a filter of length 0. Extreme values for which it is defined, such as a very long filter, are accepted. Where one of them then makes something fail, as when memory cannot be allocated, MUTOS does not abort: it shows the user an error.
      - A change of a setting that requires allocating memory again, such as the length of a filter, is not made on the audio thread: it takes effect through the compilation of the schedule (§5).
      - The whole space of settings is fuzzed.
@@ -73,7 +73,7 @@ A typical path is as follows; the nodes can be rearranged freely.
   - They are hidden (or greyed out) for 32 and 64-bit floating point: the quantization step of a float is proportional to the size of the value, so dither does not serve its purpose.
 - A dither node can be placed anywhere in the graph, on the path to a device or off it.
 - The curves of noise shaping depend on the sample rate of the output, so the choices offered follow the rate of the export.
-- The random numbers of dither come from a fixed seed (for the determinism of §6).
+- The random numbers of dither come from a fixed seed, so that the exact result, which accuracy is measured against, is defined (§6).
 
 ### 2.3 Sample rate
 
@@ -112,7 +112,7 @@ MUTOS is to have a spatial audio system of its own, which places sources anywher
 Where a separate video editor is made in the future, it is to be linked with MUTOS both ways: for instance, the positions and directions of the people in a picture estimated from the video, and the placement of spatial audio optimized from them. It is not part of the first implementation, but the following is assumed.
 
 - **The results of an estimation are fixed in the project as data.** An estimate is not computed again at every export of MUTOS: the result at the time of the estimation is written into the project as ordinary control lanes (positions in three dimensions, orientations and so on).
-  - The reason: the bits of such an estimate change with the hardware and with the versions of the libraries that compute it. Estimated at every export, it would break the guarantee of §6.2 and the keys of prerendering (§5.2).
+  - The reason: such an estimate changes with the hardware and with the versions of the libraries that compute it, by amounts for which there is no bound (§6). Estimated at every export, it could give another sound than the one that the user has heard and accepted.
   - The user can edit the result, and correct the mistakes of the estimation by hand. Which method, in which version, made the estimate is recorded as the provenance of the lane.
   - The policy is the same as that of writing the results of automatic optimization as parameters and lanes (docs/NODES.md §3).
 - **Time:** the frame rates of video (24000/1001 and so on) are represented exactly by rational numbers (§4). Media that must stay with the picture take seconds as the basis of their clips' start positions (§4.1).
@@ -241,8 +241,8 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
   - macOS: Audio Workgroups (`os_workgroup`). Without them, worker threads drop to the efficiency cores on Apple silicon.
   - Linux: SCHED_FIFO, first by `sched_setscheduler` directly, then through rtkit where that fails (§8.3).
 - **The floating-point environment is never changed.** MUTOS does not change the rounding direction, FTZ and DAZ (the MXCSR of x86-64 and the FPCR of AArch64), or the masks of exceptions. In Rust, changing them is undefined behaviour, unless they are changed within one `asm!` block and restored by its end.
-  - Subnormal numbers are avoided by structure. A recursive state (the state of an IIR filter, a delay line with feedback, an envelope, a smoother and so on) is set to 0 after the output of each sample where its absolute value falls below a threshold (`engine.flush_below`, by default $`2^{-500}`$). The rule is a function of the state alone, so it keeps the independence of block length (§6.2). The threshold is a setting of the project (it affects the sound of the output, so principle 5 saves it in the project), and 0 sets nothing to 0. docs/NODES.md §1.4 gives the details.
-  - The tests give every recursive state small values near the subnormal range, adversarially, and check that no state carries a subnormal number from one sample to the next.
+  - Subnormal numbers are avoided by structure. A recursive state (the state of an IIR filter, a delay line with feedback, an envelope, a smoother and so on) is set to 0 where its absolute value falls below a threshold (`engine.flush_below`, by default $`2^{-500}`$). What the rule takes away is part of the error that a node bounds (§6.1). The threshold is a setting of the project (it affects the sound of the output, so principle 5 saves it in the project), and 0 sets nothing to 0. docs/NODES.md §1.4 gives the details.
+  - The tests give every recursive state small values near the subnormal range, adversarially, and check that no state carries a subnormal number from one block to the next.
   - Third-party plugins run in other processes (§10). In those processes too, the host's side does not change the floating-point environment, and subnormal numbers are left to the plugins (many of them, like JUCE's plugin template, set and restore the environment themselves within their processing).
 
 ### 5.1 Disk I/O
@@ -259,14 +259,14 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
 - To make playback lighter, **prerendering** writes the output of a part of the graph (a subgraph, a node, the upstream of a mixer's input and so on) to an audio file beforehand, and playback reads the file. It is the idea of a video editor's render cache. It behaves as if the whole graph were being processed.
 - When anything that affects the output changes (the graph, parameters, the states of plugins and so on), the part concerned is made again. **A stale prerendered output is never used silently.**
 
-#### The principle: prerendering does not change the result
+#### The principle: prerendering is as accurate as playback
 
-- Playback with prerendered outputs and playback without them must give **the same output bit for bit** (within the guarantee of §6.2). Prerendering is an optimization; it does not change the meaning of the graph (principle 1).
-- This needs two premises, in addition to §6.2:
-  - **Independence of block length:** rendering in the background is efficient with a block length other than playback's. If the output of a node depended on the block length, the prerendered result would not match the computation of playback.
+- Playback with prerendered outputs and playback without them are held to **the same bounds of error** (§6). Prerendering is an optimization; it does not change the meaning of the graph (principle 1).
+- This needs two premises:
+  - **Independence of block length:** rendering in the background is efficient with a block length other than playback's. A node that computed something else at another block length, such as a parameter that moved once a block, would sound different when prerendered (§6.2).
   - **The result computed continuously is the right one:** when the playback position moves, the internal state of each node is usually cleared before computing again (the reset of docs/NODES.md §1.1). The tails of reverbs and the like then sound different from a computation continuous from the start of the song. A prerendered output holds the result computed continuously from the start, so its tails are right even where playback starts in the middle. **As in export, the result computed continuously from the start is the right one.** The user interface shows that the sound just after the playback position moves, where there is no prerendered output, is an approximation.
-- Tests check that the output with prerendering matches the output without it (the differential tests of §13.4).
-- **Parts that contain third-party plugins** are outside the guarantee of §6.2, so their prerendered output and the computation in real time may not match. A plugin's output can change at every computation in the first place, and a prerendered output is one realization of it.
+- Tests measure the output with prerendering and the output without it against one reference (§13.4).
+- **Parts that contain third-party plugins** have no bound of error (§6.2), so their prerendered output and the computation in real time may differ audibly. A plugin's output can change at every computation in the first place, and a prerendered output is one realization of it.
 
 #### Keys and invalidation
 
@@ -275,33 +275,33 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
   - its inputs: the outputs upstream (the key of the upstream where it is prerendered, otherwise, recursively, the key of the upstream part), the contents of the lanes of the timeline over the range concerned, and the hashes of the audio media;
   - the sample rate and the tempo map of the project;
   - the identifiers, versions and states (below) of the plugins;
-  - the build of MUTOS and the level of the instruction set (the guarantee of §6.2 depends on them).
+  - the build of MUTOS, as another build may compute more accurately, or put right what was wrong. The level of the instruction set is not in the key, as every level is held to the same bounds (§6.1).
 - **Invalidation by range of time:** an edit on the timeline does not change the output before the time of the edit, so only what follows the time of the edit is invalidated.
   - Processing with internal state can carry a change at one time into everything after it (a delay with feedback, self-oscillation, the state of a compressor and so on). The length of a tail (docs/NODES.md §1.1) is the time from silence at the input to silence at the output, not the reach of a change. By default, everything from the time of the edit to the end of the project is invalidated.
-  - Where the output made again matches the old prerendered output bit for bit over a certain length, and the internal states of MUTOS's own nodes match too, the old output may be used from there on. This does not apply to parts that contain plugins, whose internal states cannot be compared.
+  - Where the output made again differs from the old prerendered output over a certain length by no more than their bounds of error allow, and the internal states of MUTOS's own nodes do likewise, the old output may be used from there on. This does not apply to parts that contain plugins, whose internal states cannot be compared.
 - **Detecting changes of a plugin's state:** changes of parameters arrive as events, but the internal state of a plugin (samples loaded through its GUI, settings not exposed as parameters) may be invisible.
   - Notifications of a changed state, such as CLAP's `clap_host_state.mark_dirty` and VST3's `IComponentHandler2::setDirty`, invalidate.
   - Operations made while a plugin's GUI is open are taken as possibly changing its state, even without a notification. When the GUI is closed, the state is saved (`getState` and the like) and hashed, and a hash different from before invalidates.
-- What depends on input in real time (device inputs, external MIDI devices) cannot be rendered deterministically, so it is not prerendered. An analysis of the graph finds it automatically, and the user interface shows it.
+- What depends on input in real time (device inputs, external MIDI devices) is not known beforehand, so it is not prerendered. An analysis of the graph finds it automatically, and the user interface shows it.
 
 #### Rendering
 
 - A process of its own (§8.4) renders in the background, giving priority to what lies ahead of the playback position, without hindering the audio thread (§5). If it crashes, playback goes on. Exports to files are made by a process of the same kind. The priority of the threads and the share of the CPU that rendering may use are settings.
 - **Resuming in the middle:** rendering again from an invalidated time needs the internal states at that time.
-  - MUTOS's own nodes save **snapshots** of their internal states (docs/NODES.md §1.1) at regular intervals, from which rendering resumes. Being deterministic, the continuation matches bit for bit.
+  - MUTOS's own nodes save **snapshots** of their internal states (docs/NODES.md §1.1) at regular intervals, from which rendering resumes. What follows is held to the same bounds as a rendering without a break.
   - What a plugin saves as its state is its parameters, not the internal state of its DSP. Parts that contain plugins are rendered again from the start by default. Instead, resuming after a computation of a given length beforehand (pre-roll) can be chosen (principle 5); the seam is then shown not to match.
 - **Second instances of plugins:** the instance of a plugin used for playback cannot render in the background at the same time. Rendering uses another instance with a copy of the state (in the offline mode of processing: CLAP's render extension, VST3's `kOffline`). Plugins that load large sample libraries can use twice the memory, so whether to use a second instance is a setting for each plugin.
 
 #### Switching during playback
 
 - Ranges that have a valid prerendered output are read from the files (with the reading ahead of §5.1). Meanwhile, the nodes of the part are not computed.
-- On entering a range without a prerendered output, playback switches to computation in real time. The internal states at the switch are restored from snapshots for MUTOS's own nodes; for plugins, a computation beforehand is made in the background. What happens when it is not ready in time (outputting silence, or clearing the state and computing) is a setting.
+- On entering a range without a prerendered output, playback switches to computation in real time. The internal states at the switch are restored from snapshots for MUTOS's own nodes. The switch is made where the rendering took one, so that the computation goes on from the states that gave the prerendered output, and the sound does not jump even where a loop amplifies small differences (§6.2). For plugins, a computation beforehand is made in the background. What happens when it is not ready in time (outputting silence, or clearing the state and computing) is a setting.
 - **Delay compensation does not change with prerendering.** A prerendered output is saved with the delay of its part (§3.5) removed, aligned with the timeline. Playback delays it by just the delay that the computation in real time would have. Prerendered outputs become invalid at every edit and valid again when made again; were delay compensation to change with them, the delay would change during playback, making the sound jump and the latency of monitoring waver (the premise of §3.5 is kept).
   - **Only frozen parts can lower the delay.** Parts that the user explicitly freezes (bundled into the project, below) can be taken as having a delay of 0, and delay compensation computed again. Freezing and unfreezing are edits of the graph (§3.6), which compile the schedule again. Freezing a part that contains a limiter with lookahead or a linear-phase EQ lowers the delay of the whole (the latency of monitoring). Delay compensation only aligns the paths, so the sum is the same.
 
 #### Storage and size
 
-- Prerendered outputs are saved as BW64 (§11.6) of f64: matching bit for bit needs f64.
+- Prerendered outputs are saved as BW64 (§11.6) of f64, so that saving them adds no error.
   - Sizes: 768 kB a second at 48 kHz in stereo, about 2.8 GB an hour. 200 stereo outputs at 96 kHz are read at about 300 MB a second.
   - The environment assumed is an NVMe SSD, which reads several GB a second, so the amounts above set no limit. SATA SSDs (about 500 MB/s) and hard disks may fall short, so the bandwidth of reading is measured, and the user interface shows where it falls short.
   - The costs that remain are space and the amount written to the SSD (its endurance). Every edit rewrites from the time of the edit to the end, so the writes are heavy while editing goes on. Rendering again starts only after edits have stopped for a given time (the time is a setting, principle 5).
@@ -313,33 +313,36 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
 
 - Both an explicit choice by the user and an automatic choice exist. The automatic choice picks parts by the weight of their computation (the measured processing time of each node) and the frequency of their edits.
 
-## 6. Accuracy and determinism
+## 6. Accuracy
 
-Verification is divided into two layers.
+What MUTOS promises of an output is its **accuracy**: how far it may lie from the exact result of the project's settings. Of two outputs, the one nearer to the exact result is the right one, whatever form, machine or version gave the other.
 
-### 6.1 Kernels: verified by accuracy
+### 6.1 How accuracy is checked
 
-- What a kernel (each computation, such as a sum, a filter or a resampler) promises is an **accuracy**, not an order of operations.
-- Tests compare it with a reference of at least double precision, within a tolerance derived from an analysis of rounding errors.
-- The division into SIMD lanes and the orders of operations that differ between levels of instruction set may change the last bits between builds and between levels.
-- MUTOS has no setting that confines the kernels to their portable references to give the same bits on every processor with FMA (as Keptone's `engine.kernels = portable` does), nor the constraints that such a setting needs (elementary functions of the project's own in place of libm, `f64::min` and `f64::max` forbidden). The keys of prerendering (§5.2) include the level of the instruction set.
+- **Each part promises bounds of its error,** not an order of operations (docs/ALGORITHMS.md). A part (a sum, a filter, a resampler and so on) may have many forms: the portable one, one for each level of instruction set, one for several signals side by side, one for short blocks.
+- **The tests measure each form against a reference itself,** never against another form, as an error that two forms share would pass such a comparison unseen.
+- **The reference** computes the definition anew, exactly or in at least twice the precision of binary64, or comes from mpmath. What it takes from the code that it measures, such as the coefficients of a plan, has tests of its own against mpmath.
+- **Two bounds** follow from an analysis of the rounding errors:
+  - The bound of the worst case, which no input may pass. It holds for any order in which a form may take the operations.
+  - The bound of the error's root mean square over noise, which goes by what independent roundings add up to. The worst case lies far above the usual error, so that a form that loses a few bits stays within the first bound, but not within this one.
+- **Equal results MUST NOT be asked for** (in the sense of RFC 2119) by the design, a test, a baseline or a review: neither of two forms, levels, processors, builds or versions, nor of two runs that divide the work in other ways (§6.2).
+  - They are no evidence that a result is right.
+  - Whoever asks for them keeps one sequence of rounded operations, though another be faster or more accurate.
 
-### 6.2 The graph: independent of timing
+### 6.2 The division of the work changes the rounding alone
 
-- The guarantee is that **the same build, the same level of instruction set and the same project give the same output, whatever the timing of the threads**. Identical bits across machines are not required.
-  - Where outputs are promised to be the same bits, a NaN is promised only to be NaN. Rust leaves unspecified the sign and the payload of a NaN that an operation produces (Rust RFC 3514), and a compiler may take the operands of an addition in either order, so that two paths of code, such as the body of a vectorized loop and its remainder, can give different NaNs from the same numbers. By default, non-finite values are set back to 0 just before file outputs and device outputs (§13.3), so the files exported with the default settings are the same bits.
-- **The sum of each mixer is taken over a binary tree of fixed shape, not in the order in which threads finish.** The partial sums are scheduled as nodes of the graph, and any thread can compute one as soon as both of its children are ready.
-  - The parallelism is the same as summing in the order of completion, and the bound of the error falls from the $`O(N \varepsilon)`$ of sequential addition to $`O(\varepsilon\,\log\,N)`$.
-  - Why not the order of completion: there is no atomic addition of f64, so it would need a lock or a CAS, and the cache line of the bus would move between cores N times. What it would save (the additions left after the last input) is about 0.1 % of a block's period.
-- The guarantee makes these checks possible:
-  - Exporting one project twice is checked to give the same hash (projects that fuzzing generates included).
-  - A fault that depends on the timing of threads (NaN, a crash), once fuzzing finds it, can always be reproduced.
-- Third-party plugins may use random numbers and time internally, so they are outside the guarantee.
-- **Independence of block length:** the output of MUTOS's own nodes must not depend on the host's block length (the period of the device, the unit of export), so that prerendering (§5.2) and export give the same result when computed with block lengths other than playback's.
+- The block length, the timing of the threads, prerendering (§5.2), snapshots and the level of the instruction set decide how the work is divided, not what is computed. Every output lies within its bounds whatever they are, so that two of them differ by no more than both bounds together.
+- **Independence of block length:** a node computes the same thing whatever the host's block length (the period of the device, the unit of export), so that prerendering and export mean what playback means.
   - A node that processes in units of a fixed length internally (partitioned convolution by FFT, an STFT and so on) holds that length apart from the host's block length, as a setting of its own. An internal buffer absorbs the difference from the host's blocks, and it is reported as delay.
   - The times at which parameters are smoothed and coefficients computed again are decided by positions in samples too, not by the boundaries of blocks.
-  - Tests export one project with different block lengths and check that the hashes match.
-- **The result computed continuously is the right one:** "the same output" means the output computed continuously from the start of the song. The output computed with internal states cleared, just after the playback position moves, is an approximation of it (§5.2).
+  - Tests render one project with different block lengths, one sample included, and measure each output against the reference.
+- **The sum of each mixer is taken over a binary tree, not in the order in which threads finish.** The partial sums are scheduled as nodes of the graph, and any thread can compute one as soon as both of its children are ready.
+  - The parallelism is the same as summing in the order of completion, and the bound of the error falls from the $`O(N \varepsilon)`$ of sequential addition to $`O(\varepsilon\,\log\,N)`$.
+  - Why not the order of completion: there is no atomic addition of f64, so it would need a lock or a CAS, and the cache line of the bus would move between cores N times. What it would save (the additions left after the last input) is about 0.1 % of a block's period.
+- **Where a loop amplifies differences,** as feedback through a nonlinear node can, every rounding grows with time, until no bound of the samples holds. Tests compare the spectra and the statistics of such outputs with the reference's.
+- **Making a fault again:** fuzzing records the input, the settings and the order in which the threads took the nodes, and can run them again in that order.
+- **Third-party plugins have no bounds of error.** They may use random numbers and time internally, and what they compute is not known.
+- **The result computed continuously is the right one:** the exact result is that of a computation from the start of the song. The output computed with internal states cleared, just after the playback position moves, is an approximation of it (§5.2).
 
 ## 7. Languages and rules of implementation
 
@@ -437,7 +440,7 @@ A plan is made for one level, and holds its coefficients laid out for the kernel
 | `avx512-halves` | AMD's Zen 4, and Zen 5 in Strix Point and the like | 256 bits for nearly all recursive filters, 512 for the windowed halfbands and the Fourier transform |
 | `avx512vl` | Intel's before Sapphire Rapids | 256 bits alone, with the 32 registers that AVX-512 adds |
 
-- **The level does not change the results.** At every level of AVX2 and AVX-512, the kernels of a part take the same operations in the same order.
+- **Every level is held to the same bounds of error** (§6.1). The kernels of a level may take the operations of a part in an order of their own.
 - **Levels are never chosen by timing them.** The kind of the processor alone decides. AMD's processors tell the width of their units by CPUID (leaf 0x8000001A, the bits FP256 and FP512). Zen 3, and Intel's processors before Sapphire Rapids, are told by lists of their families and models, neither of which will grow. What instructions a processor has does not decide, as virtual machines hide some of them.
 - What lays out the coefficients and calls the kernels is the same for every architecture (`mutos-kernels/src/arch/`). The files of each architecture hold the naked functions.
 
@@ -667,7 +670,7 @@ MUTOS looks like one program, but consists of the processes below. In this docum
 - Whatever meets one of these is put in a process of its own: it loads third-party code; it interprets input that is not trusted; it needs other permissions; the rest should be able to go on when it crashes.
 - **MUTOS's own nodes, mixers and tracks are not separated.** They are its own code in Safe Rust, and handle neither third-party code nor untrusted input. Separating them would add switches between processes to every block, so that small buffers would no longer work, and a new kind of fault, that of waiting for one another. Separation has a cost of its own.
 - On macOS, one process has to hold both an instance of an AUv3 and the window of its GUI. A host process of its own, written in Swift, therefore holds them, as for the other formats.
-- The tool that exports (`mutos-tools render`) is one process, which uses the libraries of the core and of the audio process directly. The hosts of plugins and the media reader are separate processes here too. Its results must match those of the separate processes bit for bit.
+- The tool that exports (`mutos-tools render`) is one process, which uses the libraries of the core and of the audio process directly. The hosts of plugins and the media reader are separate processes here too. Its results are held to the same bounds of error as those of the separate processes.
 
 #### One authoritative state
 
@@ -1422,7 +1425,7 @@ The basis of the defence is not to run dangerous code in isolation, but **not to
 
 - **Trusting a project does not lift the isolation.** The level decides only whether plugins are loaded, and whether their saved permissions are used. The isolation of §10.2 works in the same way at every level. Even where the record of trust is broken, all that an attacker gains is to run inside an isolated plugin.
 - **Playback in the protected view:** MUTOS's own nodes and the frozen parts (§5.2) sound. The nodes of other plugins are silent, and are shown to be. MUTOS also shows that frozen audio is what the sender bundled, and that nothing guarantees that it matches what the graph would compute.
-- **Why the protected view does not export:** an export without the plugins would sound different from what is meant. As the trust level is not saved in the project (see the record of trust, below), one project would give different results, against §6.2 and principle 5.
+- **Why the protected view does not export:** an export without the plugins would sound different from what is meant. As the trust level is not saved in the project (see the record of trust, below), one project would give different sounds, against principle 5.
 - **Why the protected view neither edits nor saves:** saving would record an unknown project as one made in this environment, by the record of trust below.
 - In the protected view, nothing is written into the folder of the project, and neither the network, device inputs nor external MIDI devices are used.
 - **The protection against excessive amplitudes (§13.3) is enabled by default in the protected view and at the restricted level.** For trusted projects, it remains disabled by default.
@@ -1981,10 +1984,10 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **The protected record (§11.8):** a broken record, one whose authentication code does not match, and one of an old format count as no record. It never fails towards trust. In a build without the verification of the authentication code (§13.2), the parser behind it is fuzzed too.
 - **The bundles of plugins:** before the approval, only the names of the files, their permissions, the hashes of their contents and the signer that the system returns are read. Extremely many files, cycles of symbolic links and links that lead outside the bundle are given (§10.10).
 - **The user's signature (§11.9):** the parsers of SSH, WebAuthn (clientDataJSON and authenticatorData included) and OpenPGP signatures and of the list of public keys, and the output of external tools. In a build without the verification of signatures (§13.2), what lies behind is fuzzed too. The results of the verification are compared with reference implementations (`ssh-keygen -Y verify`, `gpg --verify`).
-- **ASIO drivers (§8.2):** a driver for tests is made to misbehave on purpose: numbers and sizes out of range, long strings without a terminator, callbacks after stopping, a crash on release, functions that do not return, changes of the floating-point environment. With each, the DAW does not stop, no memory is corrupted, and the results of prerendering do not change.
+- **ASIO drivers (§8.2):** a driver for tests is made to misbehave on purpose: numbers and sizes out of range, long strings without a terminator, callbacks after stopping, a crash on release, functions that do not return, changes of the floating-point environment. With each, the DAW does not stop, no memory is corrupted, and the prerendered outputs stay within their bounds of error.
 - **The faults of external processes (§10.1):** plugins that break on purpose are made for each of CLAP, VST3 and AU: crashes and endless loops at each stage (loading, initializing, processing, saving and loading the state, opening and closing the GUI, releasing), memory allocated without end, ever more threads, huge output, runaway threads of high priority, a reset of the GPU.
   - In addition, external processes are killed at every boundary between IPC messages and at random moments, during playback, export, prerendering, saving and editing.
-  - In every case, the following holds: neither the core process, the audio process nor the UI process crashes. The threads of the user interface do not stop. The core process remains even when memory is used up. The output of the paths that do not depend on the broken node matches, bit for bit, that without the fault. The project can be saved, and the state of the broken plugin is not lost. Nothing of the fault remains in the prerendered outputs.
+  - In every case, the following holds: neither the core process, the audio process nor the UI process crashes. The threads of the user interface do not stop. The core process remains even when memory is used up. The output of the paths that do not depend on the broken node stays within its bounds of error, as without the fault. The project can be saved, and the state of the broken plugin is not lost. Nothing of the fault remains in the prerendered outputs.
   - The core process, the audio process and the UI process are killed at random moments as well. What the table of §8.4 says for a crash happens, and the recovered state meets the conditions of §11.11.
 - **What the clipboard and drag and drop deliver.**
 - **The space of settings** (principle 5).
@@ -2013,7 +2016,7 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
   - By default, non-finite values are detected at the boundary of the output of a plugin, **replaced with 0, and a warning shown on the node**.
   - How they are handled is a setting (principle 5). The choices are replacing them with 0 (the default), passing them on as they are (for investigating faults), and stopping the node's output to make it silent.
   - Where they are checked is a setting too. By default, at the boundary of the outputs of plugins and **just before file outputs and device outputs**. MUTOS's own nodes accept extreme parameters too, by principle 5, so they can output non-finite values; the check just before the outputs is the last defence against that.
-  - The replacement is deterministic, so the guarantee of §6.2 holds.
+  - The replacement goes by the value alone, so that it depends neither on the block length nor on timing (§6.2).
 - **Against finite but excessive amplitudes.** Even without non-finite values, extreme parameters or the faults of plugins can output huge finite values, such as $`10^{30}`$. Handed to a device in floating point, depending on how the system and the driver treat it, it can become a signal at full volume, which can harm loudspeakers and hearing.
   - A protection of amplitude can be placed just before a device output. **It is disabled by default**, and enabled in the settings, so as not to stand in the way of raising loudness up to just below 0 dBFS. For projects that are not trusted (§11.7), however, it is enabled by default.
   - The limit is a setting (principle 5).
@@ -2023,10 +2026,10 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 ### 13.4 Comparison and measurement
 
 - **Differential fuzzing:** the same input is given to MUTOS's implementation and to a reference implementation, and the results are compared.
-  - The kernels in assembly against their portable forms (§7).
+  - The kernels, portable forms and those in assembly alike, each against a reference of higher precision (§6.1).
   - MUTOS's own decoders against reference implementations (libFLAC, FFmpeg and so on), used in the CI alone.
   - MUTOS's own decompression of Zstandard against the reference zstd, and its own SHA-256 against `sha256sum`.
-- **Differential fuzzing of prerendering:** for projects that fuzzing generates, the following outputs are checked to match bit for bit (§5.2, §6.2). The parts covered are those made of MUTOS's own nodes alone.
+- **Fuzzing of prerendering:** for projects that fuzzing generates, each of the following outputs is checked to lie within its bounds of a rendering of the same project by the references of its parts (§5.2, §6.1). The parts covered are those made of MUTOS's own nodes alone.
   - Playback with prerendered outputs, and playback without them.
   - Exports with different block lengths (one sample included).
   - Prerendered outputs made again partly after an edit at an arbitrary time, and made again from the start.
@@ -2041,19 +2044,19 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 
 ## 14. Milestones
 
-A tool that exports without a user interface comes before the user interface, built so that the guarantees of §5.2 and §6.2 can be checked (the same idea as Keptone's M3). Each stage ends when its tests pass in the CI and the documents are updated.
+A tool that exports without a user interface comes before the user interface, built so that what §5.2 and §6 promise can be checked (the same idea as Keptone's M3). Each stage ends when its tests pass in the CI and the documents are updated.
 
 | Stage | Contents | Done when |
 | --- | --- | --- |
 | M0 | The scaffolding: the workspace, lints, pinned toolchains, REUSE, `docs/DEPENDENCIES.md`, and the skeleton of the CI (three systems). | With empty crates, the CI passes on the three systems. |
-| M1 | The first shared computational parts (docs/ALGORITHMS.md): the FFT (real, Bluestein), the design of IIR filters and running them as second-order sections, halfband and multistage resampling, the sum over a binary tree of fixed shape. References, and tests of accuracy. | Each part meets its promise of accuracy. Where a form of naked functions exists, it matches the reference within that promise at each level of instruction set (under SDE for the levels that no runner has); identical bits are not required (§6.1). |
+| M1 | The first shared computational parts (docs/ALGORITHMS.md): the FFT (real, Bluestein), the design of IIR filters and running them as second-order sections, halfband and multistage resampling, the sum over a binary tree of fixed shape. References, and tests of accuracy. | Each part keeps its bounds of error in every form and at each level of instruction set (under SDE for the levels that no runner has), each measured against the reference itself (§6.1). |
 | M2 | The graph, the timeline and the project: type checks, the check of cycles, the expansion of subgraphs, rational time and the tempo map, reading and writing the folder form (the manifest, hashes, atomic saving, versions and unknown items, where the states of plugins lie, §11), edit operations and undo (§3.6). Fuzzing of each parser and of the edit operations. Parsers separate from I/O, which do not recurse in proportion to depth (§13.3). The checks of the names and kinds of files (§11.13). Computing the size of subgraphs after the expansion (§13.3). Reading and writing the recovery journal (§11.11), which takes the key of the authentication code from outside; M6 connects it to the keystore (§11.8). | Round trips match byte for byte. Arbitrary sequences of edit operations keep the invariants, and undoing them gives back the original. The recovery journal passes the tests of cutting and breaking it (§11.11). A day of fuzzing in the CI finds nothing. |
-| M3 | The engine without a user interface: the compilation into a schedule, parallel execution, delay compensation, the first nodes (clip playback, gain, mixer, a single filter, delay, file output), reading WAV and BW64 (`mutos-media`), and the tool that exports (`mutos-tools render`). | The hashes of exports match across different block lengths (one sample and random lengths included) and timings of threads. No subnormal number is carried over. |
-| M4 | Prerendering (§5.2): snapshots of internal states, keys, invalidation, rendering in the background. | The differential fuzzing of prerendering (§13.4) finds the outputs with and without it the same bit for bit. |
+| M3 | The engine without a user interface: the compilation into a schedule, parallel execution, delay compensation, the first nodes (clip playback, gain, mixer, a single filter, delay, file output), reading WAV and BW64 (`mutos-media`), and the tool that exports (`mutos-tools render`). | Exports lie within their bounds of error at any block length (one sample and random lengths included) and with any timing of the threads (§6.2). No subnormal number is carried over. |
+| M4 | Prerendering (§5.2): snapshots of internal states, keys, invalidation, rendering in the background. | The fuzzing of prerendering (§13.4) finds the outputs with and without it within their bounds of error. |
 | M5 | Device input and output (§8.2): starting with Linux (PipeWire, ALSA's `hw`), then WASAPI (shared and exclusive) and Core Audio. ASIO needs the exchange between processes (§10.4), and comes in M6. Real-time priorities, the detection of allocations, RTSan. The protection against excessive amplitudes (§13.3). The separation of the core process and the audio process, the protection of the communication between them, and the isolation of the audio process (§8.4 to §8.6). Waking from sleep (§8.7). | RTSan reports nothing. In exclusive mode, 32-bit integer samples are checked to reach the device bit for bit (through a digital loopback or the like). Killing the audio process does not lose the project, and the process can be opened again. |
 | M6 | Hosting plugins (§10), starting with the isolation on Linux. The management of external processes, and the rules that keep faults from spreading (§10.1). The approval of plugins (§10.10). The trust levels and their record (§11.7). The protection of the local record (§11.8). The records of where a crash happened, and trial openings (§11.12). The processes that read media and render (§8.4). Noticing a shortage of memory, and committing the journal sooner (§11.11). The ASIO host (§8.2). After the tests of the required layers pass, AppArmor and then SELinux as optional layers (§10.11). | The tests of the faults of external processes (§13.1) pass on the three systems. IPC and seccomp's notifications are fuzzed. The tests of isolation (forbidden operations are refused) pass both with the optional layers and without them. In the fuzzing of the protected view (§11.7), no process of a plugin starts. No binary that has not been approved is loaded. Tampering with the record does not loosen the defences. |
 | M7 | The frontends: the model of the canvases (§8.1), Qt first (the development environment is Kubuntu), then WinUI and SwiftUI. The separation of the UI process, the protection of its communication, and its isolation (§8.4 to §8.6). What is done against updates, hangs and a project open in two places (§8.7). Showing strings from outside (§11.13). The bar of the protected view, and changing the level (§11.7). The screens of the recovery (§11.11). Safe mode, and the screens that find the cause (§11.12). | The fuzzing of sequences of edit operations passes on the model of the user interface too. Each system's design guidelines are checked to be followed. Killing the UI process does not interrupt playback. |
-| M8 | The rest of the initial nodes (docs/NODES.md), decoders of FLAC and MP3, the export dialog (dither, §2.2), the single-file form (§11.6). | Each node matches its reference implementation. The conversion between the single-file form and the folder form is exact byte for byte. |
+| M8 | The rest of the initial nodes (docs/NODES.md), decoders of FLAC and MP3, the export dialog (dither, §2.2), the single-file form (§11.6). | Each node lies within its bounds of error of its reference. The conversion between the single-file form and the folder form is exact byte for byte. |
 
 These belong to the conditions of none of the stages, and come after M6.
 

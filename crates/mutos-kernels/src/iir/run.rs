@@ -8,8 +8,7 @@
 
 //! Running a plan of sections: a [`Filter`] holds one channel's states, made from a plan off the audio
 //! thread and run with it. Running allocates nothing, and every section takes its samples one after
-//! another with the same operations, whatever sections run beside it (`cascade`), so that the output
-//! is the same however the input is divided.
+//! another, whatever sections run beside it (`cascade`) and however the input is divided.
 
 #![expect(
     clippy::inline_always,
@@ -35,7 +34,7 @@ use crate::scratch::{Kept, Room, Scratch};
 /// - The state-variable structure keeps its integrators' states s₁ and s₂: y = b₀x + (n₁s₁ + n₂s₂),
 ///   and with v = x − s₂, s₁ ← hv + (−ds₁ + s₁) and s₂ ← pv + (qs₁ + s₂).
 ///
-/// The states on the right are the former ones. Each product is added to what stands in parentheses
+/// The states on the right are the former ones. In the portable form each product is added to what stands in parentheses
 /// after it, or alone, in one fused step, and the last of two products in a sum is rounded by itself.
 /// The order is that by which the next step waits for the fewest operations: for one in direct form I,
 /// for three every two steps in the transposed direct form II, and for two in the state-variable

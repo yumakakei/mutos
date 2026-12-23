@@ -9,9 +9,9 @@
 //! mutos-kernels' IIR filters on what libFuzzer makes up: cascades of up to four sections, of
 //! coefficients of any bits or of the cookbook's designs, in each structure, run on any numbers,
 //! NaN, the infinities and the subnormal numbers among them, under any threshold of the rules for
-//! their states: run with no panic, the same numbers however the input is divided and across a
-//! snapshot, the operations that their documentation states, and within their bounds of
-//! double-double where the numbers are finite (`properties::filter::filter`, which the crate's tests
+//! their states: run with no panic, and at every level of instruction set, for one signal and for
+//! several, however the input is divided and across a snapshot, within their bounds of the exact
+//! recursion in double-double (`properties::filter::filter`, which the crate's tests
 //! check as well).
 #![no_main]
 #![forbid(unsafe_code)]

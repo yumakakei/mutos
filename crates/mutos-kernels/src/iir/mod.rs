@@ -334,8 +334,7 @@ impl Plan {
         plan.at(Level::best())
     }
 
-    /// The plan of the same sections for another level of instruction set. Its filters give the same
-    /// bits, as every level takes the same operations.
+    /// The plan of the same sections for another level of instruction set, whose filters keep the same bounds of error.
     ///
     /// # Errors
     ///

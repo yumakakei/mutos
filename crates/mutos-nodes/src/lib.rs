@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The built-in nodes of MUTOS (docs/NODES.md). Each node is a combination of the shared parts of
-//! `mutos-kernels` and `mutos-optim`, and its output does not depend on the length of the host's
+//! `mutos-kernels` and `mutos-optim`, and computes the same thing whatever the length of the host's
 //! blocks. Every node's internal state can be taken as a snapshot and restored.
 //!
 //! Nothing is here yet: the first nodes come in milestone M3, the rest of the initial ones in M8

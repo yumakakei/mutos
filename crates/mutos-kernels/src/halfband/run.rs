@@ -9,8 +9,7 @@
 //! Running a plan of halfband stages: a [`Decimator`] and an [`Interpolator`], each the state of one
 //! channel, made from a plan off the audio thread and run with it, so that one plan serves every
 //! channel and every node that takes it. Running allocates nothing. It takes a chunk of samples
-//! through one stage after another, each of whose outputs is the same operations on the same samples
-//! however the input is divided.
+//! through one stage after another, each of whose outputs is a sum over the same samples however the input is divided.
 
 #![expect(
     clippy::inline_always,
@@ -416,8 +415,7 @@ const TAPS: usize = 4;
 /// For each output k of a windowed stage, Σⱼ c·hⱼ(xₖ₋₍d₋ⱼ₎/₂ + xₖ₋₍d₊ⱼ₎/₂) over the odd j from d down
 /// to 1, c = `scale`, each pair's sum rounded and taken by one fused step: `line` holds x from d
 /// samples before the first output's. [`TILE`] outputs are summed at a time, a few taps of each and
-/// then the next's, so that vectors of any length serve them; each output takes its own terms in the
-/// same order whichever tile it lies in.
+/// then the next's, so that vectors of any length serve them.
 fn pairs(taps: &[f64], scale: f64, line: &[f64], out: &mut [f64]) {
     let (tiles, rest) = out.as_chunks_mut::<TILE>();
     let mut line = line;
@@ -526,8 +524,8 @@ impl Decimator {
     /// Takes as many signals as there are decimators, each through its own by the same plan, and returns how many outputs
     /// of each it has written to the front of its place in `outputs`. Up to four signals at a time go through an
     /// elliptic stage side by side where the plan's level has kernels for it, which takes less time than one
-    /// after another. Each signal's outputs are the same bits as those of [`Decimator::run`]. It allocates
-    /// nothing.
+    /// after another. Each signal's outputs keep the bounds of error of those of [`Decimator::run`]. It
+    /// allocates nothing.
     ///
     /// # Panics
     ///
@@ -955,8 +953,8 @@ impl Interpolator {
     /// Takes as many signals as there are interpolators, each through its own by the same plan, and returns how many
     /// outputs of each it has written to the front of its place in `outputs`. Up to four signals at a time go
     /// through an elliptic stage side by side where the plan's level has kernels for it, which takes less time
-    /// than one after another. Each signal's outputs are the same bits as those of [`Interpolator::run`]. It
-    /// allocates nothing.
+    /// than one after another. Each signal's outputs keep the bounds of error of those of
+    /// [`Interpolator::run`]. It allocates nothing.
     ///
     /// # Panics
     ///

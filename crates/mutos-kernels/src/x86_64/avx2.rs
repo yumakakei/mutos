@@ -54,8 +54,8 @@ pub fn windowed(taps: usize) -> Option<windowed::Kernels> {
         ..ALONE
     };
     match taps {
-        0..4 => None,
-        4..16 => Some(ALONE),
+        0..6 => None,
+        6..16 => Some(ALONE),
         16.. => Some(GROUPED),
     }
 }

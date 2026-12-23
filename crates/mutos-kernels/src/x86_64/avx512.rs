@@ -123,8 +123,8 @@ pub fn windowed(taps: usize) -> Option<windowed::Kernels> {
         ..ALONE
     };
     match taps {
-        0..8 => avx2::windowed(taps),
-        8..32 => Some(ALONE),
+        0..10 => avx2::windowed(taps),
+        10..32 => Some(ALONE),
         32.. => Some(GROUPED),
     }
 }
