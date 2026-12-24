@@ -12,6 +12,7 @@ use std::collections::TryReserveError;
 use std::mem::offset_of;
 use std::ptr;
 
+use super::Choice;
 use super::set::{Kernel, STRIDE, run};
 use crate::aligned::Table;
 use crate::level::Level;

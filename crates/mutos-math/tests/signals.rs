@@ -13,8 +13,9 @@
 mod properties;
 
 use mutos_math::dd::DoubleDouble;
+use mutos_math::level::Level;
 use mutos_math::slices;
-use properties::{Function, check_all, functions};
+use properties::{Exact, Function, check_all, functions};
 
 /// SplitMix64 (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014): the same numbers
 /// from the same seed on every machine.
@@ -129,7 +130,7 @@ fn for_each_function(work: impl Fn(&Function) + Sync) {
 }
 
 /// How many arguments are drawn from each domain.
-const DRAWN: u32 = 1 << 16;
+const DRAWN: u32 = 1 << 18;
 
 #[test]
 fn errors_lie_within_the_bounds_and_are_as_those_of_one_rounding() {
@@ -137,17 +138,22 @@ fn errors_lie_within_the_bounds_and_are_as_those_of_one_rounding() {
         for (index, domain) in (0..).zip(domains(function.name)) {
             let mut random = Random(0x5EED + index);
             let arguments: Vec<f64> = (0..DRAWN).map(|_| domain.draw(&mut random)).collect();
-            let mut results = arguments.clone();
-            (function.slice)(&mut results);
-            let mut squares = [0.0, 0.0];
-            for (&x, &result) in arguments.iter().zip(&results) {
-                for (square, result) in squares.iter_mut().zip([result, (function.one)(x)]) {
-                    let error = function.check(x, result);
-                    *square += error * error;
-                }
+            let values: Vec<Exact> = arguments.iter().map(|&x| (function.exact)(x)).collect();
+            // One by one, and in slices at every level.
+            let mut forms = vec![arguments.iter().map(|&x| (function.one)(x)).collect::<Vec<f64>>()];
+            for level in Level::available() {
+                let mut results = arguments.clone();
+                (function.slice)(level, &mut results);
+                forms.push(results);
             }
-            for square in squares {
-                // 1/√12 of a unit, if the roundings fall evenly. So many draws bring it within 0.2 % of that at one
+            for results in forms {
+                let square: f64 = arguments
+                    .iter()
+                    .zip(&values)
+                    .zip(&results)
+                    .map(|((&x, &exact), &result)| function.check(x, exact, result).powi(2))
+                    .sum();
+                // 1/√12 of a unit, if the roundings fall evenly. So many draws bring it within 0.1 % of that at one
                 // standard deviation, 4/5 its square's variance over their number and half of that.
                 let mean = (square / f64::from(DRAWN)).sqrt();
                 assert!(
@@ -200,10 +206,15 @@ fn results_lie_within_the_bounds_of_mpmath() {
                     function.name
                 );
             }
-            let mut results = [x; 5];
-            (function.slice)(&mut results);
-            for result in [(function.one)(x), results[0], results[4]] {
-                function.check(x, result);
+            let mut results = vec![(function.one)(x)];
+            for level in Level::available() {
+                // By the kernels, and what is left of a slice after whole vectors.
+                let mut slice = [x; 9];
+                (function.slice)(level, &mut slice);
+                results.extend([slice[0], slice[8]]);
+            }
+            for result in results {
+                function.check(x, exact, result);
                 // And of mpmath's own number, to which the check above holds only through ours.
                 let unit = value.hi.abs().max(f64::MIN_POSITIVE) * f64::EPSILON;
                 if value.hi.is_finite() {
@@ -232,9 +243,16 @@ fn is(name: &str, x: f64, exact: f64) {
         .iter()
         .find(|function| function.name == name)
         .expect("a function");
-    let mut results = [0.25, x, 0.25];
-    (function.slice)(&mut results);
-    for result in [(function.one)(x), results[1]] {
+    let mut results = vec![(function.one)(x)];
+    for level in Level::available() {
+        for place in [1, 8] {
+            let mut slice = [0.25; 9];
+            slice[place] = x;
+            (function.slice)(level, &mut slice);
+            results.push(slice[place]);
+        }
+    }
+    for result in results {
         assert!(
             result == exact || result.is_nan() && exact.is_nan(),
             "{name}({x:e}) = {result:e}"
@@ -269,14 +287,19 @@ fn special_arguments() {
         is("cos2pi", whole, 1.0);
         is("tanpi", whole, 0.0);
     }
-    for (x, pole) in [
-        (0.5, infinity),
-        (-0.5, -infinity),
-        (1.5, -infinity),
-        (2.5, infinity),
-        (-1.5, infinity),
+    // The poles of the tangent, up to where the whole turns are taken away first and beyond.
+    for even in [
+        0.0,
+        2.0,
+        -2.0,
+        1e6,
+        2.0_f64.powi(40) - 2.0,
+        2.0_f64.powi(40),
+        -(2.0_f64.powi(41)),
+        2.0_f64.powi(50),
     ] {
-        is("tanpi", x, pole);
+        is("tanpi", even + 0.5, infinity);
+        is("tanpi", even + 1.5, -infinity);
     }
     is("tanpi", 0.25, 1.0);
     for (name, end) in [
@@ -359,5 +382,5 @@ fn slices_of_every_length_hold_special_numbers_beside_others() {
 #[test]
 #[should_panic(expected = "as many sines and cosines as phases")]
 fn fewer_sines_than_phases_are_refused() {
-    slices::sin_cos_2pi(&[0.0; 3], &mut [0.0; 2], &mut [0.0; 3]);
+    slices::sin_cos_2pi(Level::best(), &[0.0; 3], &mut [0.0; 2], &mut [0.0; 3]);
 }

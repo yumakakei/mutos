@@ -21,8 +21,8 @@ The tables:
 - the logarithms: a mantissa z lies in one of 128 intervals from 0.6855 on, each of 2^45 units of binary64; for each
   the inverse c of few bits for which z c - 1 stays smallest, among those for which it is a binary64 exactly, and
   -log2 c in two parts, the first of them whole in units of 2^-42, so that its sum with an exponent is exact;
-- sin 2 pi i/128 and its derivative in turns, 2 pi cos 2 pi i/128, each as a double-double, for i up to a turn and a
-  quarter, so that the cosine takes the same rows a quarter of a turn on.
+- sin 2 pi i/128 and its derivative in turns, 2 pi cos 2 pi i/128, each as a double-double, for i from half a turn
+  before 0 to three quarters of a turn on, so that the cosine takes the same rows a quarter of a turn on.
 
 The polynomials are nearly the best ones by the largest error, weighted as the function that takes them has it: by
 Lawson's method (C. L. Lawson, "Contributions to the theory of linear least maximum approximation", dissertation,
@@ -234,9 +234,9 @@ def logarithms() -> list[list[int]]:
 
 
 def turns() -> list[list[int]]:
-    """sin 2 pi i/128 and 2 pi cos 2 pi i/128 as double-doubles, i up to a turn and a quarter."""
+    """sin 2 pi i/128 and 2 pi cos 2 pi i/128 as double-doubles, i from half a turn before 0 to 3/4 on."""
     rows = []
-    for i in range(STEPS + STEPS // 4):
+    for i in range(-STEPS // 2, 3 * STEPS // 4 + 1):
         turn = 2 * mpf(i) / STEPS
         rows.append([bits(part) for value in (mp.sinpi(turn), TAU * mp.cospi(turn)) for part in pair(value)])
     return rows
@@ -249,9 +249,8 @@ HEADER = """\
 // Written by scripts/math_tables.py with mpmath; do not edit.
 
 //! The tables and the polynomials of the functions of signals, by `scripts/math_tables.py`, which tells how each is
-//! made. The tables hold the bits of binary64, a row for each number that an argument lies beside.
-
-use crate::Table;
+//! made. The tables hold the bits of binary64, a row for each number that an argument lies beside. The functions and
+//! the kernels take them from where `numbers` lays them out.
 """
 
 
@@ -259,9 +258,9 @@ def table(name: str, columns: int, documentation: str, rows: list[list[int]]) ->
     """A table of the Rust module."""
     lines = [f"/// {line}" for line in documentation.splitlines()]
     lines.append("#[rustfmt::skip] // A row a line.")
-    lines.append(f"pub static {name}: Table<[[u64; {columns}]; {len(rows)}]> = Table([")
+    lines.append(f"pub const {name}: [[u64; {columns}]; {len(rows)}] = [")
     lines += [f"    [{', '.join(literal(raw) for raw in row)}]," for row in rows]
-    return [*lines, "]);", ""]
+    return [*lines, "];", ""]
 
 
 def constant(name: str, documentation: str, value: mpf) -> list[str]:
@@ -307,7 +306,7 @@ def main() -> None:
     out += table(
         "TURNS",
         4,
-        "`sin(2 pi i/128)` and `2 pi cos(2 pi i/128)`, each as a double-double, for `i` up to a turn and a quarter.",
+        "`sin(2 pi i/128)` and `2 pi cos(2 pi i/128)`, each as a double-double, for `i` from -64 to 96.",
         turns(),
     )
     for name, documentation in POLYNOMIALS.items():

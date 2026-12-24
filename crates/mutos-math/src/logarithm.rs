@@ -8,7 +8,7 @@
 
 //! The logarithms of signals: log₂ x, log₂(1 + x) and the level of a gain in dB.
 //!
-//! x = 2ᵏ·z, z from 0.6855 to 1.371 in one of 128 intervals, for each of which [`LOGARITHMS`] has a number c of few bits,
+//! x = 2ᵏ·z, z from 0.6855 to 1.371 in one of 128 intervals, for each of which a table has a number c of few bits,
 //! nearly the inverse of all numbers in it: r = zc − 1 is a binary64 exactly, at most 0.0053 in size, and
 //! log₂ x = k − log₂ c + log₂(1 + r). k and the first part of −log₂ c make an exact sum K, and
 //! log₂(1 + r) = r log₂ e + r²·q(r), q a polynomial of seven terms. K + r log₂ e is taken as a rounded sum and what that
@@ -20,8 +20,9 @@
 
 use crate::dd::LOG2_E;
 use crate::eft::{fast_two_sum, two_product, two_sum};
-use crate::tables::{DECIBELS, DECIBELS_LO, FIRST_MANTISSA, LOG2_TAIL, LOGARITHMS};
-use crate::{fused_sum, horner, row};
+use crate::numbers::NUMBERS;
+use crate::tables::{DECIBELS, DECIBELS_LO, FIRST_MANTISSA, LOG2_TAIL};
+use crate::{by_pairs, fused_sum, row};
 
 /// log₂ x: −∞ at 0, and NaN below it.
 #[inline]
@@ -101,7 +102,7 @@ struct Place {
 #[inline(always)]
 fn place(x: f64) -> Place {
     let from = x.to_bits().wrapping_sub(FIRST_MANTISSA);
-    let [log, log_lo, c, _] = LOGARITHMS.0[row(from >> 45)];
+    let [log, log_lo, c, _] = NUMBERS.logarithms[row(from >> 45)];
     // The upper 12 bits, k with its sign, turned into a number of units of 2⁵² + 2¹¹, where a unit is 1.
     let k = f64::from_bits((from >> 52) ^ 0x4330_0000_0000_0800) - 4_503_599_627_372_544.0;
     Place {
@@ -121,7 +122,8 @@ fn log2_parts(x: f64) -> (f64, f64) {
     let r = z.mul_add(at.c, -1.0);
     let (hi, lo) = fused_sum(at.k + at.log, r, LOG2_E.hi);
     let rest = r.mul_add(LOG2_E.lo, lo + at.log_lo);
-    (hi, (r * r).mul_add(horner(&LOG2_TAIL, r), rest))
+    let r2 = r * r;
+    (hi, r2.mul_add(by_pairs(&LOG2_TAIL, r, r2), rest))
 }
 
 /// log₂(1 + x + y) for x above −1 and y small beside it, in the same parts. 1 + x is taken as its rounded sum s and
@@ -140,7 +142,8 @@ pub(crate) fn log2p1_parts(x: f64, y: Option<f64>) -> (f64, f64) {
     });
     let (hi, lo) = fused_sum(at.k + at.log, r, LOG2_E.hi);
     let rest = r.mul_add(LOG2_E.lo, r_lo.mul_add(LOG2_E.hi, lo + at.log_lo));
-    (hi, (r * r).mul_add(horner(&LOG2_TAIL, r), rest))
+    let r2 = r * r;
+    (hi, r2.mul_add(by_pairs(&LOG2_TAIL, r, r2), rest))
 }
 
 /// log₂ x for x no positive normal number, as two parts, the second 0 where the first is not finite.

@@ -30,56 +30,22 @@ mod run;
 #[path = "run_checked.rs"]
 mod run;
 
-use super::{Eights, bins, lanes as many, paths, stages, windowed};
+use super::{Choice, Eights, lanes as many, paths, windowed};
+use crate::level::Set;
 
 pub use run::run;
 
 /// A kernel, which takes what it goes by from memory.
 pub type Kernel<C> = unsafe extern "C" fn(call: *const C);
 
-/// The sets of instructions that kernels are written for here, the first of them none at all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Set {
-    Portable,
-    /// The baseline's NEON, two lanes a vector, with its fused operations.
-    Neon,
-}
-
-impl Set {
-    /// The sets that this processor has, as every one has the baseline, the most preferred last.
-    pub fn available() -> impl Iterator<Item = Self> {
-        [Self::Portable, Self::Neon].into_iter()
-    }
-
-    /// The set's name.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Portable => "portable",
-            Self::Neon => "neon",
-        }
-    }
-
-    /// The kernels of a windowed halfband stage of this many taps besides the middle one.
-    pub fn windowed(self, _: usize) -> Option<windowed::Kernels> {
+/// None of the complex transform's stages, for which the compiler has registers enough here, nor of the real transform's own
+/// steps, nor of the outputs of a decimating elliptic stage, which the portable form reads one by one.
+impl Choice for Set {
+    fn windowed(self, _: usize) -> Option<windowed::Kernels> {
         (self == Self::Neon).then_some(neon::WINDOWED)
     }
 
-    /// The kernels of the complex transform's stages: none, as the compiler has registers enough for them here.
-    pub fn stages(self) -> Option<&'static stages::Kernels> {
-        match self {
-            Self::Portable | Self::Neon => None,
-        }
-    }
-
-    /// The kernels of the real transform's own steps: none.
-    pub fn bins(self) -> Option<&'static bins::Kernels> {
-        match self {
-            Self::Portable | Self::Neon => None,
-        }
-    }
-
-    /// The kernels of the two paths of an elliptic halfband stage for this many signals side by side.
-    pub fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
+    fn paths(self, signals: usize) -> Option<&'static paths::Kernels> {
         match (self, signals) {
             (Self::Neon, 1) => Some(&neon::PATHS[0]),
             (Self::Neon, 2) => Some(&neon::PATHS[1]),
@@ -87,21 +53,11 @@ impl Set {
         }
     }
 
-    /// The kernel of the outputs of a decimating elliptic stage from the pairs of its paths' outputs: none, as the portable
-    /// form reads them one by one.
-    pub fn halves(self) -> Option<Kernel<paths::Halves>> {
-        match self {
-            Self::Portable | Self::Neon => None,
-        }
-    }
-
-    /// The kernel of a section by itself.
-    pub fn eights(self) -> Option<Eights> {
+    fn eights(self) -> Option<Eights> {
         (self == Self::Neon).then_some(eights::NEON)
     }
 
-    /// The kernels that run the sections of so many signals side by side.
-    pub fn lanes(self, signals: usize) -> Option<[&'static many::Kernels; 2]> {
+    fn lanes(self, signals: usize) -> Option<[&'static many::Kernels; 2]> {
         let index = [1, 2, 4].iter().position(|count| *count == signals)?;
         (self == Self::Neon).then_some([&lanes::NEON[index]; 2])
     }

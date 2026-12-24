@@ -8,7 +8,7 @@
 
 //! What the functions of signals keep at every argument, for the tests, which draw arguments, and for the fuzz target,
 //! which is given any: each result lies within its function's bound of the exact value (docs/ALGORITHMS.md §2.9), one
-//! number at a time and in slices of any length.
+//! number at a time and in slices of any length, at every level of instruction set that the processor has.
 //!
 //! The exact values come in double-double, through the functions for plans, within 2⁻⁸⁰ of themselves; the tests hold
 //! them against the references of mpmath.
@@ -18,6 +18,7 @@
 use mutos_math::dd::{DoubleDouble, LN_2, LOG2_10, LOG2_E, PI, power_of_two};
 use mutos_math::eft::two_sum;
 use mutos_math::elementary::{cos_sin_2pi_dd, exp2_dd, exp2m1_dd, log2_dd};
+use mutos_math::level::Level;
 use mutos_math::slices;
 
 /// A value times 2^lift, so that both of its parts are normal numbers though the value is not.
@@ -39,7 +40,7 @@ impl From<DoubleDouble> for Exact {
 pub struct Function {
     pub name: &'static str,
     pub one: fn(f64) -> f64,
-    pub slice: fn(&mut [f64]),
+    pub slice: fn(Level, &mut [f64]),
     pub exact: fn(f64) -> Exact,
     pub bound: f64,
     /// The bound where the exact value is below 2⁻⁹⁰⁰ in size, which leaves the second parts of double-doubles no room.
@@ -110,15 +111,15 @@ pub fn functions() -> [Function; 14] {
 }
 
 /// The sines of a slice of phases, by the function of both.
-fn sines(values: &mut [f64]) {
+fn sines(level: Level, values: &mut [f64]) {
     let turns = values.to_vec();
-    slices::sin_cos_2pi(&turns, values, &mut vec![0.0; turns.len()]);
+    slices::sin_cos_2pi(level, &turns, values, &mut vec![0.0; turns.len()]);
 }
 
 /// The cosines, likewise.
-fn cosines(values: &mut [f64]) {
+fn cosines(level: Level, values: &mut [f64]) {
     let turns = values.to_vec();
-    slices::sin_cos_2pi(&turns, &mut vec![0.0; turns.len()], values);
+    slices::sin_cos_2pi(level, &turns, &mut vec![0.0; turns.len()], values);
 }
 
 impl Function {
@@ -128,8 +129,8 @@ impl Function {
     /// # Panics
     ///
     /// If the one is finite and the other is not, or they are infinite with different signs.
-    pub fn error(&self, x: f64, result: f64) -> f64 {
-        let Exact { value, lift } = (self.exact)(x);
+    pub fn error(&self, x: f64, exact: Exact, result: f64) -> f64 {
+        let Exact { value, lift } = exact;
         let told = || {
             format!(
                 "{}({x:e} = {:#018x}) = {result:e}, not {:e}",
@@ -160,10 +161,9 @@ impl Function {
     /// # Panics
     ///
     /// If it lies beyond the bound.
-    pub fn check(&self, x: f64, result: f64) -> f64 {
-        let error = self.error(x, result).abs();
-        let Exact { value, lift } = (self.exact)(x);
-        let least = exponent(value.hi) - lift < -900;
+    pub fn check(&self, x: f64, exact: Exact, result: f64) -> f64 {
+        let error = self.error(x, exact, result).abs();
+        let least = exponent(exact.value.hi) - exact.lift < -900;
         let bound = if least { self.bound_of_least } else { self.bound };
         assert!(
             error <= bound,
@@ -188,17 +188,22 @@ fn last_place(value: DoubleDouble, lift: i32) -> i32 {
     last.max(-1074) + lift
 }
 
-/// The numbers of a slice, each by the function of one number and by that of slices, held to the bound.
+/// The numbers of a slice, each by the function of one number and by that of slices at every level, held to the bound.
 ///
 /// # Panics
 ///
 /// If a result lies beyond the bound.
 pub fn check_all(function: &Function, arguments: &[f64]) {
-    let mut results = arguments.to_vec();
-    (function.slice)(&mut results);
-    for (&x, &result) in arguments.iter().zip(&results) {
-        function.check(x, result);
-        function.check(x, (function.one)(x));
+    let values: Vec<Exact> = arguments.iter().map(|&x| (function.exact)(x)).collect();
+    for (&x, &exact) in arguments.iter().zip(&values) {
+        function.check(x, exact, (function.one)(x));
+    }
+    for level in Level::available() {
+        let mut results = arguments.to_vec();
+        (function.slice)(level, &mut results);
+        for ((&x, &exact), &result) in arguments.iter().zip(&values).zip(&results) {
+            function.check(x, exact, result);
+        }
     }
 }
 

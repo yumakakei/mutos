@@ -10,17 +10,15 @@
 
 #![expect(clippy::inline_always, reason = "loops over the functions are to run in vectors")]
 
-/// A table that begins at a cache line.
-#[derive(Debug)]
-#[repr(C, align(64))]
-pub struct Table<T>(pub T);
-
 /// 2⁵² + 2⁵¹, between whose neighbours lies 1: a number below 2⁵¹ in size added to it is rounded to the nearest whole
 /// one, a tie to the even one, which stands in the lowest bits of the sum.
 pub const SHIFT: f64 = 6_755_399_441_055_744.0;
 
 /// The same for numbers in steps of 1/128.
 pub const SHIFT_STEPS: f64 = SHIFT / 128.0;
+
+/// The same for phases, less half a turn: the row of the table of turns that it tells is that of half a turn before 0.
+pub const SHIFT_TURNS: f64 = SHIFT_STEPS + 0.5;
 
 /// The row of a table of 128 that the lowest bits of a number tell.
 #[inline(always)]
@@ -35,6 +33,20 @@ pub fn horner<const N: usize>(coefficients: &[f64; N], x: f64) -> f64 {
         return 0.0;
     };
     others.iter().rev().fold(last, |sum, &c| sum.mul_add(x, c))
+}
+
+/// The same in fused steps of which only half as many wait for one another, or nearly: c₀ + x·((c₁ + c₂x) + x²((c₃ + c₄x) +
+/// ⋯)), of x and its square. The first coefficient stands by itself where they are odd in number, so that the last step errs
+/// as Horner's does. Of an even number the first two are a pair.
+#[inline(always)]
+pub fn by_pairs<const N: usize>(coefficients: &[f64; N], x: f64, square: f64) -> f64 {
+    let (first, pairs) = coefficients.split_at(N % 2);
+    let pairs = pairs.as_chunks::<2>().0.iter().rev();
+    let sum = pairs
+        .map(|&[even, odd]| odd.mul_add(x, even))
+        .reduce(|sum, pair| sum.mul_add(square, pair))
+        .unwrap_or(0.0);
+    first.first().map_or(sum, |first| sum.mul_add(x, *first))
 }
 
 /// a + bc as the rounded sum s and what its rounding left, itself rounded: s + (a − s + bc). a − s is exact where the

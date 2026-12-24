@@ -8,7 +8,7 @@
 
 //! The trigonometric functions of signals, of a phase in turns: sin 2πx, cos 2πx, both at once, and tan πx.
 //!
-//! x less its nearest whole number is exact, and so is what it leaves beside i/128, t, at most 1/256. The table [`TURNS`]
+//! x less its nearest whole number is exact, and so is what it leaves beside i/128, t, at most 1/256. A table
 //! has S = sin(2πi/128) and D = 2π cos(2πi/128), each as a double-double, and
 //!
 //! sin 2π(i/128 + t) = S + D·t + (S·(cos 2πt − 1) + D·t·(sin 2πt/(2πt) − 1)).
@@ -20,8 +20,9 @@
 #![expect(clippy::inline_always, reason = "loops over these are to run in vectors")]
 
 use crate::eft::fast_two_sum;
-use crate::tables::{COSINE_TAIL, SINE_TAIL, TURNS};
-use crate::{SHIFT_STEPS, fused_sum, horner, quotient, row};
+use crate::numbers::NUMBERS;
+use crate::tables::{COSINE_TAIL, SINE_TAIL};
+use crate::{SHIFT_TURNS, fused_sum, horner, quotient, row};
 
 /// sin 2πx, x in turns; NaN where x is not finite.
 #[inline]
@@ -49,7 +50,7 @@ pub fn sin_cos_2pi(x: f64) -> (f64, f64) {
 #[inline]
 #[must_use]
 pub fn tanpi(x: f64) -> f64 {
-    let [numerator, denominator] = tangent_parts(within_a_turn(x));
+    let [numerator, denominator] = tangent_parts(near(x));
     tangent(numerator, denominator)
 }
 
@@ -72,11 +73,12 @@ fn far(x: f64) -> f64 {
     within_a_turn(x)
 }
 
-/// x = n/128 + t, both exactly: n in the lowest bits of the first number, and t, at most 1/256 in size.
+/// x = n/128 + t, both exactly: the row of n, counted from half a turn before 0 on, in the lowest bits of the first
+/// number, and t, at most 1/256 in size.
 #[inline(always)]
 fn split(x: f64) -> (u64, f64) {
-    let z = x + SHIFT_STEPS;
-    (z.to_bits(), x - (z - SHIFT_STEPS))
+    let z = x + SHIFT_TURNS;
+    (z.to_bits(), x - (z - SHIFT_TURNS))
 }
 
 /// The sine at a row and t beside it: the rounded sum of the two largest terms, and the rest, up to some 2⁻¹⁰ of it.
@@ -94,30 +96,30 @@ fn sine(row: &[u64; 4], t: f64) -> (f64, f64) {
 #[inline(always)]
 pub(crate) fn sin2pi_near(x: f64) -> f64 {
     let (n, t) = split(x);
-    let (hi, lo) = sine(&TURNS.0[row(n)], t);
+    let (hi, lo) = sine(&NUMBERS.turns[row(n)], t);
     hi + lo
 }
 
 #[inline(always)]
 pub(crate) fn cos2pi_near(x: f64) -> f64 {
     let (n, t) = split(x);
-    let (hi, lo) = sine(&TURNS.0[row(n) + 32], t);
+    let (hi, lo) = sine(&NUMBERS.turns[row(n) + 32], t);
     hi + lo
 }
 
 #[inline(always)]
 pub(crate) fn sin_cos_2pi_near(x: f64) -> (f64, f64) {
     let (n, t) = split(x);
-    let (sine_hi, sine_lo) = sine(&TURNS.0[row(n)], t);
-    let (cosine_hi, cosine_lo) = sine(&TURNS.0[row(n) + 32], t);
+    let (sine_hi, sine_lo) = sine(&NUMBERS.turns[row(n)], t);
+    let (cosine_hi, cosine_lo) = sine(&NUMBERS.turns[row(n) + 32], t);
     (sine_hi + sine_lo, cosine_hi + cosine_lo)
 }
 
-/// The sine and the cosine of x/2 turns, whose quotient tan πx is, for x from −1/2 to 1/2, each in two parts.
+/// The sine and the cosine of x/2 turns, whose quotient tan πx is, for x up to 2⁴⁰ in size, each in two parts.
 #[inline(always)]
 pub(crate) fn tangent_parts(x: f64) -> [(f64, f64); 2] {
     let (n, t) = split(0.5 * x);
-    [sine(&TURNS.0[row(n)], t), sine(&TURNS.0[row(n) + 32], t)]
+    [sine(&NUMBERS.turns[row(n)], t), sine(&NUMBERS.turns[row(n) + 32], t)]
 }
 
 /// The quotient of [`tangent_parts`].

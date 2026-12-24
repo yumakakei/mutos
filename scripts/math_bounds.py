@@ -18,6 +18,10 @@ what it would be without roundings: half a unit in the last place for each round
 the operations after it make of it. The polynomials' own errors are added as mpmath gives them. It does so for every row
 of the tables, at 65 places from one end of what a row serves to the other, and in the octaves where a result is near 0
 and in some beyond, and prints the largest of all, in units in the last place of the result.
+
+The bounds are those of the portable forms and of the kernels at once: both take the same operations, but for the order
+in which they take the polynomials, of which the one that may err by more counts here, and for a quotient's last
+operation, in which the kernels round once where the portable forms, which are counted, round twice.
 """
 
 import math
@@ -64,7 +68,7 @@ def polynomial(name: str) -> list[float]:
 
 def table(name: str) -> list[list[float]]:
     """A table's rows, all numbers as binary64."""
-    rows = re.findall(r"\[(0x[^\]]+)\]", part_of(name, "]);"))
+    rows = re.findall(r"\[(0x[^\]]+)\]", part_of(name, "\n];"))
     return [[binary64(raw) for raw in row.split(", ")] for row in rows]
 
 
@@ -116,6 +120,24 @@ def horner(coefficients: list[float], x: Number) -> Number:
     for c in reversed(coefficients[:-1]):
         result = fused(result, x, Number(c))
     return result
+
+
+def by_pairs(coefficients: list[float], x: Number, square: Number) -> Number:
+    """The polynomial by pairs of its terms, those of an odd number after the first (`parts::by_pairs`)."""
+    odd = len(coefficients) % 2
+    pairs = [
+        fused(Number(high), x, Number(low))
+        for low, high in zip(coefficients[odd::2], coefficients[odd + 1 :: 2], strict=True)
+    ]
+    result = pairs[-1]
+    for pair in reversed(pairs[:-1]):
+        result = fused(result, square, pair)
+    return fused(result, x, Number(coefficients[0])) if odd else result
+
+
+def in_either_order(coefficients: list[float], x: Number, square: Number) -> Number:
+    """The polynomial in the order of the kernels or in that of the portable forms, whichever may err by more."""
+    return max(horner(coefficients, x), by_pairs(coefficients, x, square), key=lambda number: number.error)
 
 
 def value_of(coefficients: list[float], x: float) -> mpf:
@@ -170,9 +192,10 @@ def exponential(name: str) -> float:
     base, worst = BASES[name], 0.0
     tail = polynomial(base.tail)
     for r, _, off in base.beside(tail):
+        square = product(r, r)
         for i in range(STEPS):
             s, t = power(i)
-            rest = fused(product(r, r), horner(tail, r), Number(t))
+            rest = fused(square, in_either_order(tail, r, square), Number(t))
             p = total(r, rest) if base.rate == 1 else fused(r, held(base.rate), rest)
             worst = max(worst, s * (p.error + off) / math.ulp(s * (1 + p.value)))
     return worst
@@ -184,6 +207,7 @@ def less_one(name: str, octaves: Iterable[int]) -> Iterator[tuple[float, float]]
     base = BASES[name]
     tail = polynomial(base.tail_less_one)
     for r, more, off in base.beside(tail):
+        square = product(r, r)
         for octave in octaves:
             for i in range(STEPS):
                 s, t = power(i)
@@ -197,7 +221,8 @@ def less_one(name: str, octaves: Iterable[int]) -> Iterator[tuple[float, float]]
                 first = s - 1 + s * p
                 if first == 0:
                     continue
-                q = fused(product(r, r), horner(tail, r), total(fused(Number(t), Number(p), p_lo), Number(t)))
+                q = total(fused(Number(t), Number(p), p_lo), Number(t))
+                q = fused(square, in_either_order(tail, r, square), q)
                 rest = left(first)
                 if base.exact and s < 1:
                     # What the rounding of s - 1 left, exactly.
@@ -235,6 +260,7 @@ def logarithm(octaves: Iterable[int], *, one_more: bool, scale: mpf | None = Non
             r = Number((low + (high - low) * (place + 1) / 2) * c - 1)
             if r.value == 0:
                 continue
+            square = product(r, r)
             more = r.value**2 * horner(tail, r).value
             off = off_beside * abs(r.value) * LOG2_E
             for octave in octaves:
@@ -247,7 +273,7 @@ def logarithm(octaves: Iterable[int], *, one_more: bool, scale: mpf | None = Non
                     rest = fused(r_lo, Number(LOG2_E, 0.0, rate.error), rest)
                     missing += r_lo.size() * abs(r.value) * LOG2_E
                 rest = fused(r, held(1 / mp.log(2) - LOG2_E), rest)
-                lo = fused(product(r, r), horner(tail, r), rest)
+                lo = fused(square, in_either_order(tail, r, square), rest)
                 result = hi + more
                 if scale is None:
                     worst = max(worst, (lo.error + missing) / math.ulp(result))
@@ -271,7 +297,7 @@ def sines(rows: Iterable[int]) -> Iterator[tuple[float, float, float]]:
         sine_off = float(abs(mpf(t.value) * (1 + s2 * value_of(sine, float(s2))) - turned))
         t2 = product(t, t)
         for i in rows:
-            s, s_lo, d, d_lo = TURNS[i]
+            s, s_lo, d, d_lo = TURNS[i + STEPS // 2]
             hi = s + d * t.value
             first = Number(-d * t.value, 0.0, half_unit(hi))
             minus_p = horner(sine, t2)
@@ -298,8 +324,8 @@ def tangent() -> float:
     """The quotient of the sine and the cosine in the same place, whose relative errors add up. The second part of the
     dividend is no rounding's rest but some thousandths of it: it is added to the remainder, which is exact, and that,
     less the quotient times the divisor's second part, multiplied by the inverse, which errs by u: 4 roundings of it."""
-    # The rows for half of an x from -1/2 to 1/2.
-    rows = [i % STEPS for i in range(-STEPS // 4, STEPS // 4 + 1)]
+    # The rows for half of an x from -1 to 1, a whole turn.
+    rows = range(-STEPS // 2, STEPS // 2 + 1)
     worst = 0.0
     for (sine, sine_error, more), (cosine, cosine_error, _) in zip(
         sines(rows), sines([i + STEPS // 4 for i in rows]), strict=True
@@ -340,7 +366,8 @@ def ln_cosh() -> float:
         rest = total(left(hi), Number(log_lo, 0.0, half_unit(log_lo)))
         rest = fused(r_lo, held(1 / mp.log(2)), rest)
         rest = fused(at, held(1 / mp.log(2) - LOG2_E), rest)
-        lo = fused(product(at, at), horner(tail, at), rest)
+        square = product(at, at)
+        lo = fused(square, in_either_order(tail, at, square), rest)
         last = fused(Number(hi), held(mp.log(2) - LN_2), left(hi * LN_2))
         last = fused(lo, Number(LN_2), last)
         result = math.log1p(c)
@@ -350,7 +377,7 @@ def ln_cosh() -> float:
 
 OCTAVES = [0, -1, 1, -2, 2, 3, 10, -10, 100, 1023, -1074]
 BOUNDS: dict[str, Callable[[], float]] = {
-    "sin2pi and cos2pi": lambda: sine(range(STEPS + STEPS // 4)),
+    "sin2pi and cos2pi": lambda: sine(range(-STEPS // 2, 3 * STEPS // 4 + 1)),
     "tanpi": tangent,
     "exp2": lambda: exponential("exp2"),
     "exp": lambda: exponential("exp"),

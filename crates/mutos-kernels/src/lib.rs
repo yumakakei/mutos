@@ -23,9 +23,12 @@
 //! transform of any length, complex and real; [`halfband`], resampling by powers of 2 through
 //! cascades of halfband stages, Kaiser-windowed and elliptic; [`iir`], IIR filters as cascades of
 //! second-order sections in three structures, with the cookbook's designs; [`flush`], the rules for
-//! recursive states; and [`level`], the levels of instruction set that plans are made for. The plans
-//! take their elementary functions and their double-double arithmetic from [`mutos_math`].
+//! recursive states; and [`level`], the levels of instruction set that plans are made for, which are
+//! [`mutos_math`]'s. The plans take their elementary functions and their double-double arithmetic from
+//! there too.
 #![deny(unsafe_code)]
+
+pub use mutos_math::level;
 
 mod aligned;
 #[expect(unsafe_code, reason = "kernels in assembly and their calls")]
@@ -34,7 +37,6 @@ pub mod fft;
 pub mod flush;
 pub mod halfband;
 pub mod iir;
-pub mod level;
 #[expect(unsafe_code, reason = "room that is read only where it has been written")]
 mod scratch;
 pub mod sum;

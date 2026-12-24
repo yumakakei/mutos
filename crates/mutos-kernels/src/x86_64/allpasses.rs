@@ -34,7 +34,7 @@ macro_rules! any_kind {
 }
 
 /// One signal, for AVX2. xmm15, xmm14, xmm12 and xmm11 have the first levels' coefficients where the levels leave them
-/// ([`row_of_16`]).
+/// (`row_of_16!`).
 #[rustfmt::skip] // An instruction a line.
 macro_rules! pair_128 {
     (states $n:tt) => { "mov rax, [rdi + 192]\n" };

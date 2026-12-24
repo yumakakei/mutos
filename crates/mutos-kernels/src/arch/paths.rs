@@ -13,6 +13,7 @@ use std::mem::{MaybeUninit, offset_of};
 use std::ops::Range;
 use std::{ptr, slice};
 
+use super::Choice;
 use super::set::{Kernel, run};
 use crate::aligned::Table;
 use crate::flush::Flush;

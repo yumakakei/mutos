@@ -17,6 +17,7 @@ use std::collections::TryReserveError;
 use std::mem::{MaybeUninit, offset_of};
 use std::ptr;
 
+use super::Choice;
 use super::paths::beside;
 use super::set::{Kernel as Function, run};
 use crate::aligned::{LINE, Table};

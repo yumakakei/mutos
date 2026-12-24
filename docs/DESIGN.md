@@ -500,6 +500,7 @@ A plan is made for one level, and holds its coefficients laid out for the kernel
 - **Every level is held to the same bounds of error** (§6.1). The kernels of a level may take the operations of a part in an order of their own.
 - **Levels are never chosen by timing them.** The kind of the processor alone decides. AMD's processors tell the width of their units by CPUID (leaf 0x8000001A, the bits FP256 and FP512). Zen 3, and Intel's processors before Sapphire Rapids, are told by lists of their families and models, neither of which will grow. What instructions a processor has does not decide, as virtual machines hide some of them.
 - What lays out the coefficients and calls the kernels is the same for every architecture (`mutos-kernels/src/arch/`). The files of each architecture hold the naked functions.
+- The levels themselves, and how a processor's is told, are in `mutos-math`, the lowest of the crates that have kernels. Each crate chooses its own kernels for a level.
 
 #### How the processors differ
 
@@ -2258,7 +2259,7 @@ crates/
   mutos-timeline/       lanes, rational time, the tempo map
   mutos-engine/         the compilation into a schedule, parallel execution, publication and reclamation; it holds the executables of the audio process and of rendering
   mutos-mixer/          the kinds of mixer (stereo, and spatial in the future)
-  mutos-math/           the elementary functions of signals and of plans (docs/ALGORITHMS.md §2.9), which depend on nothing
+  mutos-math/           the elementary functions of signals and of plans (docs/ALGORITHMS.md §2.9), portable and as naked functions, and the levels of instruction set (§7.3). It depends on nothing
   mutos-kernels/        the shared computational parts (docs/ALGORITHMS.md), portable and as naked functions
     src/x86_64/avx2.rs  the naked functions of each architecture and level of instruction set (§7.2), one file each
     src/x86_64/avx512.rs

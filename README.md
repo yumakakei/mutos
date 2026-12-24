@@ -38,7 +38,7 @@ Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of t
 
 Each has a bound on its error, is tested to stay within it, and is fuzzed with libFuzzer at every push and once a day.
 
-Kernels in assembly are chosen at run time to suit the processor. The stages of halfbands and the IIR filters have them for AVX2, AVX-512 and NEON, and the Fourier transform for AVX2 and AVX-512. Which forms are added is decided by `mutos-tools bench`, which times the parts at each level of instruction set.
+Kernels in assembly are chosen at run time to suit the processor. The elementary functions, the stages of halfbands and the IIR filters have them for AVX2, AVX-512 and NEON, and the Fourier transform for AVX2 and AVX-512. Which forms are added is decided by `mutos-tools bench`, which times the parts at each level of instruction set.
 
 Apart from `mutos-tools`, the other 16 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 

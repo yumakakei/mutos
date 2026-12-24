@@ -16,6 +16,7 @@
 use std::mem::{MaybeUninit, offset_of};
 use std::ptr;
 
+use super::Choice;
 use super::set::{self, Kernel};
 use crate::level::Level;
 

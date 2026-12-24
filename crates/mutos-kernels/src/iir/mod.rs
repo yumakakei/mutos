@@ -21,7 +21,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch;
+use crate::arch::{self, Choice as _};
 use crate::level::Level;
 use mutos_math::dd::DoubleDouble;
 use mutos_math::elementary::cos_sin_2pi_dd;

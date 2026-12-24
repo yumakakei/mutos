@@ -548,44 +548,56 @@ fn parts(options: &Options) -> Result<Vec<Part>, String> {
     Ok(parts.parts)
 }
 
-/// An elementary function of signals: the middle of its arguments and how far they spread, the function of a slice and
-/// that of one number, and the like of the system's libm, through the standard library.
+/// An elementary function of signals: the middle of its arguments and how far they spread; the function of a slice; and
+/// loops over the function of one number, inlined as it is wherever it is called, and over the like of the system's libm,
+/// through the standard library, each number and result through memory.
 struct Function {
     name: &'static str,
     middle: f64,
     spread: f64,
-    slice: fn(&mut [f64]),
-    one: fn(f64) -> f64,
-    libm: fn(f64) -> f64,
+    slice: fn(Level, &mut [f64]),
+    one_by_one: fn(&[f64], &mut [f64]),
+    by_libm: fn(&[f64], &mut [f64]),
+}
+
+/// A function of each input by itself.
+#[inline]
+fn one_by_one(input: &[f64], output: &mut [f64], function: impl Fn(f64) -> f64) {
+    for (y, x) in output.iter_mut().zip(input) {
+        *y = black_box(function(black_box(*x)));
+    }
 }
 
 /// The functions of one argument, over what a signal holds.
-#[rustfmt::skip] // A function a line or two.
-const FUNCTIONS: [Function; 12] = [
-    Function { name: "sin2pi", middle: 0.0, spread: 1.0, slice: slices::sin2pi, one: mutos_math::sin2pi,
-        libm: |x| (TAU * x).sin() },
-    Function { name: "cos2pi", middle: 0.0, spread: 1.0, slice: slices::cos2pi, one: mutos_math::cos2pi,
-        libm: |x| (TAU * x).cos() },
-    Function { name: "tanpi", middle: 0.0, spread: 0.49, slice: slices::tanpi, one: mutos_math::tanpi,
-        libm: |x| (PI * x).tan() },
-    Function { name: "exp2", middle: 0.0, spread: 10.0, slice: slices::exp2, one: mutos_math::exp2, libm: f64::exp2 },
-    Function { name: "exp", middle: 0.0, spread: 10.0, slice: slices::exp, one: mutos_math::exp, libm: f64::exp },
-    Function { name: "exp2m1", middle: 0.0, spread: 2.0, slice: slices::exp2m1, one: mutos_math::exp2m1,
-        libm: |x| (LN_2 * x).exp_m1() },
-    Function { name: "db_to_gain", middle: -48.0, spread: 72.0, slice: slices::db_to_gain, one: mutos_math::db_to_gain,
-        libm: |x| 10.0_f64.powf(x / 20.0) },
-    Function { name: "log2", middle: 2.0, spread: 1.99, slice: slices::log2, one: mutos_math::log2, libm: f64::log2 },
-    Function { name: "log2p1", middle: 1.0, spread: 1.5, slice: slices::log2p1, one: mutos_math::log2p1,
-        libm: |x| x.ln_1p() * LOG2_E },
-    Function { name: "gain_to_db", middle: 1.0, spread: 0.99, slice: slices::gain_to_db, one: mutos_math::gain_to_db,
-        libm: |x| 20.0 * x.log10() },
-    Function { name: "tanh", middle: 0.0, spread: 4.0, slice: slices::tanh, one: mutos_math::tanh, libm: f64::tanh },
-    Function { name: "ln_cosh", middle: 0.0, spread: 4.0, slice: slices::ln_cosh, one: mutos_math::ln_cosh,
-        libm: |x| x.cosh().ln() },
-];
+macro_rules! functions {
+    ($($name:ident, $middle:expr, $spread:expr, |$x:ident| $libm:expr;)+) => {
+        [$(Function {
+            name: stringify!($name),
+            middle: $middle,
+            spread: $spread,
+            slice: slices::$name,
+            one_by_one: |input, output| one_by_one(input, output, mutos_math::$name),
+            by_libm: |input, output| one_by_one(input, output, |$x: f64| $libm),
+        }),+]
+    };
+}
+const FUNCTIONS: [Function; 12] = functions! {
+    sin2pi, 0.0, 1.0, |x| (TAU * x).sin();
+    cos2pi, 0.0, 1.0, |x| (TAU * x).cos();
+    tanpi, 0.0, 0.49, |x| (PI * x).tan();
+    exp2, 0.0, 10.0, |x| x.exp2();
+    exp, 0.0, 10.0, |x| x.exp();
+    exp2m1, 0.0, 2.0, |x| (LN_2 * x).exp_m1();
+    db_to_gain, -48.0, 72.0, |x| 10.0_f64.powf(x / 20.0);
+    log2, 2.0, 1.99, |x| x.log2();
+    log2p1, 1.0, 1.5, |x| x.ln_1p() * LOG2_E;
+    gain_to_db, 1.0, 0.99, |x| 20.0 * x.log10();
+    tanh, 0.0, 4.0, |x| x.tanh();
+    ln_cosh, 0.0, 4.0, |x| x.cosh().ln();
+};
 
 /// The elementary functions of signals (`mutos_math`) of the numbers of a block: of all in one call, copied first, as it
-/// works in place; one by one, each number and result through memory; and one by one by the system's libm.
+/// works in place, at each level; one by one; and one by one by the system's libm.
 fn functions(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
     for function in &FUNCTIONS {
         let arguments: Vec<f64> = noise(block, 31)
@@ -593,31 +605,31 @@ fn functions(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
             .map(|x| function.spread.mul_add(*x, function.middle))
             .collect();
         let slice = function.slice;
-        parts.add(format!("math {}", function.name), "value", block, |at| {
+        parts.add_at_each_level(&format!("math {}", function.name), "value", block, |level, at| {
             let input = at.buffer(&arguments, 0);
             let mut values = at.room(0.0, block, 1);
             Ok(Box::new(move || {
                 values.slice_mut().copy_from_slice(black_box(input.slice()));
-                slice(black_box(values.slice_mut()));
+                slice(level, black_box(values.slice_mut()));
             }))
         })?;
-        for (one, how) in [(function.one, "one by one"), (function.libm, "one by one by libm")] {
+        for (loops, how) in [
+            (function.one_by_one, "one by one"),
+            (function.by_libm, "one by one by libm"),
+        ] {
             parts.add(format!("math {} {how}", function.name), "value", block, |at| {
                 let input = at.buffer(&arguments, 0);
                 let mut values = at.room(0.0, block, 1);
-                Ok(Box::new(move || {
-                    for (value, x) in values.slice_mut().iter_mut().zip(input.slice()) {
-                        *value = black_box(one(black_box(*x)));
-                    }
-                }))
+                Ok(Box::new(move || loops(input.slice(), values.slice_mut())))
             })?;
         }
     }
-    parts.add("math sin_cos_2pi".to_owned(), "value", block, |at| {
+    parts.add_at_each_level("math sin_cos_2pi", "value", block, |level, at| {
         let input = at.buffer(&noise(block, 31), 0);
         let [mut sines, mut cosines] = [at.room(0.0, block, 1), at.room(0.0, block, 2)];
         Ok(Box::new(move || {
             slices::sin_cos_2pi(
+                level,
                 black_box(input.slice()),
                 black_box(sines.slice_mut()),
                 black_box(cosines.slice_mut()),

@@ -8,9 +8,8 @@
 
 //! A processor for which no kernel is written.
 
-#![allow(clippy::unused_self, reason = "the same calls as where there are kernels")]
-
-use super::{Eights, bins, lanes, paths, stages, windowed};
+use super::Choice;
+use crate::level::Set;
 
 /// A kernel, of which there is none.
 pub type Kernel<C> = unsafe extern "C" fn(call: *const C);
@@ -25,48 +24,6 @@ pub unsafe fn run<C>(kernel: Kernel<C>, call: *const C) {
     unsafe { kernel(call) };
 }
 
-/// The sets of instructions that kernels are written for: none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Set {
-    Portable,
-}
-
-impl Set {
-    pub fn available() -> impl Iterator<Item = Self> {
-        std::iter::once(Self::Portable)
-    }
-
-    pub fn name(self) -> &'static str {
-        "portable"
-    }
-
-    pub fn windowed(self, _: usize) -> Option<windowed::Kernels> {
-        None
-    }
-
-    pub fn stages(self) -> Option<&'static stages::Kernels> {
-        None
-    }
-
-    pub fn bins(self) -> Option<&'static bins::Kernels> {
-        None
-    }
-
-    pub fn paths(self, _: usize) -> Option<&'static paths::Kernels> {
-        None
-    }
-
-    pub fn halves(self) -> Option<Kernel<paths::Halves>> {
-        None
-    }
-
-    pub fn eights(self) -> Option<Eights> {
-        None
-    }
-
-    pub fn lanes(self, _: usize) -> Option<[&'static lanes::Kernels; 2]> {
-        None
-    }
-}
+impl Choice for Set {}
 
 pub const STRIDE: usize = 1;

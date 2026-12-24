@@ -334,7 +334,7 @@ macro_rules! give {
 }
 
 /// The first two numbers of the state of a section of a signal in each lane of a vector, `$place section`, into its two
-/// rows of states from `$at` bytes on, from where [`begin`] takes them: in whole vectors, for which a read right after
+/// rows of states from `$at` bytes on, from where `begin!` takes them: in whole vectors, for which a read right after
 /// them need not wait. A section that a kernel has no lane for lies behind the others, and is read for nothing.
 #[rustfmt::skip] // An instruction a line.
 macro_rules! gather {

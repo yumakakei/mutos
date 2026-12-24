@@ -38,15 +38,22 @@
 //! and the references of the tests rest. libm takes no part in any of these: its errors differ from one system to the
 //! next, and its accuracy is not specified.
 //!
-//! There is no unsafe code, and no dependency: the crate's folder alone builds anywhere.
-#![forbid(unsafe_code)]
+//! [`level`] tells the levels of instruction set that kernels are written for, here and in the crates above.
+//!
+//! There is no dependency: the crate's folder alone builds anywhere. Unsafe code is denied but where the processor is asked
+//! what it is, and where the kernels are and are called.
+#![deny(unsafe_code)]
 
+#[expect(unsafe_code, reason = "kernels in assembly and their calls")]
+mod arch;
 pub mod dd;
 pub mod eft;
 pub mod elementary;
 mod exponential;
 mod hyperbolic;
+pub mod level;
 mod logarithm;
+mod numbers;
 mod parts;
 pub mod slices;
 mod tables;
@@ -55,5 +62,5 @@ mod turns;
 pub use exponential::{db_to_gain, exp, exp2, exp2m1};
 pub use hyperbolic::{ln_cosh, tanh};
 pub use logarithm::{gain_to_db, log2, log2p1};
-use parts::{SHIFT, SHIFT_STEPS, Table, fused_sum, horner, quotient, row};
+use parts::{SHIFT, SHIFT_STEPS, SHIFT_TURNS, by_pairs, fused_sum, horner, quotient, row};
 pub use turns::{cos2pi, sin_cos_2pi, sin2pi, tanpi};

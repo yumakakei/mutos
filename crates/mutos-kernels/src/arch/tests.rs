@@ -14,7 +14,7 @@
 //!
 //! Every kernel that runs here has to give its caller's registers back (`set::run`).
 
-use super::{Down, Paths, Rows, Up, Windowed};
+use super::{Choice, Down, Paths, Rows, Up, Windowed};
 use crate::fft::{ComplexFft, RealFft};
 use crate::flush::{Flush, Nonfinite};
 use crate::level::Level;

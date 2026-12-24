@@ -58,11 +58,12 @@ missing() {
 }
 
 # Fails unless LLVM took registers of 512 bits in a library, and no gather or
-# scatter. The kernels lie in a module that the names of their functions tell.
+# scatter. The names of the kernels' functions tell the module or the table in
+# which they lie.
 check_vectors() {
     local library=$1 counts wide spread
     counts=$(llvm-objdump --disassemble --no-show-raw-insn "$library" | awk '
-        /^[0-9a-f]+ <.*>:$/ { kernel = /avx512/ }
+        /^[0-9a-f]+ <.*>:$/ { kernel = /avx512|ZMM/ }
         !kernel && /%zmm/ { wide++ }
         !kernel && /\tvp?(gather|scatter)/ { spread++ }
         END { print wide + 0, spread + 0 }')
@@ -86,7 +87,9 @@ for build in "${builds[@]}"; do
         --config "target.$triple.rustflags=$flags")
     echo "== x86-64-$name: $flags"
     cargo build "${arguments[@]}" --all-targets
-    check_vectors "target/targets/$triple/release/libmutos_kernels.rlib"
+    for crate in math kernels; do
+        check_vectors "target/targets/$triple/release/libmutos_$crate.rlib"
+    done
     if [[ "${1:-}" == test ]]; then
         lacking=$(missing "${needs[@]}")
         if [[ -z $lacking ]]; then
