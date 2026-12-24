@@ -334,11 +334,32 @@ Each errs by little more than half a unit in the last place (ulp) of the exact v
   - Where a row is goes to the registers of addresses through memory. Moving it there directly would take the units that compute.
   - One test a batch finds the arguments that take another way, such as NaN, the infinities and the subnormal numbers. The function of one number then takes the whole batch.
   - Vectors of 512 bits serve slices of 32 numbers and more. Shorter ones take less time in vectors of 256 bits, but for those that fill whole vectors of 512 on AMD's processors, and so does what whole vectors leave of a longer slice.
-- **The order of a polynomial's operations:** a function of one number adds the terms in pairs, so that fewer operations wait for one another. The kernels, which always have other numbers to go on with, take Horner's scheme. In $`\tanh\,x`$ and $`\ln\,\cosh\,x`$, where each number has a polynomial of its own, they too take pairs: the four of a row at once, before the numbers of several rows are put side by side, which takes fewer shuffles.
+  - Intel's processors take every shuffle of 512 bits at one port. There, the polynomials of $`\tanh\,x`$ and $`\ln\,\cosh\,x`$ have a loop of their own, which takes what is left of the arguments, and its square, from the first cache in the order in which it needs them, in place of shuffling them. AMD's processors have two units for shuffles, and lose by this.
+- **The order of a polynomial's operations:** a function of one number adds the terms in pairs, so that fewer operations wait for one another. The kernels, which always have other numbers to go on with, take Horner's scheme. In $`\tanh\,x`$ and $`\ln\,\cosh\,x`$, where each number has a polynomial of its own, they too take pairs: all those of a row at once, before the numbers of several rows are put side by side, which takes fewer shuffles. In vectors of 512 bits, the terms two powers apart are summed first: two rows can then go side by side by shuffles within lanes of 128 bits, which cost the least.
 - **The polynomials** are nearly the best ones by the largest error, found by Lawson's method (Rice and Usow 1968), their coefficients rounded one after another. Those of $`\tanh\,x`$ and $`\ln\,\cosh\,x`$, one a row, meet the functions at the points where the errors of the best ones would be 0. `scripts/math_tables.py` writes them and the tables. What they leave out is below 0.0003 ulp, and below 0.003 ulp for these two.
 - **The bounds** come from an analysis, not from measurements: in every row of the tables, `scripts/math_bounds.py` takes the function's formula in high precision, for what it leaves out, and then goes through the operations in their order, and adds what each rounding can do to the result at the worst. Where the forms take a polynomial's operations in two orders, it counts the one that may err by more. The table above has its results, rounded up.
 - **At the ends:** a pole gives an infinity, and NaN gives NaN. A power below the normal numbers is still rounded once, to a multiple of $`2^{-1074}`$. The other functions may err by up to 2 ulp, or by $`4 \times 2^{-1074}`$, where their results are below $`2^{-900}`$ in size, as only results of arguments as small are. The sign of a zero is not promised.
 - **The tests** hold the function of one number, and that of slices at every level, to the bounds at some 18 million drawn arguments, over whole domains, near the zeros and at the ends, and on the values of mpmath, and the root mean square within 1 % of that of one rounding. The exact values come from the functions of plans.
+
+#### The time of one number
+
+In the geometric mean, a function of one number takes from 0.45 to 0.67 of the time that the system's own takes. Only `tanpi`, on two systems, and `exp2m1`, on one, take longer than these. The table has these ratios, less being faster: medians on GitHub's runners, over the kinds of processors that each system has there. Where a system has no such function, what takes its place is timed, such as its sine of $`2\pi x`$.
+
+| Function | GNU, x86-64 | GNU, AArch64 | Microsoft, x86-64 | Microsoft, AArch64 | Apple |
+| --- | --- | --- | --- | --- | --- |
+| `sin2pi` | 0.31 | 0.47 | 0.47 | 0.53 | 0.53 |
+| `cos2pi` | 0.32 | 0.44 | 0.48 | 0.69 | 0.51 |
+| `tanpi` | 0.80 | 0.94 | 0.95 | 1.10 | 1.04 |
+| `exp2` | 0.63 | 0.84 | 0.51 | 0.92 | 0.50 |
+| `exp` | 0.69 | 0.76 | 0.50 | 0.90 | 0.48 |
+| `db_to_gain` | 0.21 | 0.25 | 0.14 | 0.23 | 0.37 |
+| `exp2m1` | 0.61 | 0.67 | 0.72 | 1.28 | 0.85 |
+| `log2` | 0.88 | 0.83 | 0.45 | 0.85 | 0.61 |
+| `gain_to_db` | 0.54 | 0.58 | 0.66 | 0.59 | 0.67 |
+| `log2p1` | 0.73 | 0.65 | 0.62 | 0.83 | 0.63 |
+| `tanh` | 0.36 | 0.32 | 0.35 | 0.59 | 0.79 |
+| `ln_cosh` | 0.33 | 0.35 | 0.21 | 0.36 | 0.39 |
+| Geometric mean | 0.49 | 0.55 | 0.45 | 0.67 | 0.59 |
 
 #### Functions of plans
 

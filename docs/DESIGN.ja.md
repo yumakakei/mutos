@@ -493,7 +493,7 @@ MUTOS が出力について約束するのは，**精度**，すなわち，プ�
 | `avx2` | AVX-512 のない x86-64（Zen 3 を除く） | 256 ビット |
 | `avx2-zen3` | AMD の Zen 3 | `avx2` と同じ．フーリエ変換の最初の段だけが違う |
 | `avx512` | AMD の Zen 5（デスクトップ，サーバー，Strix Halo） | データで 1 本が埋まるところでは，512 ビット |
-| `avx512-intel` | Intel の Sapphire Rapids 以降 | `avx512` と同じ．実数のフーリエ変換の最初の段だけが違う |
+| `avx512-intel` | Intel の Sapphire Rapids 以降 | `avx512` と同じ．実数のフーリエ変換の最初の段と，双曲線関数（ALGORITHMS §2.9）だけが違う |
 | `avx512-halves` | AMD の Zen 4 と，Strix Point などの Zen 5 | `avx512` と同じ．楕円のハーフバンド，1 つの信号の IIR フィルター，複数の信号の短いカスケード，短いフーリエ変換の最初の段だけは 256 ビット |
 | `avx512vl` | Intel の Sapphire Rapids より前 | 256 ビットだけ．AVX-512 で増えた 32 本のレジスタを使う |
 

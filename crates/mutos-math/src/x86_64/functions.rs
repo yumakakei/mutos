@@ -406,9 +406,12 @@ macro_rules! tanpi {
 }
 
 /// A hyperbolic function: its first pass, which leaves the arguments in row 0 and in row 1 the places of their rows, 32 bytes
-/// each, and what its last one takes and ends with. Vectors of 256 bits take d = a − c in a pass of its own, so that what
-/// waits for it does not fill the schedulers; in those of 512, whose coefficients come eight at a time, one more reading of
-/// the rows takes longer than that.
+/// each, and what its last one takes and ends with.
+///
+/// Vectors of 256 bits take d = a − c in a pass of its own, so that what waits for it does not fill the schedulers. Those of
+/// 512, whose coefficients come eight at a time, take one pass for all the rest where a processor has two units for
+/// shuffles, as AMD's do. Intel's have one, and gain by polynomials `apart`, in a pass of their own, which reads the lanes
+/// of d and its square from the memory, where the pass before left them, in place of shuffling them.
 macro_rules! hyperbolic {
     (ymm $([$limit:literal])?; $first:expr; $rows:literal $terms:literal $($half:ident)?; $constants:expr; $($last:expr),+) => {
         in_passes!(ymm; $first $(, [$limit])?;
@@ -417,7 +420,17 @@ macro_rules! hyperbolic {
     };
     (zmm $([$limit:literal])?; $first:expr; $rows:literal $terms:literal $($half:ident)?; $constants:expr; $($last:expr),+) => {
         in_passes!(zmm; $first $(, [$limit])?;
-            pass!(concat!(spreads!(), $constants); by_rows!(zmm $rows $terms $($half)?), $($last),+))
+            pass!($constants; by_rows!(zmm $rows $terms $($half)?), $($last),+))
+    };
+    (zmm apart $([$limit:literal])?; $first:expr; $rows:literal $terms:literal $($half:ident)?; $constants:expr; $($last:expr),+) => {
+        in_passes!(zmm; $first $(, [$limit])?;
+            pass!(""; rows_of_both!([$rows $($half)?]), by_rows!(@first $($half)?),
+                keep!(zmm 2, 0), keep!(zmm 3, 1), keep!(zmm 4, 6), keep!(zmm 5, 7)),
+            pass!(concat!(orders!(), $constants); rows_of_both!([[$terms]]), take!(zmm 1, 3), sums_of_rows!(by_reads),
+                on!(zmm "vmulpd" 4, 1, 1),
+                on!(zmm "vfmadd231pd" 0, 2, 4),
+                "vfmadd213pd zmm0, zmm1, [rcx + r8 + 5*512]\nvaddpd zmm0, zmm0, [rcx + r8 + 4*512]\n",
+                $($last),+))
     };
 }
 
@@ -455,20 +468,26 @@ macro_rules! by_rows {
             take!(ymm 1, 3),
             $(by_rows!(@ymm $half),)?
             fused_sum!(ymm 6 7 = 3 + 4 * 0),
-            pairs_of_rows!(ymm $terms),
+            pairs_of_rows!($terms),
             by_rows!(@ ymm),
         )
     };
     (zmm $rows:literal $terms:literal $($half:ident)?) => {
         concat!(
-            rows_of_both!($rows $terms),
+            rows_of_both!([$rows $($half)?] [[$terms]]),
+            by_rows!(@first $($half)?),
+            sums_of_rows!(by_shuffles),
+            by_rows!(@ zmm),
+        )
+    };
+    // d and its square into 0 and 1, and the sum of the first two terms and what it leaves into 6 and 7.
+    (@first $($half:ident)?) => {
+        concat!(
             take!(zmm 0, 0),
             on!(zmm "vsubpd" 0, 0, 2),
             $(by_rows!(@zmm $half),)?
             on!(zmm "vmulpd" 1, 0, 0),
             fused_sum!(zmm 6 7 = 3 + 4 * 0),
-            pairs_of_rows!(zmm),
-            by_rows!(@ zmm),
         )
     };
     (@ymm half) => { "vaddpd ymm4, ymm4, [rcx + r8 + 4*256]\n" };
@@ -485,8 +504,8 @@ macro_rules! by_rows {
 
 /// tanh x: `|x|`, or 20, and its row by 1/4 more; NaN has the last row, and stays itself.
 macro_rules! tanh {
-    ($v:ident) => {
-        hyperbolic!($v;
+    ($v:ident $($apart:ident)?) => {
+        hyperbolic!($v $($apart)?;
             pass!(constants!($v 8: 57, 9: 58, 10: 2, 11: 59);
                 values!($v 0),
                 on!($v "vandpd" 0, 0, 10),
@@ -499,17 +518,21 @@ macro_rules! tanh {
                 keep!($v 1, 1));
             "13600 - 32*0x3FD0" "16832 - 64*0x3FD0";
             constants!($v 15: 3);
-            values!($v 1),
-            on!($v "vandpd" 1, 1, 15),
-            on!($v "vorpd" 0, 0, 1),
+            signed!($v),
             results!($v 0))
     };
 }
 
+/// The sign of the value, by its bit in register 15, to that in register 0, which has none.
+macro_rules! signed {
+    (ymm) => { concat!(values!(ymm 1), on!(ymm "vandpd" 1, 1, 15), on!(ymm "vorpd" 0, 0, 1)) };
+    (zmm) => { "vpternlogq zmm0, zmm15, [rdi + r8], 0xF8\n" };
+}
+
 /// ln cosh x: `|x|`, and its row by the same, but no less than the first row has nor more than the last.
 macro_rules! ln_cosh {
-    ($v:ident) => {
-        hyperbolic!($v [62];
+    ($v:ident $($apart:ident)?) => {
+        hyperbolic!($v $($apart)? [62];
             pass!(constants!($v 8: 60, 9: 61, 10: 2, 11: 59, 15: 4);
                 values!($v 0),
                 on!($v "vandpd" 0, 0, 10),

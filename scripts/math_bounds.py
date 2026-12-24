@@ -319,6 +319,23 @@ def tangent() -> float:
     return worst
 
 
+def eight(even: list[float], odd: list[float], d: Number, square: Number) -> Number:
+    """The polynomial of a row of the hyperbolic functions, of eight terms: d joins them in pairs, and its square these,
+    or the other way round, as in the kernels on vectors of 512 bits, whichever may err by more."""
+
+    def pairs(low: list[float], high: list[float], x: Number) -> list[Number]:
+        return [fused(Number(b), x, Number(a)) for a, b in zip(low, high, strict=True)]
+
+    by_d = pairs(even, odd, d)
+    by_square = pairs([*even[::2], *odd[::2]], [*even[1::2], *odd[1::2]], square)
+    halves = (
+        (fused(by_d[1], square, by_d[0]), fused(by_d[3], square, by_d[2])),
+        (fused(by_square[2], d, by_square[0]), fused(by_square[3], d, by_square[1])),
+    )
+    sums = (fused(product(square, square), high, low) for low, high in halves)
+    return max(sums, key=lambda number: number.error)
+
+
 def hyperbolic(name: str) -> float:
     """f(c) + f'(c) d + d^2 q(d) by a row: the first two terms as a rounded sum and what that left, exactly, and the
     rest beside it."""
@@ -343,10 +360,7 @@ def hyperbolic(name: str) -> float:
             d = Number(x - c)
             by = slope + half * d.value
             square = product(d, d)
-            pairs = [fused(Number(high), d, Number(low)) for low, high in zip(even, odd, strict=True)]
-            low_ones, high_ones = fused(pairs[1], square, pairs[0]), fused(pairs[3], square, pairs[2])
-            rest = fused(product(square, square), high_ones, low_ones)
-            rest = fused(square, rest, left(value + by * d.value))
+            rest = fused(square, eight(even, odd, d, square), left(value + by * d.value))
             exact = [c for pair in zip(even, odd, strict=True) for c in pair]
             formula = mpf(value) + mpf(by) * d.value + mpf(d.value) ** 2 * value_of(exact, d.value)
             worst = max(worst, (rest.error + off(formula, result)) / math.ulp(float(result)))

@@ -493,7 +493,7 @@ A plan is made for one level, and holds its coefficients laid out for the kernel
 | `avx2` | x86-64 without AVX-512, except Zen 3 | 256 bits |
 | `avx2-zen3` | AMD's Zen 3 | As `avx2`, but for the first stage of the Fourier transform |
 | `avx512` | AMD's Zen 5 in desktops, in servers and in Strix Halo | 512 bits wherever the data fill a vector |
-| `avx512-intel` | Intel's from Sapphire Rapids on | As `avx512`, but for the first stage of the real Fourier transform |
+| `avx512-intel` | Intel's from Sapphire Rapids on | As `avx512`, but for the first stage of the real Fourier transform and for the hyperbolic functions (ALGORITHMS §2.9) |
 | `avx512-halves` | AMD's Zen 4, and Zen 5 in Strix Point and the like | As `avx512`, but for the elliptic halfbands, the IIR filters of one signal and short cascades of them for several, and the first stage of short Fourier transforms on 256 bits |
 | `avx512vl` | Intel's before Sapphire Rapids | 256 bits alone, with the 32 registers that AVX-512 adds |
 

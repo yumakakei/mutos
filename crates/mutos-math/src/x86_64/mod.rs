@@ -38,21 +38,26 @@ pub type Both = unsafe extern "sysv64" fn(
     cosines: *mut f64,
 ) -> usize;
 
-/// The kernels on vectors of a kind, each by the macro of its function.
+/// A kernel by the macro of its function.
+macro_rules! kernel {
+    ($function:ident, $($how:ident)+) => {
+        #[unsafe(naked)]
+        unsafe extern "sysv64" fn $function(
+            values: *mut f64,
+            bytes: usize,
+            numbers: *const Numbers,
+            scratch: *mut Scratch,
+        ) -> usize {
+            core::arch::naked_asm!($function!($($how)+))
+        }
+    };
+}
+
+/// The kernels on vectors of a kind.
 macro_rules! kernels {
     ($name:ident, $v:ident, $lanes:literal, $narrower:expr; $($function:ident),+) => {
-        static $name: Kernels = {
-            $(
-                #[unsafe(naked)]
-                unsafe extern "sysv64" fn $function(
-                    values: *mut f64,
-                    bytes: usize,
-                    numbers: *const Numbers,
-                    scratch: *mut Scratch,
-                ) -> usize {
-                    core::arch::naked_asm!($function!($v))
-                }
-            )+
+        const $name: Kernels = {
+            $(kernel!($function, $v);)+
             #[unsafe(naked)]
             unsafe extern "sysv64" fn sin_cos_2pi(
                 turns: *const f64,
@@ -71,12 +76,19 @@ macro_rules! kernels {
 kernels!(YMM, ymm, 4, None; exp2, exp, db_to_gain, exp2m1, log2, gain_to_db, log2p1, sin2pi, cos2pi, tanpi, tanh, ln_cosh);
 kernels!(ZMM, zmm, 8, Some(&YMM); exp2, exp, db_to_gain, exp2m1, log2, gain_to_db, log2p1, sin2pi, cos2pi, tanpi, tanh, ln_cosh);
 
+/// `ZMM` for Intel's processors, which take every shuffle of 512 bits at one port.
+const ZMM_INTEL: Kernels = {
+    kernel!(tanh, zmm apart);
+    kernel!(ln_cosh, zmm apart);
+    Kernels { tanh, ln_cosh, ..ZMM }
+};
+
 /// The kernels for a set of instructions and so many numbers. A few of these take less time in vectors of 256 bits: on Intel's
 /// processors below four vectors of 512 bits, and on AMD's where they do not fill whole ones.
 pub fn kernels(set: Set, count: usize) -> Option<&'static Kernels> {
     match set {
         Set::Portable => None,
-        Set::Avx512Intel if count >= 32 => Some(&ZMM),
+        Set::Avx512Intel if count >= 32 => Some(&ZMM_INTEL),
         Set::Avx512 | Set::Avx512Halves if count >= 32 || count.is_multiple_of(8) => Some(&ZMM),
         _ => Some(&YMM),
     }
