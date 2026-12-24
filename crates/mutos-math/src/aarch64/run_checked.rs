@@ -52,7 +52,7 @@ macro_rules! look {
                 "fmov d13, x24",
                 "fmov d14, x25",
                 "fmov d15, x26",
-                "blr {kernel}",
+                "blr x10",
                 "sub x19, x19, #19",
                 "sub x20, x20, #20",
                 "sub x21, x21, #21",
@@ -110,7 +110,8 @@ macro_rules! look {
                 "ldp d12, d13, [sp, #128]",
                 "ldp d14, d15, [sp, #144]",
                 "add sp, sp, #160",
-                kernel = in(reg) $kernel,
+                // Not one of those that hold the known numbers.
+                in("x10") $kernel,
                 inlateout("x0") $values => left,
                 in("x1") $bytes,
                 in("x2") $numbers,

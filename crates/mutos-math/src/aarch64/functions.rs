@@ -268,9 +268,9 @@ macro_rules! one_more {
     };
 }
 
-/// log₂ of the sums of `one_more!`, and of what row 5 has more, as 1 and 2.
+/// log₂ of the sums of `one_more!`, as 1 and 2.
 macro_rules! log2_of_one_more {
-    ($($more:ident)?) => {
+    () => {
         concat!(
             rows_of_logarithms!(4 5 6; 7 0),
             take!(0, 4),
@@ -282,16 +282,7 @@ macro_rules! log2_of_one_more {
             on!("fadd" 0, 0, 4),
             take!(2, 3),
             fused_sum!(3 4 = 1 + 6 * 2),
-            $(log2_of_one_more!(@ $more),)?
             logarithm!(1 2 = 0 5 3 4; 6 7),
-        )
-    };
-    (@ more) => {
-        concat!(
-            take!(7, 5),
-            on!("fmla" 4, 6, 7),
-            copy!(7, 4),
-            on!("fmls" 4, 3, 7),
         )
     };
 }
@@ -456,107 +447,99 @@ macro_rules! tanpi {
     };
 }
 
-/// The first pass of eˣ − 1 for the size of x, or twice it, up to 22: r and what it leaves into rows 0 and 2, and a number
-/// that tells the table's row into row 1.
-macro_rules! sizes {
-    ($($twice:ident)?) => {
-        pass!(constants!(16: 1, 17: 62, 18: 14, 19: 15, 20: 16);
-            values!(0),
-            of!("fabs" 0, 0),
-            on!("fmin" 0, 0, 17),
-            $(sizes!(@ $twice),)?
-            copy!(1, 16),
-            on!("fmla" 1, 0, 18),
-            on!("fsub" 2, 1, 16),
-            on!("fmls" 0, 2, 19),
-            copy!(3, 0),
-            on!("fmls" 3, 2, 20),
-            on!("fsub" 0, 0, 3),
-            on!("fmls" 0, 2, 20),
-            keep!(0, 3),
-            keep!(1, 1),
-            keep!(2, 0))
-    };
-    (@ twice) => { on!("fadd" 0, 0, 0) };
-}
-
-/// The second: eˣ − 1 in two parts into rows 0 and 2.
-macro_rules! expm1 {
-    () => {
-        pass!(concat!(table!(2304), constants!(16: 61, 17: 5));
-            take!(0, 2),
-            take!(3, 0),
-            power!(4 5; 6),
-            on!("fmla" 0, 5, 3),
-            on!("fadd" 0, 0, 5),
-            horner!(6 1 of 3; 16 [60 59 58 57]),
-            on!("fmul" 7, 3, 3),
-            on!("fmla" 0, 6, 7),
-            on!("fsub" 5, 4, 17),
-            fused_sum!(1 6 = 5 + 4 * 3),
-            on!("fmla" 6, 4, 0),
-            on!("fadd" 2, 1, 6),
-            on!("fsub" 3, 2, 1),
-            on!("fsub" 3, 6, 3),
-            keep!(0, 2),
-            keep!(2, 3))
+/// Where the rows of a hyperbolic function and their coefficients would begin if the first had the place 0, `$rows` and
+/// `$terms` bytes before the numbers, each given by its lower 16 bits and those above, into x16 and x17; and where the upper 16
+/// bits of the two lanes of row 1 are, into x4 and x5.
+macro_rules! rows_and_terms {
+    ($rows:literal $rows_above:literal, $terms:literal $terms_above:literal) => {
+        concat!(
+            "mov x16, #",
+            $rows,
+            "\nmovk x16, #",
+            $rows_above,
+            ", lsl #16\nsub x16, x2, x16\n",
+            "mov x17, #",
+            $terms,
+            "\nmovk x17, #",
+            $terms_above,
+            ", lsl #16\nsub x17, x2, x17\n",
+            "add x4, x8, #6\nadd x5, x8, #14\n",
+        )
     };
 }
 
-/// tanh x.
+/// The hyperbolic functions' second pass, whose results are in v0: a of row 0, the numbers of the rows that the upper 16 bits
+/// of row 1 tell, d = a − c, and f(c) + f′(c)·d + d²·q(d), the first two terms as a rounded sum and what that leaves. Where
+/// the rows are those of ln cosh x, the slope has a `half` of d more, which is 0 in all but the first.
+macro_rules! by_rows {
+    ($($half:ident)?) => {
+        concat!(
+            "ldrh w13, [x4, x6]\nldrh w14, [x5, x6]\n",
+            "add x15, x16, x13, lsl #5\nldp q2, q3, [x15]\n",
+            "add x15, x16, x14, lsl #5\nldp q6, q7, [x15]\n",
+            "add x13, x17, x13, lsl #6\nadd x14, x17, x14, lsl #6\n",
+            $(by_rows!(@ $half),)?
+            on!("zip1" 2, 2, 6),
+            on!("zip2" 4, 3, 7),
+            on!("zip1" 3, 3, 7),
+            take!(0, 0),
+            on!("fsub" 0, 0, 2),
+            $(by_rows!(@@ $half),)?
+            on!("fmul" 1, 0, 0),
+            fused_sum!(6 7 = 3 + 4 * 0),
+            // The coefficients of even powers, and with them d times those of the odd ones, a row at once.
+            "ldp q16, q17, [x13]\nldp q18, q19, [x13, #32]\n",
+            "ldp q20, q21, [x14]\nldp q22, q23, [x14, #32]\n",
+            "fmla v16.2d, v18.2d, v0.d[0]\nfmla v17.2d, v19.2d, v0.d[0]\n",
+            "fmla v20.2d, v22.2d, v0.d[1]\nfmla v21.2d, v23.2d, v0.d[1]\n",
+            on!("zip1" 2, 16, 20),
+            on!("zip2" 3, 16, 20),
+            on!("zip1" 4, 17, 21),
+            on!("zip2" 5, 17, 21),
+            on!("fmla" 2, 3, 1),
+            on!("fmla" 4, 5, 1),
+            on!("fmul" 0, 1, 1),
+            on!("fmla" 2, 4, 0),
+            on!("fmla" 7, 2, 1),
+            on!("fadd" 0, 6, 7),
+        )
+    };
+    (@ half) => { on!("zip2" 5, 2, 6) };
+    (@@ half) => { on!("fmla" 4, 5, 0) };
+}
+
+/// tanh x: `|x|`, or 20, and a number that tells its row, 1/4 more.
 macro_rules! tanh {
     () => {
-        in_passes!(; sizes!(twice);
-            expm1!(),
-            pass!(constants!(16: 5, 17: 6, 18: 3);
-                take!(2, 0),
-                take!(3, 2),
-                on!("fmax" 4, 2, 17),
-                on!("fmin" 5, 2, 17),
-                on!("fadd" 6, 4, 5),
-                on!("fsub" 4, 6, 4),
-                on!("fsub" 5, 5, 4),
-                on!("fadd" 5, 5, 3),
-                quotient!(0 1 7 = 2 3 / 6 5),
-                on!("fmla" 0, 1, 7),
-                values!(4),
-                bits!("bit" 0, 4, 18),
+        in_passes!(;
+            pass!(constants!(16: 57, 17: 58, 31: 4);
+                values!(0),
+                of!("fabs" 0, 0),
+                gather!(0),
+                on!("fmin" 0, 0, 16),
+                on!("fadd" 1, 0, 17),
+                keep!(0, 0),
+                keep!(1, 1)), [62];
+            pass!(concat!(rows_and_terms!("0xC4E0" "0x7", "0xB240" "0xf"), constants!(24: 3));
+                by_rows!(),
+                values!(1),
+                bits!("bit" 0, 1, 24),
                 results!(0)))
     };
 }
 
-/// ln cosh x.
+/// ln cosh x: `|x|`, and a number that tells its row, itself but no less than those of the first nor more than the last's.
 macro_rules! ln_cosh {
     () => {
-        in_passes!(; sizes!();
-            expm1!(),
-            // c = n²/(2(n + 1)) in two parts, and 1 + c.
-            pass!(concat!(places_of_logarithms!(), constants!(16: 5));
-                take!(2, 0),
-                take!(3, 2),
-                on!("fadd" 4, 2, 16),
-                on!("fsub" 5, 4, 16),
-                on!("fsub" 5, 2, 5),
-                on!("fadd" 5, 5, 3),
-                on!("fmul" 6, 2, 2),
-                of!("fneg" 7, 6),
-                on!("fmla" 7, 2, 2),
-                on!("fadd" 2, 2, 2),
-                on!("fmla" 7, 2, 3),
-                on!("fadd" 4, 4, 4),
-                on!("fadd" 5, 5, 5),
-                quotient!(0 1 2 = 6 7 / 4 5),
-                on!("fmul" 1, 1, 2),
-                keep!(5, 1),
-                one_more!()),
-            pass!(concat!(constants_of_logarithms!(), constants!(19: 8, 20: 32, 21: 62));
-                log2_of_one_more!(more),
-                scaled!(3 4 = 1 2 * 19 20),
+        in_passes!(;
+            pass!(constants!(16: 60, 17: 61, 31: 4);
                 values!(0),
                 of!("fabs" 0, 0),
-                on!("fsub" 1, 0, 19),
-                on!("fcmgt" 2, 0, 21),
-                bits!("bsl" 2, 1, 3),
-                results!(2)))
+                gather!(0),
+                on!("fmax" 1, 0, 16),
+                on!("fmin" 1, 1, 17),
+                keep!(0, 0),
+                keep!(1, 1)), [62];
+            pass!(rows_and_terms!("0x7020" "0x7", "0x8CC0" "0xf"); by_rows!(half), results!(0)))
     };
 }

@@ -239,6 +239,15 @@ macro_rules! places {
     ($v:ident mantissa $row:literal, $at:literal) => {
         places!(@ $v "word", $row, $at, "5", "and eax, 0xFE0\nand r9d, 0xFE0\nand r10d, 0xFE0\nand r11d, 0xFE0\n")
     };
+    // In the upper 32 bits, in bytes.
+    ($v:ident dword $row:literal, $at:literal) => {
+        concat!(
+            "mov eax, [rcx + r8 + ", $row, "*", span!($v), " + 8*", $at, " + 4]\n",
+            "mov r9d, [rcx + r8 + ", $row, "*", span!($v), " + 8*", $at, " + 12]\n",
+            "mov r10d, [rcx + r8 + ", $row, "*", span!($v), " + 8*", $at, " + 20]\n",
+            "mov r11d, [rcx + r8 + ", $row, "*", span!($v), " + 8*", $at, " + 28]\n",
+        )
+    };
     (@ $v:ident $size:literal, $row:literal, $at:literal, $byte:literal, $mask:literal) => {
         concat!(
             "movzx eax, ", $size, " ptr [rcx + r8 + ", $row, "*", span!($v), " + 8*", $at, " + ", $byte, "]\n",
@@ -388,6 +397,99 @@ macro_rules! rows_of_four {
             on!(zmm "vunpckhpd" $b, $b, $a),
             on!(zmm "vunpcklpd" $a, $c, $d),
             on!(zmm "vunpckhpd" $c, $c, $d),
+        )
+    };
+}
+
+/// The numbers by which `pairs_of_rows!` takes a lane of a vector of 512 bits four times over and another one as often: 0 and 2,
+/// 1 and 3, 4 and 6, and 5 and 7, into registers 28 to 31.
+macro_rules! spreads {
+    () => {
+        concat!(
+            "mov rax, 0x0202020200000000\nvmovq xmm28, rax\nvpmovzxbq zmm28, xmm28\n",
+            "mov rax, 0x0303030301010101\nvmovq xmm29, rax\nvpmovzxbq zmm29, xmm29\n",
+            "mov rax, 0x0606060604040404\nvmovq xmm30, rax\nvpmovzxbq zmm30, xmm30\n",
+            "mov rax, 0x0707070705050505\nvmovq xmm31, rax\nvpmovzxbq zmm31, xmm31\n",
+        )
+    };
+}
+
+/// For the rows of a hyperbolic function whose places are in row 1, vectors of 512 bits of c, the slope's half, the value and
+/// the slope, into 2, 5, 3 and 4, and the coefficients of each, all eight by one read, into 16 to 23.
+macro_rules! rows_of_both {
+    ($rows:literal $terms:literal) => {
+        concat!(
+            places!(zmm dword 1, 0),
+            "vmovupd ymm2, [rdx + rax + ", $rows, "]\nvmovupd ymm3, [rdx + r9 + ", $rows, "]\n",
+            "vinsertf64x4 zmm2, zmm2, [rdx + r10 + ", $rows, "], 1\n",
+            "vinsertf64x4 zmm3, zmm3, [rdx + r11 + ", $rows, "], 1\n",
+            "vmovupd zmm16, [rdx + rax*2 + ", $terms, "]\nvmovupd zmm17, [rdx + r9*2 + ", $terms, "]\n",
+            "vmovupd zmm18, [rdx + r10*2 + ", $terms, "]\nvmovupd zmm19, [rdx + r11*2 + ", $terms, "]\n",
+            places!(zmm dword 1, 4),
+            "vmovupd ymm4, [rdx + rax + ", $rows, "]\nvmovupd ymm5, [rdx + r9 + ", $rows, "]\n",
+            "vinsertf64x4 zmm4, zmm4, [rdx + r10 + ", $rows, "], 1\n",
+            "vinsertf64x4 zmm5, zmm5, [rdx + r11 + ", $rows, "], 1\n",
+            "vmovupd zmm20, [rdx + rax*2 + ", $terms, "]\nvmovupd zmm21, [rdx + r9*2 + ", $terms, "]\n",
+            "vmovupd zmm22, [rdx + r10*2 + ", $terms, "]\nvmovupd zmm23, [rdx + r11*2 + ", $terms, "]\n",
+            on!(zmm "vunpcklpd" 8, 2, 3),
+            on!(zmm "vunpckhpd" 9, 2, 3),
+            on!(zmm "vunpcklpd" 10, 4, 5),
+            on!(zmm "vunpckhpd" 11, 4, 5),
+            "vshuff64x2 zmm2, zmm8, zmm10, 0x88\nvshuff64x2 zmm3, zmm8, zmm10, 0xDD\n",
+            "vshuff64x2 zmm5, zmm9, zmm11, 0x88\nvshuff64x2 zmm4, zmm9, zmm11, 0xDD\n",
+        )
+    };
+}
+
+/// For rows whose coefficients are c₀, c₂, c₄, c₆ and c₁, c₃, c₅, c₇, and d and its square s in 0 and 1:
+/// (c₀ + c₁d) + s(c₂ + c₃d) and (c₄ + c₅d) + s(c₆ + c₇d), as 0 and 2; registers 1, 6 and 7 stay. The products with d are taken
+/// in the order of the rows, four or eight at once, before the lanes take the place of these.
+///
+/// For vectors of 256 bits d and s are in rows 2 and 3 of the memory too, from which a lane is taken several times over, and
+/// the places of the rows still in their registers; for those of 512 the coefficients are where `rows_of_both!` leaves them.
+macro_rules! pairs_of_rows {
+    (ymm $terms:literal) => {
+        concat!(
+            "vbroadcastsd ymm8, [rcx + r8 + 2*256]\nvbroadcastsd ymm9, [rcx + r8 + 2*256 + 8]\n",
+            "vbroadcastsd ymm10, [rcx + r8 + 2*256 + 16]\nvbroadcastsd ymm11, [rcx + r8 + 2*256 + 24]\n",
+            "vmovupd ymm2, [rdx + rax*2 + ", $terms, " + 32]\nvfmadd213pd ymm8, ymm2, [rdx + rax*2 + ", $terms, "]\n",
+            "vmovupd ymm3, [rdx + r9*2 + ", $terms, " + 32]\nvfmadd213pd ymm9, ymm3, [rdx + r9*2 + ", $terms, "]\n",
+            "vmovupd ymm4, [rdx + r10*2 + ", $terms, " + 32]\nvfmadd213pd ymm10, ymm4, [rdx + r10*2 + ", $terms, "]\n",
+            "vmovupd ymm5, [rdx + r11*2 + ", $terms, " + 32]\nvfmadd213pd ymm11, ymm5, [rdx + r11*2 + ", $terms, "]\n",
+            on!(ymm "vunpcklpd" 2, 8, 9),
+            on!(ymm "vunpckhpd" 8, 8, 9),
+            on!(ymm "vunpcklpd" 3, 10, 11),
+            on!(ymm "vunpckhpd" 10, 10, 11),
+            // The squares of two lanes, twice.
+            "vbroadcastf128 ymm4, [rcx + r8 + 3*256]\nvbroadcastf128 ymm5, [rcx + r8 + 3*256 + 16]\n",
+            on!(ymm "vfmadd231pd" 2, 8, 4),
+            on!(ymm "vfmadd231pd" 3, 10, 5),
+            "vinsertf128 ymm0, ymm2, xmm3, 1\nvperm2f128 ymm2, ymm2, ymm3, 0x31\n",
+        )
+    };
+    (zmm) => {
+        concat!(
+            pairs_of_rows!(@ 8 = 16 18 28),
+            pairs_of_rows!(@ 9 = 17 19 29),
+            pairs_of_rows!(@ 10 = 20 22 30),
+            pairs_of_rows!(@ 11 = 21 23 31),
+            on!(zmm "vunpcklpd" 2, 8, 9),
+            on!(zmm "vunpckhpd" 8, 8, 9),
+            on!(zmm "vunpcklpd" 3, 10, 11),
+            on!(zmm "vunpckhpd" 10, 10, 11),
+            // The squares of two lanes and two more, each twice.
+            "vshuff64x2 zmm4, zmm1, zmm1, 0x50\nvshuff64x2 zmm5, zmm1, zmm1, 0xFA\n",
+            on!(zmm "vfmadd231pd" 2, 8, 4),
+            on!(zmm "vfmadd231pd" 3, 10, 5),
+            "vshuff64x2 zmm0, zmm2, zmm3, 0x88\nvshuff64x2 zmm2, zmm2, zmm3, 0xDD\n",
+        )
+    };
+    // Two rows, the coefficients of even powers side by side and those of odd ones, times d of their lanes.
+    (@ $p:literal = $a:literal $b:literal $lanes:literal) => {
+        concat!(
+            on!(zmm "vpermpd" $p, $lanes, 0),
+            "vshuff64x2 zmm12, zmm", $a, ", zmm", $b, ", 0x44\nvshuff64x2 zmm13, zmm", $a, ", zmm", $b, ", 0xEE\n",
+            on!(zmm "vfmadd213pd" $p, 13, 12),
         )
     };
 }

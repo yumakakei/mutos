@@ -11,16 +11,22 @@
     python3 scripts/math_bounds.py
 
 Each function of mutos-math's root (docs/ALGORITHMS.md §2.9) ends in one rounding of a sum hi + lo, half a unit in the
-last place at most. What it errs by beyond that is the error of lo, as hi and what its rounding left are exact. The
-script goes through the operations of each function in their order, with the tables and the polynomials as
-crates/mutos-math/src/tables.rs has them, and keeps for each number about how large it is and how far it may lie from
-what it would be without roundings: half a unit in the last place for each rounding, whatever its direction, times what
-the operations after it make of it. The polynomials' own errors are added as mpmath gives them. It does so for every row
-of the tables, at 65 places from one end of what a row serves to the other, and in the octaves where a result is near 0
-and in some beyond, and prints the largest of all, in units in the last place of the result.
+last place at most. What it errs by beyond that comes of two things, which the script adds, for every row of the tables,
+at 65 places from one end of what a row serves to the other, and in the octaves where a result is near 0 and in some
+beyond:
+
+- what the function's formula is off by if nothing is rounded but the numbers of the tables, the coefficients and the
+  other constants, as crates/mutos-math/src/tables.rs has them: mpmath takes the formula, with whatever it leaves out,
+  and the function itself;
+- the roundings: the script goes through the operations in their order, and keeps for each number about how large it is
+  and how far it may lie from what it would be without roundings, half a unit in the last place for each, whatever its
+  direction, times what the operations after it make of it.
+
+It prints the largest sums, in units in the last place of the result, beside the bounds that the crate promises
+(crates/mutos-math/src/lib.rs), and fails where one of these is not its sum rounded up to three digits.
 
 The bounds are those of the portable forms and of the kernels at once: both take the same operations, but for the order
-in which they take the polynomials, of which the one that may err by more counts here, and for a quotient's last
+in which they take most polynomials, of which the one that may err by more counts here, and for a quotient's last
 operation, in which the kernels round once where the portable forms, which are counted, round twice.
 """
 
@@ -28,6 +34,7 @@ import math
 import multiprocessing
 import re
 import struct
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,7 +45,9 @@ from mpmath import mp, mpf
 mp.prec = 200
 
 ROOT = Path(__file__).resolve().parent.parent
-TABLES = (ROOT / "crates" / "mutos-math" / "src" / "tables.rs").read_text(encoding="utf-8")
+SOURCES = ROOT / "crates" / "mutos-math" / "src"
+TABLES = (SOURCES / "tables.rs").read_text(encoding="utf-8")
+PROMISES = (SOURCES / "lib.rs").read_text(encoding="utf-8")
 PLACES = [i / 32 for i in range(-32, 33)]
 STEPS = 128
 LN_2 = float(mp.log(2))
@@ -69,7 +78,7 @@ def polynomial(name: str) -> list[float]:
 def table(name: str) -> list[list[float]]:
     """A table's rows, all numbers as binary64."""
     rows = re.findall(r"\[(0x[^\]]+)\]", part_of(name, "\n];"))
-    return [[binary64(raw) for raw in row.split(", ")] for row in rows]
+    return [[binary64(raw) for raw in re.findall(r"0x[0-9A-F_]+", row)] for row in rows]
 
 
 def half_unit(size: float) -> float:
@@ -145,9 +154,9 @@ def value_of(coefficients: list[float], x: float) -> mpf:
     return mpmath.polyval([mpf(c) for c in reversed(coefficients)], mpf(x))
 
 
-def held(x: mpf) -> Number:
-    """A constant as binary64 holds it, whose rounding is an error."""
-    return Number(float(x), 0.0, float(abs(x - mpf(float(x)))))
+def off(formula: mpf, value: mpf) -> float:
+    """How far a formula without roundings lies from what it stands for."""
+    return float(abs(formula - value))
 
 
 POWERS, LOGARITHMS, TURNS = table("POWERS"), table("LOGARITHMS"), table("TURNS")
@@ -160,87 +169,61 @@ def power(i: int) -> tuple[float, float]:
     return struct.unpack(">d", struct.pack(">Q", raw))[0], POWERS[i][1]
 
 
-@dataclass(frozen=True)
-class Base:
-    """The exponential of a base b: ln b, its polynomials, and the step between its rows, a power of 2 or not."""
-
-    rate: mpf
-    tail: str
-    tail_less_one: str
-    step: mpf
-    exact: bool
-
-    def beside(self, tail: list[float]) -> Iterator[tuple[Number, float, float]]:
-        """The places r beside a row, r^2 q(r) there, and how far r ln b + r^2 q(r) lies from b^r - 1."""
-        for place in PLACES:
-            r = float(place * self.step / 2)
-            more = mpf(r) ** 2 * value_of(tail, r)
-            off = abs(self.rate * r + more - mp.expm1(self.rate * r))
-            # What is left of the argument rounds once where the step is no power of 2.
-            yield Number(r, 0.0, 0.0 if self.exact else half_unit(r)), float(more), float(off)
-
-
+# The bases b of the exponentials: ln b, the polynomial, the step between the rows, and whether it is a power of 2.
 BASES = {
-    "exp2": Base(mp.log(2), "EXP2_TAIL", "EXP2M1_TAIL", mpf(1) / STEPS, exact=True),
-    "exp": Base(mpf(1), "EXP_TAIL", "EXPM1_TAIL", mp.log(2) / STEPS, exact=False),
-    "db_to_gain": Base(mp.log(10) / 20, "GAIN_TAIL", "", 20 * mp.log10(2) / STEPS, exact=False),
+    "exp2": (mp.log(2), "EXP2_TAIL", mpf(1) / STEPS, True),
+    "exp": (mpf(1), "EXP_TAIL", mp.log(2) / STEPS, False),
+    "db_to_gain": (mp.log(10) / 20, "GAIN_TAIL", 20 * mp.log10(2) / STEPS, False),
 }
+
+
+def grown_less_one(i: int, s: float, rate: mpf, r: float) -> mpf:
+    """2^(i/128) b^r / s - 1, for the s of a row, which the exponentials have to find."""
+    return mpf(2) ** (mpf(i) / STEPS) * mp.exp(rate * r) / s - 1
 
 
 def exponential(name: str) -> float:
     """b^x = s + s p, p = r ln b + (r^2 q(r) + t)."""
-    base, worst = BASES[name], 0.0
-    tail = polynomial(base.tail)
-    for r, _, off in base.beside(tail):
-        square = product(r, r)
+    exact_rate, tail_name, step, exact = BASES[name]
+    rate, tail, worst = float(exact_rate), polynomial(tail_name), 0.0
+    for place in PLACES:
+        # What is left of the argument rounds once where the step is no power of 2.
+        r = float(place * step / 2)
+        x = Number(r, 0.0, 0.0 if exact else half_unit(r))
+        square, more = product(x, x), mpf(r) ** 2 * value_of(tail, r) + mpf(rate) * r
         for i in range(STEPS):
             s, t = power(i)
-            rest = fused(square, in_either_order(tail, r, square), Number(t))
-            p = total(r, rest) if base.rate == 1 else fused(r, held(base.rate), rest)
-            worst = max(worst, s * (p.error + off) / math.ulp(s * (1 + p.value)))
+            rest = fused(square, in_either_order(tail, x, square), Number(t))
+            p = total(x, rest) if rate == 1 else fused(x, Number(rate), rest)
+            missing = off(more + mpf(t), grown_less_one(i, s, exact_rate, r))
+            worst = max(worst, s * (p.error + missing) / math.ulp(s * (1 + p.value)))
     return worst
 
 
-def less_one(name: str, octaves: Iterable[int]) -> Iterator[tuple[float, float]]:
-    """b^x - 1 = (s - 1) + s p + s q, p = r ln b rounded: each result, and how far the sum of its two parts, the rounded
-    sum of the first two terms and the rest, lies from it."""
-    base = BASES[name]
-    tail = polynomial(base.tail_less_one)
-    for r, more, off in base.beside(tail):
-        square = product(r, r)
-        for octave in octaves:
-            for i in range(STEPS):
-                s, t = power(i)
-                s = math.ldexp(s, octave)
-                if base.exact:
-                    # r ln 2 in two parts, exactly but for the rounding of the second.
-                    p = r.value * LN_2
-                    p_lo = fused(r, held(mp.log(2) - LN_2), left(p))
-                else:
-                    p, p_lo = r.value, Number(0.0, half_unit(r.value), half_unit(half_unit(r.value)))
+def exp2m1() -> float:
+    """2^x - 1 = (s - 1) + s p + s q, p = r ln 2 rounded, and q the rest, with what the rounding of p left and t p."""
+    tail, ln_2_lo, worst = polynomial("EXP2M1_TAIL"), float(mp.log(2) - LN_2), 0.0
+    for place in PLACES:
+        r = place / (2 * STEPS)
+        x, p = Number(r), r * LN_2
+        square, more = product(x, x), mpf(r) ** 2 * value_of(tail, r) + mpf(r) * (mpf(LN_2) + mpf(ln_2_lo))
+        for i in range(STEPS):
+            row, t = power(i)
+            missing = off(more + mpf(t) * (1 + mpf(r) * LN_2), grown_less_one(i, row, mp.log(2), r))
+            for octave in (*range(-60, -3, 8), *range(-3, 4), *range(4, 61, 8), 1022):
+                s = math.ldexp(row, octave)
                 first = s - 1 + s * p
                 if first == 0:
                     continue
-                q = total(fused(Number(t), Number(p), p_lo), Number(t))
-                q = fused(square, in_either_order(tail, r, square), q)
+                q = total(fused(Number(t), Number(p), fused(x, Number(ln_2_lo), left(p))), Number(t))
+                q = fused(square, in_either_order(tail, x, square), q)
                 rest = left(first)
-                if base.exact and s < 1:
+                if s < 1 or s > 2**53:
                     # What the rounding of s - 1 left, exactly.
-                    rest = total(rest, Number(0.0, half_unit(1.0)))
-                yield first + s * more, fused(Number(s), q, rest).error + s * off
-
-
-def exp2m1() -> float:
-    """2^x - 1, the two parts summed."""
-    octaves = (*range(-60, -3, 8), *range(-3, 4), *range(4, 53, 8))
-    return max(error / math.ulp(result) for result, error in less_one("exp2", octaves))
-
-
-def logarithm_off(tail: list[float]) -> float:
-    """How far r log2 e + r^2 q(r) lies from log2(1 + r), beside r log2 e."""
-    reach = max(abs(c * edge - 1) for i, (_, _, c, _) in enumerate(LOGARITHMS) for edge in mantissas(i))
-    places = [mpf(reach) * i / 500 for i in range(-500, 501) if i]
-    return float(max(abs((r + (mp.log(2) * r**2) * mpmath.polyval(tail[::-1], r)) / mp.log1p(r) - 1) for r in places))
+                    rest = total(rest, Number(0.0, half_unit(max(s, 1.0))))
+                error = fused(Number(s), q, rest).error + s * missing
+                worst = max(worst, error / math.ulp(first + s * float(more - mpf(r) * LN_2)))
+    return worst
 
 
 def mantissas(i: int) -> tuple[float, float]:
@@ -252,36 +235,39 @@ def mantissas(i: int) -> tuple[float, float]:
 def logarithm(octaves: Iterable[int], *, one_more: bool, scale: mpf | None = None) -> float:
     """log2 x, or log2(1 + x), = K + r log2 e + (r^2 q(r) + ...), the first two terms as a rounded sum and what that
     left; times a scale in two parts where one is given."""
-    tail = polynomial("LOG2_TAIL")
-    rate, off_beside, worst = held(1 / mp.log(2)), logarithm_off(tail), 0.0
+    tail, exact_rate, worst = polynomial("LOG2_TAIL"), 1 / mp.log(2), 0.0
+    rate_lo = float(exact_rate - LOG2_E)
+    times, times_lo = (float(scale), float(scale - mpf(float(scale)))) if scale is not None else (1.0, 0.0)
     for i, (log, log_lo, c, _) in enumerate(LOGARITHMS):
         low, high = mantissas(i)
         for place in PLACES:
-            r = Number((low + (high - low) * (place + 1) / 2) * c - 1)
-            if r.value == 0:
+            r = (low + (high - low) * (place + 1) / 2) * c - 1
+            if r == 0:
                 continue
-            square = product(r, r)
-            more = r.value**2 * horner(tail, r).value
-            off = off_beside * abs(r.value) * LOG2_E
+            x, more = Number(r), mpf(r) ** 2 * value_of(tail, r)
+            square = product(x, x)
+            exact_lo = more + mpf(log_lo) + mpf(r) * rate_lo
+            missing = off(mpf(log) + mpf(r) * LOG2_E + exact_lo, mp.log1p(r) * exact_rate - mp.log(mpf(c), 2))
+            r_lo = left(r)
+            if one_more:
+                # What is left of r counts as if the slope of the logarithm were that at 1.
+                missing += r_lo.size() * (abs(r) / (1 - abs(r)) * LOG2_E + abs(rate_lo))
             for octave in octaves:
-                hi = octave + log + r.value * LOG2_E
-                rest = total(left(hi), Number(log_lo, 0.0, half_unit(log_lo)))
-                missing = off
+                hi = octave + log + r * LOG2_E
+                rest = total(left(hi), Number(log_lo))
                 if one_more:
-                    # What is left of r, in the units of its last place; its product with r is not taken.
-                    r_lo = left(r.value)
-                    rest = fused(r_lo, Number(LOG2_E, 0.0, rate.error), rest)
-                    missing += r_lo.size() * abs(r.value) * LOG2_E
-                rest = fused(r, held(1 / mp.log(2) - LOG2_E), rest)
-                lo = fused(square, in_either_order(tail, r, square), rest)
-                result = hi + more
+                    rest = fused(r_lo, Number(LOG2_E), rest)
+                rest = fused(x, Number(rate_lo), rest)
+                lo = fused(square, in_either_order(tail, x, square), rest)
+                result = hi + float(more)
                 if scale is None:
                     worst = max(worst, (lo.error + missing) / math.ulp(result))
                     continue
-                times = float(scale)
-                last = fused(Number(hi), held(scale - times), left(hi * times))
-                last = fused(lo, Number(times), last)
-                worst = max(worst, (last.error + times * missing) / math.ulp(result * times))
+                last = fused(lo, Number(times), fused(Number(hi), Number(times_lo), left(hi * times)))
+                # The second parts' product is not taken.
+                beyond = times * missing + lo.size() * abs(times_lo)
+                beyond += abs(result) * float(abs(scale - mpf(times) - mpf(times_lo)))
+                worst = max(worst, (last.error + beyond) / math.ulp(result * times))
     return worst
 
 
@@ -291,22 +277,21 @@ def sines(rows: Iterable[int]) -> Iterator[tuple[float, float, float]]:
     cosine, sine = polynomial("COSINE_TAIL"), polynomial("SINE_TAIL")
     for place in PLACES:
         t = Number(place / (2 * STEPS))
-        s2 = mpf(t.value) ** 2
-        cosine_off = float(abs(1 + s2 * value_of(cosine, float(s2)) - mp.cospi(2 * t.value)))
-        turned = mp.sinpi(2 * t.value) / (2 * mp.pi)
-        sine_off = float(abs(mpf(t.value) * (1 + s2 * value_of(sine, float(s2))) - turned))
         t2 = product(t, t)
+        s2 = mpf(t.value) ** 2
+        cosine_more = s2 * mpmath.polyval([mpf(c) for c in reversed(cosine)], s2)
+        sine_more = s2 * mpmath.polyval([mpf(c) for c in reversed(sine)], s2)
         for i in rows:
             s, s_lo, d, d_lo = TURNS[i + STEPS // 2]
+            formula = mpf(s) * (1 + cosine_more) + mpf(s_lo) + mpf(t.value) * (mpf(d) * (1 + sine_more) + mpf(d_lo))
+            missing = off(formula, mp.sinpi(2 * (mpf(i) / STEPS + mpf(t.value))))
             hi = s + d * t.value
             first = Number(-d * t.value, 0.0, half_unit(hi))
             minus_p = horner(sine, t2)
             minus_p = Number(-minus_p.value, 0.0, minus_p.error)
             second = fused(first, minus_p, product(Number(s), horner(cosine, t2)))
-            rest = fused(Number(d_lo, 0.0, half_unit(d_lo)), t, Number(s_lo, 0.0, half_unit(s_lo)))
-            lo = total(left(hi), fused(second, t2, rest))
-            result = hi + second.value * t2.value
-            yield result, lo.error + abs(s) * cosine_off + abs(d) * sine_off, lo.size()
+            lo = total(left(hi), fused(second, t2, fused(Number(d_lo), t, Number(s_lo))))
+            yield hi + second.value * t2.value, lo.error + missing, lo.size()
 
 
 def sine(rows: Iterable[int]) -> float:
@@ -314,16 +299,14 @@ def sine(rows: Iterable[int]) -> float:
     return max(error / math.ulp(result) for result, error, _ in sines(rows) if result)
 
 
-# What a quotient of double-doubles, or what is made of one by a few more operations on both parts, errs by itself,
-# relatively: tens of u^2, far below the last digit that the script prints.
-SECOND_ORDER = 40 * 2.0**-106
 UNIT = 2.0**-53
 
 
 def tangent() -> float:
     """The quotient of the sine and the cosine in the same place, whose relative errors add up. The second part of the
     dividend is no rounding's rest but some thousandths of it: it is added to the remainder, which is exact, and that,
-    less the quotient times the divisor's second part, multiplied by the inverse, which errs by u: 4 roundings of it."""
+    less the quotient times the divisor's second part, multiplied by the inverse, which errs by u: 4 roundings of it.
+    And it is divided by the divisor's first part alone, of which the second is another u at most."""
     # The rows for half of an x from -1 to 1, a whole turn.
     rows = range(-STEPS // 2, STEPS // 2 + 1)
     worst = 0.0
@@ -331,53 +314,49 @@ def tangent() -> float:
         sines(rows), sines([i + STEPS // 4 for i in rows]), strict=True
     ):
         if sine and cosine:
-            error = sine_error / abs(sine) + cosine_error / abs(cosine) + 4 * UNIT * more / abs(sine) + SECOND_ORDER
+            error = sine_error / abs(sine) + cosine_error / abs(cosine) + 5 * UNIT * (more / abs(sine) + 2 * UNIT)
             worst = max(worst, abs(sine / cosine) * error / math.ulp(sine / cosine))
     return worst
 
 
-def tanh() -> float:
-    """n/(n + 2), n = e^(2a) - 1 within its relative error: the quotient's is 2/(n + 2) times as large."""
-    worst = max(error / abs(result) * 2 / (result + 2) for result, error in less_one("exp", range(64)) if result > 0)
-    return (worst + SECOND_ORDER) / UNIT
-
-
-def ln_cosh() -> float:
-    """ln(1 + c), c = n^2/(2(n + 1)) with n = e^a - 1, whose error the square and the divisor make (n + 2)/(n + 1) times
-    as large; then the logarithm's own, with what is left of c times r in it, and the products with ln 2."""
-    tail = polynomial("LOG2_TAIL")
-    off_beside, worst = logarithm_off(tail), 0.0
-    for n, error in less_one("exp", range(32)):
-        if n <= 0:
-            continue
-        c = n * n / (2 * (n + 1))
-        c_error = c * (error / n * (n + 2) / (n + 1) + SECOND_ORDER)
-        raw = struct.unpack(">Q", struct.pack(">d", 1 + c))[0] - FIRST_MANTISSA
-        log, log_lo, inverse, _ = LOGARITHMS[raw >> 45 & 127]
-        octave = raw >> 52
-        r = (1 + c) * math.ldexp(inverse, -octave) - 1
-        # c comes as two parts, the second up to 4 units of u beside the first.
-        r_lo = Number(0.0, half_unit(r) + 4 * UNIT * c * math.ldexp(inverse, -octave), 0.0)
-        r_lo = Number(0.0, r_lo.more, 3 * half_unit(r_lo.more) + half_unit(half_unit(r)))
-        at = Number(r)
-        hi = octave + log + r * LOG2_E
-        if hi <= 0:
-            continue
-        rest = total(left(hi), Number(log_lo, 0.0, half_unit(log_lo)))
-        rest = fused(r_lo, held(1 / mp.log(2)), rest)
-        rest = fused(at, held(1 / mp.log(2) - LOG2_E), rest)
-        square = product(at, at)
-        lo = fused(square, in_either_order(tail, at, square), rest)
-        last = fused(Number(hi), held(mp.log(2) - LN_2), left(hi * LN_2))
-        last = fused(lo, Number(LN_2), last)
-        result = math.log1p(c)
-        worst = max(worst, (last.error + off_beside * abs(r) + c_error / (1 + c)) / math.ulp(result))
+def hyperbolic(name: str) -> float:
+    """f(c) + f'(c) d + d^2 q(d) by a row: the first two terms as a rounded sum and what that left, exactly, and the
+    rest beside it."""
+    function = mp.tanh if name == "TANH" else lambda x: mp.log(mp.cosh(x))
+    shift, first = (0.25, 0.25) if name == "TANH" else (0.0, 1 / 32)
+    begin = struct.unpack(">Q", struct.pack(">d", first))[0] >> 48
+    ends = [binary64(f"{raw << 48:x}") - shift for raw in range(begin, begin + 170)]
+    rows = [first + terms for first, terms in zip(table(name), table(f"{name}_TERMS"), strict=True)]
+    worst = 0.0
+    if name == "LN_COSH":
+        ends.insert(0, 0.0)
+        # The last row is x - ln 2 as binary64 has it, rounded once.
+        rows = rows[:-1]
+        worst = float(abs(mpf(LN_2) - mp.log(2)) + mp.exp(-68)) / math.ulp(34 - LN_2)
+    for low, high, (c, half, value, slope, *numbers) in zip(ends, ends[1:], rows, strict=False):
+        even, odd = numbers[:4], numbers[4:]
+        for place in PLACES:
+            x = low + (high - low) * (place + 1) / 2
+            result = function(mpf(x))
+            if x == 0 or x > (20 if name == "TANH" else 34):
+                continue
+            d = Number(x - c)
+            by = slope + half * d.value
+            square = product(d, d)
+            pairs = [fused(Number(high), d, Number(low)) for low, high in zip(even, odd, strict=True)]
+            low_ones, high_ones = fused(pairs[1], square, pairs[0]), fused(pairs[3], square, pairs[2])
+            rest = fused(product(square, square), high_ones, low_ones)
+            rest = fused(square, rest, left(value + by * d.value))
+            exact = [c for pair in zip(even, odd, strict=True) for c in pair]
+            formula = mpf(value) + mpf(by) * d.value + mpf(d.value) ** 2 * value_of(exact, d.value)
+            worst = max(worst, (rest.error + off(formula, result)) / math.ulp(float(result)))
     return worst
 
 
 OCTAVES = [0, -1, 1, -2, 2, 3, 10, -10, 100, 1023, -1074]
 BOUNDS: dict[str, Callable[[], float]] = {
-    "sin2pi and cos2pi": lambda: sine(range(-STEPS // 2, 3 * STEPS // 4 + 1)),
+    # And cos2pi and sin_cos_2pi, from the same rows and those a quarter of a turn on.
+    "sin2pi": lambda: sine(range(-STEPS // 2, 3 * STEPS // 4 + 1)),
     "tanpi": tangent,
     "exp2": lambda: exponential("exp2"),
     "exp": lambda: exponential("exp"),
@@ -386,8 +365,8 @@ BOUNDS: dict[str, Callable[[], float]] = {
     "log2": lambda: logarithm(OCTAVES, one_more=False),
     "gain_to_db": lambda: logarithm(OCTAVES, one_more=False, scale=20 * mp.log10(2)),
     "log2p1": lambda: logarithm([0, -1, 1, -2, 2, 3, 10, -10, 52, -53], one_more=True),
-    "tanh": tanh,
-    "ln_cosh": ln_cosh,
+    "tanh": lambda: hyperbolic("TANH"),
+    "ln_cosh": lambda: hyperbolic("LN_COSH"),
 }
 
 
@@ -396,11 +375,21 @@ def bound(name: str) -> float:
     return 0.5 + BOUNDS[name]()
 
 
+def promise(name: str) -> float:
+    """The bound that the crate's documentation gives for a function."""
+    return float(re.findall(rf"^//! \| \[`{name}`\].* \| ([0-9.]+) \|$", PROMISES, re.MULTILINE)[0])
+
+
 def main() -> None:
-    """Print the bounds."""
+    """Print the bounds, and hold the crate's promises to them."""
+    wrong = []
     with multiprocessing.get_context("fork").Pool() as pool:
         for name, value in zip(BOUNDS, pool.imap(bound, BOUNDS), strict=True):
-            print(f"{name}: {value:.4f}")
+            print(f"{name}: {value:.4f}, promised {promise(name)}")
+            if not value <= promise(name) < value + 0.001:
+                wrong.append(name)
+    if wrong:
+        sys.exit(f"not the bound rounded up: {', '.join(wrong)}")
 
 
 if __name__ == "__main__":

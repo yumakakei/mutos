@@ -65,14 +65,14 @@ macro_rules! kernels {
             ) -> usize {
                 core::arch::naked_asm!(sin_cos_2pi!())
             }
-            Kernels { lanes: $lanes, batch: 16 * $lanes, $($function,)+ sin_cos_2pi }
+            Kernels { lanes: $lanes, batch: 16 * $lanes, narrower: None, $($function,)+ sin_cos_2pi }
         };
     };
 }
 kernels!(NEON, 2: exp2, exp, db_to_gain, exp2m1, log2, gain_to_db, log2p1, sin2pi, cos2pi, tanpi, tanh, ln_cosh);
 
 /// The kernels for a set of instructions.
-pub fn kernels(set: Set) -> Option<&'static Kernels> {
+pub fn kernels(set: Set, _: usize) -> Option<&'static Kernels> {
     match set {
         Set::Portable => None,
         Set::Neon => Some(&NEON),

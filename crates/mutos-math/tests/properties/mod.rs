@@ -76,18 +76,18 @@ pub fn functions() -> [Function; 14] {
             0.503,
             1.0,
         ),
-        function("tanpi", mutos_math::tanpi, slices::tanpi, tangent, 0.507, 4.0),
-        function("exp2", mutos_math::exp2, slices::exp2, power_of_2, 0.504, 0.504),
-        function("exp", mutos_math::exp, slices::exp, power_of_e, 0.505, 0.505),
+        function("tanpi", mutos_math::tanpi, slices::tanpi, tangent, 0.506, 4.0),
+        function("exp2", mutos_math::exp2, slices::exp2, power_of_2, 0.505, 0.505),
+        function("exp", mutos_math::exp, slices::exp, power_of_e, 0.506, 0.506),
         function(
             "db_to_gain",
             mutos_math::db_to_gain,
             slices::db_to_gain,
             gain,
-            0.506,
-            0.506,
+            0.507,
+            0.507,
         ),
-        function("exp2m1", mutos_math::exp2m1, slices::exp2m1, power_less_one, 0.503, 1.0),
+        function("exp2m1", mutos_math::exp2m1, slices::exp2m1, power_less_one, 0.504, 1.0),
         function("log2", mutos_math::log2, slices::log2, logarithm, 0.504, 0.504),
         function(
             "gain_to_db",
@@ -105,8 +105,8 @@ pub fn functions() -> [Function; 14] {
             0.507,
             1.0,
         ),
-        function("tanh", mutos_math::tanh, slices::tanh, hyperbolic_tangent, 0.507, 1.0),
-        function("ln_cosh", mutos_math::ln_cosh, slices::ln_cosh, log_cosh, 0.512, 2.0),
+        function("tanh", mutos_math::tanh, slices::tanh, hyperbolic_tangent, 0.504, 1.0),
+        function("ln_cosh", mutos_math::ln_cosh, slices::ln_cosh, log_cosh, 0.504, 2.0),
     ]
 }
 

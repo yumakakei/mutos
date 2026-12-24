@@ -248,9 +248,9 @@ macro_rules! one_more {
     };
 }
 
-/// log₂ of the sums of `one_more!`, and of what row 5 has more, as 1 and 2.
+/// log₂ of the sums of `one_more!`, as 1 and 2.
 macro_rules! log2_of_one_more {
-    ($v:ident $($more:ident)?) => {
+    ($v:ident) => {
         concat!(
             rows_of_four!($v 4 5 6, mantissa 1 "4352"; 7 16),
             take!($v 0, 4),
@@ -261,16 +261,7 @@ macro_rules! log2_of_one_more {
             on!($v "vaddpd" 0, 0, 4),
             take!($v 2, 3),
             fused_sum!($v 3 4 = 1 + 6 * 2),
-            $(log2_of_one_more!(@ $v $more),)?
             logarithm!($v 1 2 = 0 5 3 4; 6 7),
-        )
-    };
-    (@ $v:ident more) => {
-        concat!(
-            take!($v 7, 5),
-            on!($v "vfmadd231pd" 4, 6, 7),
-            copy!($v 7, 4),
-            on!($v "vfnmadd231pd" 4, 3, 7),
         )
     };
 }
@@ -414,109 +405,122 @@ macro_rules! tanpi {
     };
 }
 
-/// The first pass of eˣ − 1 for the size of x, or twice it, up to 22: r and what it leaves into rows 0 and 2, and the rows'
-/// places into row 1.
-macro_rules! sizes {
-    ($v:ident $($twice:ident)?) => {
-        pass!(constants!($v 8: 1, 9: 62, 10: 2, 12: 14, 13: 15, 14: 16);
-            values!($v 0),
-            on!($v "vandpd" 0, 0, 10),
-            // The smaller of 22 and each, and NaN for NaN, which is the second operand.
-            on!($v "vminpd" 0, 9, 0),
-            $(sizes!(@ $v $twice),)?
-            copy!($v 1, 12),
-            on!($v "vfmadd213pd" 1, 0, 8),
-            on!($v "vsubpd" 2, 1, 8),
-            on!($v "vfnmadd231pd" 0, 2, 13),
-            copy!($v 3, 0),
-            on!($v "vfnmadd231pd" 3, 2, 14),
-            on!($v "vsubpd" 0, 0, 3),
-            on!($v "vfnmadd231pd" 0, 2, 14),
-            on!($v "vpaddq" 1, 1, 1),
-            keep!($v 0, 3),
-            keep!($v 1, 1),
-            keep!($v 2, 0))
+/// A hyperbolic function: its first pass, which leaves the arguments in row 0 and in row 1 the places of their rows, 32 bytes
+/// each, and what its last one takes and ends with. Vectors of 256 bits take d = a − c in a pass of its own, so that what
+/// waits for it does not fill the schedulers; in those of 512, whose coefficients come eight at a time, one more reading of
+/// the rows takes longer than that.
+macro_rules! hyperbolic {
+    (ymm $([$limit:literal])?; $first:expr; $rows:literal $terms:literal $($half:ident)?; $constants:expr; $($last:expr),+) => {
+        in_passes!(ymm; $first $(, [$limit])?;
+            pass!(""; differences!($rows $($half)?)),
+            pass!($constants; by_rows!(ymm $rows $terms $($half)?), $($last),+))
     };
-    (@ $v:ident twice) => { on!($v "vaddpd" 0, 0, 0) };
-}
-
-/// The second: eˣ − 1 in two parts into rows 0 and 2.
-macro_rules! expm1 {
-    ($v:ident) => {
-        pass!(constants!($v 9: 57, 10: 58, 11: 59, 12: 60, 13: 61, 14: 5);
-            take!($v 0, 2),
-            take!($v 3, 0),
-            power!($v 4 5; 6),
-            on!($v "vfmadd231pd" 0, 5, 3),
-            on!($v "vaddpd" 0, 0, 5),
-            horner!($v 6 of 3; 13 12 11 10 9),
-            on!($v "vmulpd" 7, 3, 3),
-            on!($v "vfmadd231pd" 0, 6, 7),
-            on!($v "vsubpd" 5, 4, 14),
-            fused_sum!($v 1 6 = 5 + 4 * 3),
-            on!($v "vfmadd231pd" 6, 4, 0),
-            on!($v "vaddpd" 2, 1, 6),
-            on!($v "vsubpd" 3, 2, 1),
-            on!($v "vsubpd" 3, 6, 3),
-            keep!($v 0, 2),
-            keep!($v 2, 3))
+    (zmm $([$limit:literal])?; $first:expr; $rows:literal $terms:literal $($half:ident)?; $constants:expr; $($last:expr),+) => {
+        in_passes!(zmm; $first $(, [$limit])?;
+            pass!(concat!(spreads!(), $constants); by_rows!(zmm $rows $terms $($half)?), $($last),+))
     };
 }
 
-/// tanh x.
+/// d = a − c of a row 0 and the rows of row 1, and its square, into rows 2 and 3; and into row 4, where the rows have a `half`,
+/// this times d.
+macro_rules! differences {
+    ($rows:literal $($half:ident)?) => {
+        concat!(
+            places!(ymm dword 1, 0),
+            halves!(2 3, 1, $rows, 0),
+            $(differences!(@ $half),)?
+            on!(ymm "vunpcklpd" 2, 2, 3),
+            take!(ymm 0, 0),
+            on!(ymm "vsubpd" 0, 0, 2),
+            on!(ymm "vmulpd" 1, 0, 0),
+            keep!(ymm 2, 0),
+            keep!(ymm 3, 1),
+            $(differences!(@@ $half),)?
+        )
+    };
+    (@ half) => { on!(ymm "vunpckhpd" 4, 2, 3) };
+    (@@ half) => { concat!(on!(ymm "vmulpd" 4, 4, 0), keep!(ymm 4, 4)) };
+}
+
+/// f(c) + f′(c)·d + d²·q(d) of a row, the first two terms as a rounded sum and what that leaves, into register 0. Where the
+/// rows are those of ln cosh x, the slope has a `half` of d more, which is 0 in all of them but the first.
+macro_rules! by_rows {
+    (ymm $rows:literal $terms:literal $($half:ident)?) => {
+        concat!(
+            places!(ymm dword 1, 0),
+            halves!(2 3, 1, $rows, 16),
+            on!(ymm "vunpckhpd" 4, 2, 3),
+            on!(ymm "vunpcklpd" 3, 2, 3),
+            take!(ymm 0, 2),
+            take!(ymm 1, 3),
+            $(by_rows!(@ymm $half),)?
+            fused_sum!(ymm 6 7 = 3 + 4 * 0),
+            pairs_of_rows!(ymm $terms),
+            by_rows!(@ ymm),
+        )
+    };
+    (zmm $rows:literal $terms:literal $($half:ident)?) => {
+        concat!(
+            rows_of_both!($rows $terms),
+            take!(zmm 0, 0),
+            on!(zmm "vsubpd" 0, 0, 2),
+            $(by_rows!(@zmm $half),)?
+            on!(zmm "vmulpd" 1, 0, 0),
+            fused_sum!(zmm 6 7 = 3 + 4 * 0),
+            pairs_of_rows!(zmm),
+            by_rows!(@ zmm),
+        )
+    };
+    (@ymm half) => { "vaddpd ymm4, ymm4, [rcx + r8 + 4*256]\n" };
+    (@zmm half) => { on!(zmm "vfmadd231pd" 4, 5, 0) };
+    (@ $v:ident) => {
+        concat!(
+            on!($v "vmulpd" 4, 1, 1),
+            on!($v "vfmadd231pd" 0, 2, 4),
+            on!($v "vfmadd213pd" 0, 1, 7),
+            on!($v "vaddpd" 0, 0, 6),
+        )
+    };
+}
+
+/// tanh x: `|x|`, or 20, and its row by 1/4 more; NaN has the last row, and stays itself.
 macro_rules! tanh {
     ($v:ident) => {
-        in_passes!($v; sizes!($v twice);
-            expm1!($v),
-            pass!(constants!($v 8: 5, 9: 6, 10: 3);
-                take!($v 2, 0),
-                take!($v 3, 2),
-                on!($v "vmaxpd" 4, 2, 9),
-                on!($v "vminpd" 5, 2, 9),
-                on!($v "vaddpd" 6, 4, 5),
-                on!($v "vsubpd" 4, 6, 4),
-                on!($v "vsubpd" 5, 5, 4),
-                on!($v "vaddpd" 5, 5, 3),
-                quotient!($v 0 1 7 = 2 3 / 6 5),
-                on!($v "vfmadd231pd" 0, 1, 7),
-                values!($v 4),
-                on!($v "vandpd" 4, 4, 10),
-                on!($v "vorpd" 0, 0, 4),
-                results!($v 0)))
+        hyperbolic!($v;
+            pass!(constants!($v 8: 57, 9: 58, 10: 2, 11: 59);
+                values!($v 0),
+                on!($v "vandpd" 0, 0, 10),
+                // Each gives its second operand where one is NaN.
+                on!($v "vminpd" 1, 0, 8),
+                on!($v "vminpd" 0, 8, 0),
+                on!($v "vaddpd" 1, 1, 9),
+                on!($v "vpmaddwd" 1, 1, 11),
+                keep!($v 0, 0),
+                keep!($v 1, 1));
+            "13600 - 32*0x3FD0" "16832 - 64*0x3FD0";
+            constants!($v 15: 3);
+            values!($v 1),
+            on!($v "vandpd" 1, 1, 15),
+            on!($v "vorpd" 0, 0, 1),
+            results!($v 0))
     };
 }
 
-/// ln cosh x.
+/// ln cosh x: `|x|`, and its row by the same, but no less than the first row has nor more than the last.
 macro_rules! ln_cosh {
     ($v:ident) => {
-        in_passes!($v; sizes!($v);
-            expm1!($v),
-            // c = n²/(2(n + 1)) in two parts, and 1 + c.
-            pass!(concat!(places_of_logarithms!($v), constants!($v 8: 5));
-                take!($v 2, 0),
-                take!($v 3, 2),
-                on!($v "vaddpd" 4, 2, 8),
-                on!($v "vsubpd" 5, 4, 8),
-                on!($v "vsubpd" 5, 2, 5),
-                on!($v "vaddpd" 5, 5, 3),
-                on!($v "vmulpd" 6, 2, 2),
-                copy!($v 7, 2),
-                on!($v "vfmsub213pd" 7, 2, 6),
-                on!($v "vaddpd" 2, 2, 2),
-                on!($v "vfmadd231pd" 7, 2, 3),
-                on!($v "vaddpd" 4, 4, 4),
-                on!($v "vaddpd" 5, 5, 5),
-                quotient!($v 0 1 2 = 6 7 / 4 5),
-                on!($v "vmulpd" 1, 1, 2),
-                keep!($v 5, 1),
-                one_more!($v)),
-            pass!(constants_of_logarithms!($v);
-                log2_of_one_more!($v more),
-                scaled!($v 3 4 = 1 2 * [8] [32]),
+        hyperbolic!($v [62];
+            pass!(constants!($v 8: 60, 9: 61, 10: 2, 11: 59, 15: 4);
                 values!($v 0),
-                on!($v "vandpd" 0, 0, [2]),
-                on!($v "vsubpd" 1, 0, [8]),
-                where_!($v 2 = 0 above [62]; 1, 3; 4),
-                results!($v 2)))
+                on!($v "vandpd" 0, 0, 10),
+                gather!($v 0),
+                on!($v "vmaxpd" 1, 0, 8),
+                on!($v "vminpd" 1, 1, 9),
+                on!($v "vpmaddwd" 1, 1, 11),
+                keep!($v 0, 0),
+                keep!($v 1, 1));
+            "33728 - 32*0x3F9F" "23296 - 64*0x3F9F" half;
+            "";
+            results!($v 0))
     };
 }

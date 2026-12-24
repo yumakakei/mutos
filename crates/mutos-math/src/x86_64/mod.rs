@@ -40,7 +40,7 @@ pub type Both = unsafe extern "sysv64" fn(
 
 /// The kernels on vectors of a kind, each by the macro of its function.
 macro_rules! kernels {
-    ($name:ident, $v:ident, $lanes:literal: $($function:ident),+) => {
+    ($name:ident, $v:ident, $lanes:literal, $narrower:expr; $($function:ident),+) => {
         static $name: Kernels = {
             $(
                 #[unsafe(naked)]
@@ -64,18 +64,20 @@ macro_rules! kernels {
             ) -> usize {
                 core::arch::naked_asm!(sin_cos_2pi!($v))
             }
-            Kernels { lanes: $lanes, batch: 8 * $lanes, $($function,)+ sin_cos_2pi }
+            Kernels { lanes: $lanes, batch: 8 * $lanes, narrower: $narrower, $($function,)+ sin_cos_2pi }
         };
     };
 }
-kernels!(YMM, ymm, 4: exp2, exp, db_to_gain, exp2m1, log2, gain_to_db, log2p1, sin2pi, cos2pi, tanpi, tanh, ln_cosh);
-kernels!(ZMM, zmm, 8: exp2, exp, db_to_gain, exp2m1, log2, gain_to_db, log2p1, sin2pi, cos2pi, tanpi, tanh, ln_cosh);
+kernels!(YMM, ymm, 4, None; exp2, exp, db_to_gain, exp2m1, log2, gain_to_db, log2p1, sin2pi, cos2pi, tanpi, tanh, ln_cosh);
+kernels!(ZMM, zmm, 8, Some(&YMM); exp2, exp, db_to_gain, exp2m1, log2, gain_to_db, log2p1, sin2pi, cos2pi, tanpi, tanh, ln_cosh);
 
-/// The kernels for a set of instructions.
-pub fn kernels(set: Set) -> Option<&'static Kernels> {
+/// The kernels for a set of instructions and so many numbers. A few of these take less time in vectors of 256 bits: on Intel's
+/// processors below four vectors of 512 bits, and on AMD's where they do not fill whole ones.
+pub fn kernels(set: Set, count: usize) -> Option<&'static Kernels> {
     match set {
         Set::Portable => None,
-        Set::Avx2 | Set::Avx2Zen3 | Set::Avx512Vl => Some(&YMM),
-        Set::Avx512 | Set::Avx512Halves | Set::Avx512Intel => Some(&ZMM),
+        Set::Avx512Intel if count >= 32 => Some(&ZMM),
+        Set::Avx512 | Set::Avx512Halves if count >= 32 || count.is_multiple_of(8) => Some(&ZMM),
+        _ => Some(&YMM),
     }
 }

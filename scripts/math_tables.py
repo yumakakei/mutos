@@ -22,10 +22,19 @@ The tables:
   the inverse c of few bits for which z c - 1 stays smallest, among those for which it is a binary64 exactly, and
   -log2 c in two parts, the first of them whole in units of 2^-42, so that its sum with an exponent is exact;
 - sin 2 pi i/128 and its derivative in turns, 2 pi cos 2 pi i/128, each as a double-double, for i from half a turn
-  before 0 to three quarters of a turn on, so that the cosine takes the same rows a quarter of a turn on.
+  before 0 to three quarters of a turn on, so that the cosine takes the same rows a quarter of a turn on;
+- tanh x and ln cosh x for x from 0 on, a row for each interval, which the exponent and the first four bits of the
+  mantissa tell, of x + 1/4 for the one and of x for the other: a number c, the function and its derivative there, and
+  a polynomial of eight terms for what these leave at c + d, over d^2. Among the numbers near the middle of the
+  interval, c is that at which the function and its derivative lie the closest to binary64s, by what this makes of the
+  results, some thousandths of a unit in the last place, so that no second parts are needed. Where the functions are
+  too flat for that, ln cosh from 8 on and tanh from 18.75 on, c lies beyond the interval, and the polynomial takes up
+  what the two numbers leave. These polynomials are the functions' values at the points where the errors of the best
+  ones would be 0, if their peaks were all as high: a Chebyshev polynomial, stretched until its first zero is at d = 0,
+  tells these.
 
-The polynomials are nearly the best ones by the largest error, weighted as the function that takes them has it: by
-Lawson's method (C. L. Lawson, "Contributions to the theory of linear least maximum approximation", dissertation,
+The other polynomials are nearly the best ones by the largest error, weighted as the function that takes them has it:
+by Lawson's method (C. L. Lawson, "Contributions to the theory of linear least maximum approximation", dissertation,
 UCLA, 1961), least squares again and again, each time with the weights multiplied by the errors. The coefficients are
 rounded to binary64 one after another from the lowest on, and the others fitted again after each.
 """
@@ -33,6 +42,7 @@ rounded to binary64 one after another from the lowest on, and the others fitted 
 import multiprocessing
 import struct
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 
 import mpmath
@@ -150,11 +160,10 @@ def exponential(name: str, terms: int, weight: Function) -> tuple[list[mpf], mpf
 def polynomial(name: str) -> tuple[list[mpf], mpf]:
     """The polynomials, and their largest errors beside the functions that take them, relatively."""
     reach = (mpf(1) / (2 * STEPS)) ** 2
-    if name.endswith("M1_TAIL"):
-        # Beside b^r - 1 itself, about r ln b.
-        base = name.removesuffix("M1_TAIL")
-        made, error = exponential(base, 5, abs)
-        return made, error / BASES[base][0]
+    if name == "EXP2M1_TAIL":
+        # Beside 2^r - 1 itself, about r ln 2.
+        made, error = exponential("EXP2", 5, abs)
+        return made, error / LN_2
     if name in {f"{base}_TAIL" for base in BASES}:
         return exponential(name.removesuffix("_TAIL"), 4, lambda r: r**2)
     if name == "LOG2_TAIL":
@@ -190,7 +199,6 @@ POLYNOMIALS = {
     "EXP_TAIL": "The same of `e^r - 1 - r` within `ln 2/256`.",
     "GAIN_TAIL": "The same of `10^(r/20) - 1 - r ln 10/20` within `20 log10 2/256`.",
     "EXP2M1_TAIL": "`EXP2_TAIL` with a term more, for a result that lies near 0.",
-    "EXPM1_TAIL": "`EXP_TAIL` with a term more, for a result that lies near 0.",
     "LOG2_TAIL": "The terms of `log2(1 + r) - r log2 e` from `r^2` on, over `r^2`, for `r` within 0.0053.",
     "SINE_TAIL": "The terms of `sin(2 pi t)/(2 pi t) - 1` in `t^2`, over `t^2`, for `t` within 1/256.",
     "COSINE_TAIL": "The terms of `cos(2 pi t) - 1` in `t^2`, over `t^2`, for `t` within 1/256.",
@@ -242,6 +250,117 @@ def turns() -> list[list[int]]:
     return rows
 
 
+# The hyperbolic functions: how many terms a row's polynomial has, and how many numbers are tried for c.
+TERMS = 8
+TRIED = 1 << 14
+type Interval = tuple[str, mpf, mpf]
+
+
+def tanh_and_slope(x: mpf) -> tuple[mpf, mpf]:
+    """tanh x and its derivative."""
+    value = mp.tanh(x)
+    return value, 1 - value**2
+
+
+def ln_cosh_and_slope(x: mpf) -> tuple[mpf, mpf]:
+    """ln cosh x and its derivative."""
+    grown = mp.exp(x)
+    cosh = (grown + 1 / grown) / 2
+    return mp.log(cosh), (grown - 1 / grown) / (2 * cosh)
+
+
+HYPERBOLIC: dict[str, Callable[[mpf], tuple[mpf, mpf]]] = {"TANH": tanh_and_slope, "LN_COSH": ln_cosh_and_slope}
+
+
+def unit(x: mpf) -> mpf:
+    """The unit in the last place of a binary64 of this size."""
+    return TWO ** (int(mpmath.frexp(abs(x))[1]) - 53)
+
+
+def stretched(degree: int) -> list[mpf]:
+    """The zeros but the one at 0 of the polynomial of this degree that has one there and, of all with the same first
+    coefficient, the least peaks on [0, 1]."""
+    zeros = sorted(mp.cos(mp.pi * (2 * k + 1) / (2 * degree)) for k in range(degree))
+    return [(zero - zeros[0]) / (1 - zeros[0]) for zero in zeros[1:]]
+
+
+def through(points: list[mpf], function: Function) -> list[mpf]:
+    """The coefficients of the polynomial that meets a function at these points."""
+    newton = [function(x) for x in points]
+    for j in range(1, len(points)):
+        for i in range(len(points) - 1, j - 1, -1):
+            newton[i] = (newton[i] - newton[i - 1]) / (points[i] - points[i - j])
+    made = [mpf(0)] * len(points)
+    for x, c in zip(reversed(points), reversed(newton), strict=True):
+        made = [c - x * made[0], *(below - x * here for below, here in pairwise(made))]
+    return made
+
+
+def centre(name: str, low: mpf, high: mpf) -> mpf | None:
+    """The number near the middle of an interval at which the function and its derivative lie the closest to binary64s,
+    as far as this counts at the ends of the interval; none where they do not come close."""
+    half, last = (high - low) / 2, unit(HYPERBOLIC[name](low)[0])
+    best, least = mpf(0), mp.inf
+    # Close to the middle first, where the polynomial has the least to do.
+    for width in (8, 5, 2):
+        for k in range(-TRIED // 2, TRIED // 2):
+            c = binary64((low + high) / 2 + half * k * TWO ** (1 - width) / TRIED)
+            value, slope = HYPERBOLIC[name](c)
+            off = abs(value - binary64(value)) + abs(slope - binary64(slope)) * half
+            if off < least:
+                best, least = c, off
+        if least < last / 1024:
+            break
+    return best if least < last / 128 else None
+
+
+def hyperbolic(interval: Interval) -> list[int]:
+    """The row of a function for an interval: c; 1/2 in the row of ln cosh about 0, whose first term is x^2/2, and 0 in
+    all others; the value and the slope at c; and the coefficients of even powers of d and those of odd ones."""
+    name, low, high = interval
+    mp.prec = 160
+    of = HYPERBOLIC[name]
+    half, c = mpf(0), mpf(0)
+    if low == 0:
+        value, slope = mpf(0), mpf(1) if name == "TANH" else mpf(0)
+        if name == "TANH":
+            made = through([high * s for s in stretched(TERMS + 1)], lambda d: (of(d)[0] - d) / d**2)
+        else:
+            half = mpf(1) / 2
+            made = [mpf(0), *through([high * s for s in stretched(TERMS)], lambda d: (of(d)[0] - d**2 / 2) / d**3)]
+    else:
+        near = centre(name, low, high) if low < 8 or name == "TANH" else None
+        if near is None:
+            # Half as far beyond the interval as it is wide, so that d stays away from 0, where the polynomial could not
+            # take up what the two numbers leave.
+            c = high + (high - low) / 2
+            value, slope = (binary64(x) for x in of(c))
+            points = [
+                (low + high) / 2 - c + (high - low) / 2 * mp.cos(mp.pi * (2 * k + 1) / (2 * TERMS))
+                for k in range(TERMS)
+            ]
+            made = through(points, lambda d: (of(c + d)[0] - value - slope * d) / d**2)
+        else:
+            c = near
+            value, slope = of(c)
+            reach = max(c - low, high - c)
+            points = [side * reach * mp.sqrt(s) for s in stretched(TERMS // 2 + 1) for side in (1, -1)]
+            made = through(points, lambda d: (of(c + d)[0] - value - slope * d) / d**2)
+    return [bits(x) for x in (c, half, value, slope, *made[0::2], *made[1::2])]
+
+
+def intervals(name: str) -> list[Interval]:
+    """The intervals of a function's rows: 16 in each octave of x + 1/4 up to 20.25 for tanh; for ln cosh, one up to
+    1/32, and 16 in each octave of x from there up to 34."""
+    shift, first, last = (mpf(1) / 4, mpf(1) / 4, mpf(20.25)) if name == "TANH" else (mpf(0), mpf(1) / 32, mpf(34))
+    ends = [from_bits(raw << 48) - shift for raw in range(bits(first) >> 48, (bits(last) >> 48) + 1)]
+    if name == "TANH":
+        ends.append(from_bits(((bits(last) >> 48) + 1) << 48) - shift)
+    else:
+        ends.insert(0, mpf(0))
+    return [(name, low, high) for low, high in pairwise(ends)]
+
+
 HEADER = """\
 // SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -255,11 +374,13 @@ HEADER = """\
 
 
 def table(name: str, columns: int, documentation: str, rows: list[list[int]]) -> list[str]:
-    """A table of the Rust module."""
+    """A table of the Rust module, at most four numbers a line."""
     lines = [f"/// {line}" for line in documentation.splitlines()]
-    lines.append("#[rustfmt::skip] // A row a line.")
+    lines.append("#[rustfmt::skip] // Not a number a line.")
     lines.append(f"pub const {name}: [[u64; {columns}]; {len(rows)}] = [")
-    lines += [f"    [{', '.join(literal(raw) for raw in row)}]," for row in rows]
+    for row in rows:
+        parts = [", ".join(literal(raw) for raw in row[i : i + 4]) for i in range(0, columns, 4)]
+        lines.append(f"    [{(',' + chr(10) + '     ').join(parts)}],")
     return [*lines, "];", ""]
 
 
@@ -271,7 +392,9 @@ def constant(name: str, documentation: str, value: mpf) -> list[str]:
 def main() -> None:
     """Write the module."""
     with multiprocessing.get_context("fork").Pool() as pool:
+        rows = {name: pool.map_async(hyperbolic, intervals(name), chunksize=1) for name in HYPERBOLIC}
         fitted = dict(zip(POLYNOMIALS, pool.map(polynomial, POLYNOMIALS, chunksize=1), strict=True))
+        tanh, ln_cosh = (rows[name].get() for name in ("TANH", "LN_COSH"))
     out = [HEADER]
     out += table(
         "POWERS",
@@ -309,6 +432,31 @@ def main() -> None:
         "`sin(2 pi i/128)` and `2 pi cos(2 pi i/128)`, each as a double-double, for `i` from -64 to 96.",
         turns(),
     )
+    # From 34 on, ln cosh x is x - ln 2 as binary64 has it but for some 0.003 units in the last place.
+    ln_cosh.append([bits(x) for x in (mpf(0), mpf(0), -LN_2, mpf(1), *[mpf(0)] * 8)])
+    out += table(
+        "TANH",
+        4,
+        "For `tanh x`, `x` from 0 to 20 and beyond, a row for each 16th of an octave of `x + 1/4`: a number `c`, 0,\n"
+        "and the value and the derivative there.",
+        [row[:4] for row in tanh],
+    )
+    out += table(
+        "TANH_TERMS",
+        8,
+        "What these leave, in `d = x - c`: the coefficients of `d^2`, `d^4`, `d^6` and `d^8`, and those of `d^3` to\n"
+        "`d^9`.",
+        [row[4:] for row in tanh],
+    )
+    out += table(
+        "LN_COSH",
+        4,
+        "The same for `ln cosh x`, a row for each 16th of an octave of `x` from 1/32 to 34, one before these for all\n"
+        "numbers below, and one after them for those beyond. In the first the derivative is `d/2`, which the second\n"
+        "number tells, 1/2.",
+        [row[:4] for row in ln_cosh],
+    )
+    out += table("LN_COSH_TERMS", 8, "What these leave, as in `TANH_TERMS`.", [row[4:] for row in ln_cosh])
     for name, documentation in POLYNOMIALS.items():
         coefficients, error = fitted[name]
         print(f"{name}: errs by at most {mp.nstr(error / U, 3)} u")

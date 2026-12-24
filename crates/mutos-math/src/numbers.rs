@@ -9,11 +9,12 @@
 //! The numbers that the functions of signals take from memory: the tables, and the constants as the kernels take them.
 
 use crate::dd::{LN_2, LOG2_E};
+use crate::hyperbolic::HUGE;
 use crate::parts::{SHIFT, SHIFT_STEPS, SHIFT_TURNS};
 use crate::tables::{
-    COSINE_TAIL, DECIBELS, DECIBELS_LO, EXP_PER, EXP_STEP, EXP_STEP_LO, EXP_TAIL, EXP2_TAIL, EXP2M1_TAIL, EXPM1_TAIL,
-    FIRST_MANTISSA, GAIN_PER, GAIN_RATE, GAIN_STEP, GAIN_STEP_LO, GAIN_TAIL, LOG2_TAIL, LOGARITHMS, POWERS, SINE_TAIL,
-    TURNS,
+    COSINE_TAIL, DECIBELS, DECIBELS_LO, EXP_PER, EXP_STEP, EXP_STEP_LO, EXP_TAIL, EXP2_TAIL, EXP2M1_TAIL,
+    FIRST_MANTISSA, GAIN_PER, GAIN_RATE, GAIN_STEP, GAIN_STEP_LO, GAIN_TAIL, LN_COSH, LN_COSH_TERMS, LOG2_TAIL,
+    LOGARITHMS, POWERS, SINE_TAIL, TANH, TANH_TERMS, TURNS,
 };
 
 /// All of them, from a cache line on. A constant is there four times over, for a vector of 256 bits to read; the kernels
@@ -25,12 +26,21 @@ pub struct Numbers {
     pub powers: [[u64; 2]; 128],
     pub logarithms: [[u64; 4]; 128],
     pub turns: [[u64; 4]; 161],
+    /// The rows of the hyperbolic functions, their polynomials each in a cache line.
+    pub tanh: [[u64; 4]; 101],
+    pub tanh_terms: [[u64; 8]; 101],
+    pub ln_cosh_terms: [[u64; 8]; 163],
+    pub ln_cosh: [[u64; 4]; 163],
 }
 
 const _: () = assert!(
     core::mem::offset_of!(Numbers, powers) == 2304
         && core::mem::offset_of!(Numbers, logarithms) == 4352
-        && core::mem::offset_of!(Numbers, turns) == 8448,
+        && core::mem::offset_of!(Numbers, turns) == 8448
+        && core::mem::offset_of!(Numbers, tanh) == 13600
+        && core::mem::offset_of!(Numbers, tanh_terms) == 16832
+        && core::mem::offset_of!(Numbers, ln_cosh_terms) == 23296
+        && core::mem::offset_of!(Numbers, ln_cosh) == 33728,
     "the places that the kernels know"
 );
 
@@ -60,7 +70,7 @@ pub static NUMBERS: Numbers = Numbers {
     constants: spread(&[
         /* 0 */ SHIFT_STEPS, SHIFT,
         /* 2 */ raw(0x7FFF_FFFF_FFFF_FFFF), raw(0x8000_0000_0000_0000), raw(0x8000_0000_8000_0000),
-        /* 5 */ 1.0, 2.0,
+        /* 5, and a free place */ 1.0, 0.0,
         /* 7 */ below(1022.0), LN_2.hi, EXP2_TAIL[0], EXP2_TAIL[1], EXP2_TAIL[2], EXP2_TAIL[3],
         /* 13 */ below(708.0), EXP_PER, EXP_STEP, EXP_STEP_LO, EXP_TAIL[0], EXP_TAIL[1], EXP_TAIL[2], EXP_TAIL[3],
         /* 21 */ below(6150.0), GAIN_PER, GAIN_STEP, GAIN_STEP_LO, GAIN_RATE,
@@ -74,11 +84,17 @@ pub static NUMBERS: Numbers = Numbers {
         /* 46 */ LOG2_TAIL[0], LOG2_TAIL[1], LOG2_TAIL[2], LOG2_TAIL[3], LOG2_TAIL[4], LOG2_TAIL[5], LOG2_TAIL[6],
         /* 53 */ DECIBELS, DECIBELS_LO,
         /* 55: the same for the numbers from 2^-53 to 2^52 */ raw(0x4360_0000_0000_0000), raw(0x868F_FFFF_FFFF_FFFF),
-        /* 57 */ EXPM1_TAIL[0], EXPM1_TAIL[1], EXPM1_TAIL[2], EXPM1_TAIL[3], EXPM1_TAIL[4], 22.0,
+        /* 57: tanh's limit, what is added before its row is told, and how many bytes a row has, by the upper 16 bits */
+        20.0, 0.25, raw(32 << 48),
+        /* 60: the limits of ln cosh's rows, and that of its numbers */ below(1.0 / 32.0), 34.0, below(HUGE),
         /* 63 */ SINE_TAIL[0], SINE_TAIL[1], SINE_TAIL[2], COSINE_TAIL[0], COSINE_TAIL[1], COSINE_TAIL[2],
         /* 69 */ 0.5, SHIFT_TURNS, -1.0,
     ]),
     powers: POWERS,
     logarithms: LOGARITHMS,
     turns: TURNS,
+    tanh: TANH,
+    tanh_terms: TANH_TERMS,
+    ln_cosh_terms: LN_COSH_TERMS,
+    ln_cosh: LN_COSH,
 };

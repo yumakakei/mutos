@@ -310,16 +310,16 @@ Each errs by little more than half a unit in the last place (ulp) of the exact v
 | Function | Value | Error at most, ulp | GNU | Apple | Microsoft |
 | --- | --- | --- | --- | --- | --- |
 | `sin2pi`, `cos2pi`, `sin_cos_2pi` | $`\sin\,2\pi x`$, $`\cos\,2\pi x`$, and both | 0.503 | 1.86 | 1.53 | |
-| `tanpi` | $`\tan\,\pi x`$ | 0.507 | 2.85 | 3.96 | |
-| `exp2` | $`2^x`$ | 0.504 | 0.511 | 0.521 | 0.505 |
-| `exp` | $`\mathrm{e}^x`$ | 0.505 | 0.511 | 0.521 | 1.50 |
-| `db_to_gain` | $`10^{x/20}`$ | 0.506 | 0.513 | 0.521 | |
-| `exp2m1` | $`2^x - 1`$ | 0.503 | 1.93 | | |
+| `tanpi` | $`\tan\,\pi x`$ | 0.506 | 2.85 | 3.96 | |
+| `exp2` | $`2^x`$ | 0.505 | 0.511 | 0.521 | 0.505 |
+| `exp` | $`\mathrm{e}^x`$ | 0.506 | 0.511 | 0.521 | 1.50 |
+| `db_to_gain` | $`10^{x/20}`$ | 0.507 | 0.513 | 0.521 | |
+| `exp2m1` | $`2^x - 1`$ | 0.504 | 1.93 | | |
 | `log2` | $`\log_2\,x`$ | 0.504 | 0.548 | 0.515 | 0.812 |
 | `gain_to_db` | $`20\,\log_{10}\,x`$ | 0.506 | 1.62 | 0.514 | 0.633 |
 | `log2p1` | $`\log_2(1 + x)`$ | 0.507 | 1.88 | | |
-| `tanh` | $`\tanh\,x`$ | 0.507 | 0.500 | 0.613 | 1.33 |
-| `ln_cosh` | $`\ln\,\cosh\,x`$ | 0.512 | | | |
+| `tanh` | $`\tanh\,x`$ | 0.504 | 0.500 | 0.613 | 1.33 |
+| `ln_cosh` | $`\ln\,\cosh\,x`$ | 0.504 | | | |
 
 - **Two forms:** a function of one number, which is inlined where it is called, and one of a slice of any length, in place (`mutos_math::slices`), by the kernels of a level (DESIGN §7.3) or in portable loops. The sine and the cosine of a slice of phases come into two. All of these keep the bounds.
 - **The root mean square** of the errors, over arguments spread evenly, is that of one rounding, $`1/\sqrt{12} \approx 0.289`$ ulp.
@@ -327,15 +327,16 @@ Each errs by little more than half a unit in the last place (ulp) of the exact v
   - The powers take $`2^{i/128}`$ from the table, and a polynomial of four terms for what lies within half a step of it. $`2^x - 1`$ takes the 1 away before the small terms are added.
   - The logarithms have, for each of 128 intervals of the mantissa $`z`$, a number $`c`$ of few bits close to $`1/z`$, and its logarithm. $`r = zc - 1`$ is then exact and at most 0.0053 in size, and a polynomial of seven terms gives $`\log_2(1 + r)`$. In the interval about 1, $`c`$ is 1, so that a logarithm near 0 keeps its relative accuracy.
   - The sine and the cosine take both at a 128th of a turn from the table, and polynomials of three terms for the angle that is left, by the addition theorem. The phase is in turns, as only then its reduction is exact. The tangent is their quotient.
-  - $`\tanh\,x`$ is $`n/(n + 2)`$ with $`n = \mathrm{e}^{2x} - 1`$, and $`\ln\,\cosh\,x`$ is $`\ln(1 + c)`$ with $`c = \cosh\,x - 1 = n^2/(2(n + 1))`$ and $`n = \mathrm{e}^x - 1`$. These $`n`$ are double-doubles, so that nothing is lost where $`x`$ is small.
+  - $`\tanh\,x`$ and $`\ln\,\cosh\,x`$ have a row of the table for each interval of $`\lvert x\rvert`$: a number $`c`$ of it, the function and its derivative there, and a polynomial of eight terms of its own for the rest. So they take neither a division nor a logarithm, and one number by itself takes a quarter to half of the time that it would by way of $`\mathrm{e}^x`$. $`c`$ is a number at which the function lies within about a thousandth of an ulp of a binary64, and its derivative close to one too (Gal 1986), so that no second parts are needed. The intervals of $`\ln\,\cosh\,x`$ are as wide as $`x`$ is large, as the function is about $`x^2/2`$ where $`x`$ is small.
 - **One rounding that counts:** the two largest terms are summed by a fused operation, and a second one gives what its rounding left. The other terms, some thousandths of these, are added to that, and the last addition alone rounds at the size of the result.
-- **The kernels take a slice in batches,** and a batch in two to four loops, one after the other:
+- **The kernels take a slice in batches,** and a batch in two or three loops, one after the other:
   - The first loop reduces the arguments, and leaves in the first cache what the next one takes: what is left beside a row of the table, and where that row is. In a single loop, the operations that wait for a row fill the processor's schedulers, and its units stand idle.
   - Where a row is goes to the registers of addresses through memory. Moving it there directly would take the units that compute.
   - One test a batch finds the arguments that take another way, such as NaN, the infinities and the subnormal numbers. The function of one number then takes the whole batch.
-- **The order of a polynomial's operations:** a function of one number adds the terms in pairs, so that fewer operations wait for one another. The kernels, which always have other numbers to go on with, take Horner's scheme.
-- **The polynomials** are nearly the best ones by the largest error, found by Lawson's method (Rice and Usow 1968), their coefficients rounded one after another. `scripts/math_tables.py` writes them and the tables. What they leave out is below 0.0003 ulp.
-- **The bounds** come from an analysis, not from measurements: `scripts/math_bounds.py` goes through the operations of each function in their order, and sums what each rounding can do to the result at the worst, in every row of the tables. Of the two orders of a polynomial's operations, it counts the one that may err by more. The table above has its results, rounded up.
+  - Vectors of 512 bits serve slices of 32 numbers and more. Shorter ones take less time in vectors of 256 bits, but for those that fill whole vectors of 512 on AMD's processors, and so does what whole vectors leave of a longer slice.
+- **The order of a polynomial's operations:** a function of one number adds the terms in pairs, so that fewer operations wait for one another. The kernels, which always have other numbers to go on with, take Horner's scheme. In $`\tanh\,x`$ and $`\ln\,\cosh\,x`$, where each number has a polynomial of its own, they too take pairs: the four of a row at once, before the numbers of several rows are put side by side, which takes fewer shuffles.
+- **The polynomials** are nearly the best ones by the largest error, found by Lawson's method (Rice and Usow 1968), their coefficients rounded one after another. Those of $`\tanh\,x`$ and $`\ln\,\cosh\,x`$, one a row, meet the functions at the points where the errors of the best ones would be 0. `scripts/math_tables.py` writes them and the tables. What they leave out is below 0.0003 ulp, and below 0.003 ulp for these two.
+- **The bounds** come from an analysis, not from measurements: in every row of the tables, `scripts/math_bounds.py` takes the function's formula in high precision, for what it leaves out, and then goes through the operations in their order, and adds what each rounding can do to the result at the worst. Where the forms take a polynomial's operations in two orders, it counts the one that may err by more. The table above has its results, rounded up.
 - **At the ends:** a pole gives an infinity, and NaN gives NaN. A power below the normal numbers is still rounded once, to a multiple of $`2^{-1074}`$. The other functions may err by up to 2 ulp, or by $`4 \times 2^{-1074}`$, where their results are below $`2^{-900}`$ in size, as only results of arguments as small are. The sign of a zero is not promised.
 - **The tests** hold the function of one number, and that of slices at every level, to the bounds at some 18 million drawn arguments, over whole domains, near the zeros and at the ends, and on the values of mpmath, and the root mean square within 1 % of that of one rounding. The exact values come from the functions of plans.
 
@@ -531,6 +532,7 @@ The discrete Fourier transform:
 
 Elementary functions:
 
+- S. Gal, "Computing elementary functions: A new approach for achieving high accuracy and good performance," in *Accurate Scientific Computations*, Lecture Notes in Computer Science, Springer, 1–16, 1986. https://doi.org/10.1007/3-540-16798-6_1
 - P. T. P. Tang, "Table-Driven Implementation of the Exponential Function in IEEE Floating-Point Arithmetic," *ACM Transactions on Mathematical Software*, 15(2), 144–157, 1989. https://doi.org/10.1145/63522.214389
 - P. T. P. Tang, "Table-Driven Implementation of the Logarithm Function in IEEE Floating-Point Arithmetic," *ACM Transactions on Mathematical Software*, 16(4), 378–400, 1990. https://doi.org/10.1145/98267.98294
 - J.-M. Muller, *Elementary Functions: Algorithms and Implementation*, 3rd ed., Birkhäuser, 2016. https://doi.org/10.1007/978-1-4899-7983-4

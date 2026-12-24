@@ -12,7 +12,8 @@
 //! half a step: bˣ = 2^(n/128)·bʳ. The table of powers has 2^(i/128) for i = n mod 128 as s(1 + t), s the nearest
 //! binary64, whose exponent takes the rest of n; and bʳ − 1 = r ln b + r²·q(r), q a polynomial of four terms. So bˣ is
 //! s + s·p with p = r ln b + r²q + t at most 0.0028 in size: only the last sum, one fused operation, rounds at the size
-//! of the result, and what p errs by is 0.0028 times as much.
+//! of the result, and what p errs by is 0.0028 times as much. t·(bʳ − 1) is left out, at most 0.0014 units in the last
+//! place of the result, but by 2ˣ − 1.
 
 #![expect(clippy::inline_always, reason = "loops over these are to run in vectors")]
 #![expect(clippy::many_single_char_names, reason = "the names of the formulas above")]
@@ -22,8 +23,8 @@ use crate::eft::{fast_two_sum, two_product, two_sum};
 use crate::elementary::rounded;
 use crate::numbers::NUMBERS;
 use crate::tables::{
-    EXP_PER, EXP_STEP, EXP_STEP_LO, EXP_TAIL, EXP2_TAIL, EXP2M1_TAIL, EXPM1_TAIL, GAIN_PER, GAIN_RATE, GAIN_STEP,
-    GAIN_STEP_LO, GAIN_TAIL,
+    EXP_PER, EXP_STEP, EXP_STEP_LO, EXP_TAIL, EXP2_TAIL, EXP2M1_TAIL, GAIN_PER, GAIN_RATE, GAIN_STEP, GAIN_STEP_LO,
+    GAIN_TAIL,
 };
 use crate::{SHIFT, SHIFT_STEPS, by_pairs, fused_sum, row};
 
@@ -217,25 +218,12 @@ fn exp2m1_by(x: f64, less_one: impl Fn(f64) -> (f64, f64)) -> f64 {
 /// 2ˣ − 1 from x = 52 on, and NaN.
 #[cold]
 fn exp2m1_far(x: f64) -> f64 {
-    if x < 120.0 {
-        exp2m1_by(x, |s| two_sum(s, -1.0))
+    if x < 1024.0 {
+        // Twice 2ˣ⁻¹ − 1/2, as the s of x itself may be 2¹⁰²⁴, which is beyond the format. x − 1 is exact.
+        2.0 * exp2m1_by(x - 1.0, |s| two_sum(s, -0.5))
+    } else if x.is_nan() {
+        x
     } else {
-        exp2(x)
+        f64::INFINITY
     }
-}
-
-/// eˣ − 1 as a double-double, for x from 0 to 45, as `exp2m1_by` takes 2ˣ − 1: s is 1 or more, and s − 1 exact up to
-/// 2⁵³, beyond which it is within u of itself.
-#[inline(always)]
-pub(crate) fn expm1_parts(x: f64) -> (f64, f64) {
-    let z = x.mul_add(EXP_PER, SHIFT);
-    let steps = z - SHIFT;
-    let first = steps.mul_add(-EXP_STEP, x);
-    let (r, r_lo) = fused_sum(first, steps, -EXP_STEP_LO);
-    let n = z.to_bits();
-    let (s, t) = (power(n), power_rest(n));
-    let r2 = r * r;
-    let q = r2.mul_add(by_pairs(&EXPM1_TAIL, r, r2), t.mul_add(r, r_lo) + t);
-    let (hi, lo) = fused_sum(s - 1.0, s, r);
-    fast_two_sum(hi, s.mul_add(q, lo))
 }

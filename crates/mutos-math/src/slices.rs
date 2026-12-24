@@ -20,13 +20,13 @@ use crate::arch::Kernels;
 use crate::exponential::{
     db_to_gain_is_near, db_to_gain_near, exp_is_near, exp_near, exp2_is_near, exp2_near, exp2m1_is_near, exp2m1_near,
 };
-use crate::hyperbolic::{cosh_less_one, ln_cosh_of, ln_of_one_more};
+use crate::hyperbolic::{ln_cosh_of_each, tanh_of_each};
 use crate::level::Level;
 use crate::logarithm::{gain_to_db_near, is_normal, log2_near, log2p1_is_near, log2p1_near};
 use crate::turns::{cos2pi_near, sin_cos_2pi_near, sin2pi_near, tangent, tangent_parts, within_a_turn};
 
-/// How many numbers the portable forms look at before the function's own loop over them, and the room for what it keeps of
-/// them.
+/// How many numbers most of the portable forms look at before the function's own loop over them, and the room for what tan
+/// πx keeps of them.
 const PASS: usize = 64;
 
 /// Each value by `near`, the function without the arguments at its ends, in passes; a pass that has one of these, by the
@@ -51,8 +51,8 @@ macro_rules! of_a_slice {
     ($($name:ident: |$values:ident| $portable:expr;)+) => {$(
         #[doc = concat!("[`crate::", stringify!($name), "`] of each value.")]
         pub fn $name(level: Level, $values: &mut [f64]) {
-            if let Some(kernels) = Kernels::of(level) {
-                kernels.run(kernels.$name, $values, crate::$name);
+            if let Some(kernels) = Kernels::of(level, $values.len()) {
+                kernels.run(|kernels| kernels.$name, $values, crate::$name);
             } else {
                 $portable;
             }
@@ -71,8 +71,8 @@ of_a_slice! {
     sin2pi: |values| of_each(values, |x| sin2pi_near(within_a_turn(x)));
     cos2pi: |values| of_each(values, |x| cos2pi_near(within_a_turn(x)));
     tanpi: |values| tangents(values);
-    tanh: |values| of_each(values, crate::tanh);
-    ln_cosh: |values| log_cosines(values);
+    tanh: |values| tanh_of_each(values);
+    ln_cosh: |values| ln_cosh_of_each(values);
 }
 
 /// A function of each value.
@@ -101,24 +101,6 @@ fn tangents(values: &mut [f64]) {
     }
 }
 
-/// ln cosh x, in loops each of which looks into one table alone, for the same reason.
-fn log_cosines(values: &mut [f64]) {
-    let mut firsts = [0.0; PASS];
-    let mut seconds = [0.0; PASS];
-    for pass in values.chunks_mut(PASS) {
-        let (firsts, seconds) = (&mut firsts[..pass.len()], &mut seconds[..pass.len()]);
-        for ((&mut value, first), second) in pass.iter_mut().zip(&mut *firsts).zip(&mut *seconds) {
-            (*first, *second) = cosh_less_one(value);
-        }
-        for (first, &second) in firsts.iter_mut().zip(&*seconds) {
-            *first = ln_of_one_more(*first, second);
-        }
-        for (value, &near) in pass.iter_mut().zip(&*firsts) {
-            *value = ln_cosh_of(*value, near);
-        }
-    }
-}
-
 /// [`crate::sin_cos_2pi`] of each of the phases, in turns: the sines and the cosines, in their order.
 ///
 /// # Panics
@@ -129,7 +111,7 @@ pub fn sin_cos_2pi(level: Level, turns: &[f64], sines: &mut [f64], cosines: &mut
         sines.len() == turns.len() && cosines.len() == turns.len(),
         "as many sines and cosines as phases"
     );
-    if let Some(kernels) = Kernels::of(level) {
+    if let Some(kernels) = Kernels::of(level, turns.len()) {
         kernels.both(turns, sines, cosines);
         return;
     }

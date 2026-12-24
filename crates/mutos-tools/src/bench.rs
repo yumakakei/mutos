@@ -550,7 +550,7 @@ fn parts(options: &Options) -> Result<Vec<Part>, String> {
 
 /// An elementary function of signals: the middle of its arguments and how far they spread; the function of a slice; and
 /// loops over the function of one number, inlined as it is wherever it is called, and over the like of the system's libm,
-/// through the standard library, each number and result through memory.
+/// through the standard library.
 struct Function {
     name: &'static str,
     middle: f64,
@@ -560,11 +560,13 @@ struct Function {
     by_libm: fn(&[f64], &mut [f64]),
 }
 
-/// A function of each input by itself.
+/// A function of each input by itself. The compiler does not know the place of an input, or it would take several at once;
+/// the inputs and the outputs themselves go through no other memory.
 #[inline]
 fn one_by_one(input: &[f64], output: &mut [f64], function: impl Fn(f64) -> f64) {
-    for (y, x) in output.iter_mut().zip(input) {
-        *y = black_box(function(black_box(*x)));
+    for place in 0..input.len().min(output.len()) {
+        let place = black_box(place);
+        output[place] = function(input[place]);
     }
 }
 

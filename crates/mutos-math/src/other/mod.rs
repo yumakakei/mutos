@@ -19,7 +19,7 @@ pub type Kernel = unsafe extern "C" fn(*mut f64, usize, *const Numbers, *mut Scr
 pub type Both = unsafe extern "C" fn(*const f64, usize, *const Numbers, *mut Scratch, *mut f64, *mut f64) -> usize;
 
 /// The kernels for a set of instructions: none.
-pub fn kernels(_: Set) -> Option<&'static Kernels> {
+pub fn kernels(_: Set, _: usize) -> Option<&'static Kernels> {
     None
 }
 

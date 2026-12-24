@@ -83,7 +83,9 @@ fn domains(name: &str) -> Vec<Domain> {
         "exp2m1" => vec![
             Even(-0.02, 0.02),
             Even(-1.0, 1.0),
-            Even(-60.0, 130.0),
+            Even(-60.0, 60.0),
+            Even(51.0, 1024.0),
+            Even(1021.0, 1024.0),
             Sizes(-80.0, 0.0),
         ],
         "log2" | "gain_to_db" => vec![
@@ -105,6 +107,7 @@ fn domains(name: &str) -> Vec<Domain> {
         "ln_cosh" => vec![
             Even(-1.0, 1.0),
             Even(-12.0, 12.0),
+            Line(12.0, 40.0),
             Line(12.0, 1000.0),
             Sizes(-80.0, 0.0),
         ],
@@ -257,6 +260,23 @@ fn is(name: &str, x: f64, exact: f64) {
             result == exact || result.is_nan() && exact.is_nan(),
             "{name}({x:e}) = {result:e}"
         );
+    }
+}
+
+/// At the ends of the intervals that have a row each, and next to them: 16 in each octave of |x| for ln cosh x, and of
+/// |x| + 1/4 for tanh x.
+#[test]
+fn hyperbolic_functions_across_their_rows() {
+    let ends = (0x3F90_u64..0x4050).map(|upper| f64::from_bits(upper << 48));
+    let beside = |x: f64| [x.next_down(), x, x.next_up(), -x];
+    for function in functions() {
+        let shift = match function.name {
+            "tanh" => 0.25,
+            "ln_cosh" => 0.0,
+            _ => continue,
+        };
+        let arguments: Vec<f64> = ends.clone().flat_map(|end| beside(end - shift)).collect();
+        check_all(&function, &arguments);
     }
 }
 

@@ -78,7 +78,7 @@ pub(crate) fn gain_to_db_near(x: f64) -> f64 {
 
 #[inline(always)]
 pub(crate) fn log2p1_near(x: f64) -> f64 {
-    let (hi, lo) = log2p1_parts(x, None);
+    let (hi, lo) = log2p1_parts(x);
     hi + lo
 }
 
@@ -126,20 +126,15 @@ fn log2_parts(x: f64) -> (f64, f64) {
     (hi, r2.mul_add(by_pairs(&LOG2_TAIL, r, r2), rest))
 }
 
-/// log₂(1 + x + y) for x above −1 and y small beside it, in the same parts. 1 + x is taken as its rounded sum s and
-/// what that leaves, e, which come exactly up to x = 2⁵³, as 1 is a multiple of the last place of s; and with C = c·2⁻ᵏ
-/// by the k and c of s, r = (Cs − 1) + C(e + y), whose first part is exact.
+/// log₂(1 + x) for x above −1, in the same parts. 1 + x is taken as its rounded sum s and what that leaves, e, which come
+/// exactly up to x = 2⁵³, as 1 is a multiple of the last place of s; and with C = c·2⁻ᵏ by the k and c of s,
+/// r = (Cs − 1) + Ce, whose first part is exact.
 #[inline(always)]
-pub(crate) fn log2p1_parts(x: f64, y: Option<f64>) -> (f64, f64) {
+fn log2p1_parts(x: f64) -> (f64, f64) {
     let (s, e) = fast_two_sum(1.0, x);
     let at = place(s);
     let c = f64::from_bits(at.c.to_bits().wrapping_sub(at.exponent));
     let (r, r_lo) = fused_sum(s.mul_add(c, -1.0), c, e);
-    // y may be some units of the last place of x, whose product with r counts too.
-    let r_lo = y.map_or(r_lo, |y| {
-        let r_lo = c.mul_add(y, r_lo);
-        r.mul_add(-r_lo, r_lo)
-    });
     let (hi, lo) = fused_sum(at.k + at.log, r, LOG2_E.hi);
     let rest = r.mul_add(LOG2_E.lo, r_lo.mul_add(LOG2_E.hi, lo + at.log_lo));
     let r2 = r * r;

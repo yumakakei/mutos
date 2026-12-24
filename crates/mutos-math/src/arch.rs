@@ -42,11 +42,13 @@ impl Scratch {
     }
 }
 
-/// The kernels for a set of instructions: how many numbers a vector has, how many a batch, and a kernel for each function.
+/// Kernels on vectors of a kind: how many numbers a vector has, how many a batch, the kernels on narrower vectors, if there
+/// are any, and a kernel for each function.
 #[derive(Debug)]
 pub struct Kernels {
     lanes: usize,
     batch: usize,
+    narrower: Option<&'static Kernels>,
     pub exp2: Kernel,
     pub exp: Kernel,
     pub db_to_gain: Kernel,
@@ -63,14 +65,16 @@ pub struct Kernels {
 }
 
 impl Kernels {
-    /// Those of a level, if it has some.
-    pub fn of(level: Level) -> Option<&'static Self> {
-        kernels(level.set())
+    /// Those of a level for so many numbers, if it has some.
+    pub fn of(level: Level, count: usize) -> Option<&'static Self> {
+        kernels(level.set(), count)
     }
 
-    /// The values by one of these kernels, as far as whole vectors go, and the others by the function of one number, which
-    /// also takes a batch in which the kernel found a number that it does not take.
-    pub fn run(&self, kernel: Kernel, values: &mut [f64], one: impl Fn(f64) -> f64) {
+    /// The values by the kernel that `which` names, as far as whole vectors go, and the others by that on narrower vectors
+    /// and then by the function of one number, which also takes a batch in which the kernel found a number that it does not
+    /// take.
+    pub fn run(&self, which: impl Fn(&Self) -> Kernel + Copy, values: &mut [f64], one: impl Fn(f64) -> f64 + Copy) {
+        let kernel = which(self);
         let (mut whole, rest) = values.split_at_mut(values.len() - values.len() % self.lanes);
         let mut scratch = Scratch::new();
         while !whole.is_empty() {
@@ -89,8 +93,12 @@ impl Kernels {
             }
             whole = after;
         }
-        for value in rest {
-            *value = one(*value);
+        if let Some(narrower) = self.narrower {
+            narrower.run(which, rest, one);
+        } else {
+            for value in rest {
+                *value = one(*value);
+            }
         }
     }
 
@@ -110,12 +118,13 @@ impl Kernels {
             // cosines, of which there are no fewer.
             unsafe { run_both(self.sin_cos_2pi, turns.as_ptr(), bytes, numbers, scratch, results) };
         }
-        let rest = turns[whole..]
-            .iter()
-            .zip(&mut sines[whole..])
-            .zip(&mut cosines[whole..]);
-        for ((&x, sine), cosine) in rest {
-            (*sine, *cosine) = crate::sin_cos_2pi(x);
+        let (turns, sines, cosines) = (&turns[whole..], &mut sines[whole..], &mut cosines[whole..]);
+        if let Some(narrower) = self.narrower {
+            narrower.both(turns, sines, cosines);
+        } else {
+            for ((&x, sine), cosine) in turns.iter().zip(sines).zip(cosines) {
+                (*sine, *cosine) = crate::sin_cos_2pi(x);
+            }
         }
     }
 }
@@ -157,7 +166,9 @@ mod tests {
     #[test]
     fn kernels_keep_what_is_not_theirs() {
         for level in Level::available() {
-            let Some(kernels) = Kernels::of(level) else { continue };
+            let Some(kernels) = Kernels::of(level, usize::MAX) else {
+                continue;
+            };
             for length in 0..=3 * kernels.batch + 5 {
                 for special in [None, Some(length / 3)] {
                     let start = 8 + length % 8;
