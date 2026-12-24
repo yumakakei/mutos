@@ -706,6 +706,7 @@ The main purpose is not to guard against malicious drivers. An administrator ins
   - For the Arch family there is a `PKGBUILD` that builds on any of them, so that the repositories of these distributions, the AUR and users themselves can take it alike. One builds from the sources, and another takes the distributed binary.
   - Flatpak is not used. Inside it, no namespaces can be created, and the plugins in the system's folders cannot be seen.
   - The policies of AppArmor and SELinux (§10.11) come with these packages.
+  - Wine is an optional dependency, for plugins for Windows (§10.13), and the host for Windows is a package of its own.
 
 ### 8.4 The processes
 
@@ -1176,6 +1177,7 @@ The exchange of keys and the signatures each join a classical method with a post
 - **AAX is not hosted.** AAX is the format of Avid's products (Pro Tools and others), and AAX plugins run only inside Avid's products. Needing AAX for Pro Tools is a matter for those who make plugins (Keptone and others), not a format for MUTOS to host.
 - **LV2 is not supported.** The main plugins of that format come as CLAP or VST3 too. It would take a parser of its metadata (RDF) and a host of its own kind of user interfaces, which add to the attack surface (§13.1).
 - **Plugins for x86-64 on AArch64** run on Windows alone, where the system emulates the host for x86-64. The general support of Rosetta 2 ends with macOS 27, and Linux has no emulation as a standard.
+- **Plugins for Windows** are to run on Linux too, through the Wine of the user (§10.13).
 - Plugins are hosted in **separate processes**, as robustly as possible. Every isolation mechanism that each system offers is used where it can be.
 
 ### 10.1 The trust model
@@ -1296,6 +1298,7 @@ Linux has the most items because MUTOS stacks small, independent mechanisms ther
   - Linux: futex (which can wait on an address in shared memory).
   - macOS: `os_sync_wait_on_address` (in its variant that supports waiting in shared memory).
   - Windows: `WaitOnAddress` cannot cross processes, so an event object or a semaphore.
+  - Between Linux and a host in Wine (§10.13): a byte written into a pipe.
 - Every block makes a context switch between processes, so the number of processes adds directly to the latency and to the load on the CPU.
 - **One process for each plugin binary.** The instances of one product share one process. The latency and the load on the CPU are lower than with a process for each instance, and different products are isolated from each other.
   - Hence when one instance of a binary crashes, the other instances in the same process go down with it. The restoring of §10.1 covers every instance in the process.
@@ -1539,6 +1542,68 @@ Even with plugins and ASIO kept apart, merely using the features of a system can
 - **The clipboard and drag and drop:** where the application that provides the contents does not respond, the reader stops too. The threads of the user interface do not wait for it, and reading has limits of time and size.
 - **Files of media and projects are not memory-mapped.** Once an external disk is pulled out, or another application truncates the file, the process would crash at the moment of reading. `pread` returns an error (§5.1).
 
+### 10.13 Plugins for Windows on Linux (later, optional)
+
+Most commercial plugins have no version for Linux. With those for Windows, the users of Linux gain many more plugins, and a project made on Windows opens on Linux with the same plugins, which also helps people who work together (§8.9). This is an option, for 64-bit plugins on Linux for x86-64.
+
+| Way | For it | Against it |
+| --- | --- | --- |
+| Leaving it to an existing bridge (yabridge) | MUTOS has nothing to do | Its plugins start processes of their own, which the isolation of §10.2 forbids. It embeds the windows of plugins, which new versions of Wine have broken |
+| Implementing the API of Windows in MUTOS | It needs no Wine | Plugins draw with GDI, Direct2D, Direct3D and OpenGL, and use COM, the registry and the activation of licenses. Even what they need alone would be Wine made anew |
+| Bundling Wine | Its version is known | It adds about 600 MB, and its updates would be MUTOS's to look after |
+| **Running MUTOS's host for Windows in the user's Wine (chosen)** | It adds only the host that MUTOS makes for Windows anyway | The isolation is weaker than that of plugins for Linux, and some plugins will not work |
+
+**Plugins for macOS are not run.** Nearly all of them come for Windows too, and in the compatibility layer for macOS (Darling), GUIs are still experimental.
+
+#### Dependencies
+
+- **Wine is not required.** The packages name it as optional. The user chooses the Wine to use, and the environments (prefixes) in which plugins are installed. MUTOS neither installs nor configures Wine.
+- **No 32-bit libraries are needed.** MUTOS asks for Wine 11.0 or later, whose new WoW64 runs on 64-bit libraries alone.
+
+#### The box around Wine
+
+In Wine, the programs of one prefix are connected to one server process (`wineserver`). A box that does not take it into account isolates nothing.
+
+- **The server opens files in place of the programs.** Where it runs outside the box, a plugin inside can open any file of the user's.
+- **The folder of the prefix alone decides which server a program joins.** Where the user runs another program in the same prefix, the inside and the outside share one server.
+- **The server can make a program that has joined it start a thread at any address.** Once a server in the box is taken over, so is every program from outside that joins it.
+
+| Rule | Reason |
+| --- | --- |
+| **MUTOS makes a prefix folder of its own, and runs a server of its own in the box** | The box and the user's programs never share a server |
+| Its drive `C:` only points at that of the user's prefix. Of that, `users`, `ProgramData` and `windows/temp` alone may be written | The folders searched for plugins stay closed to writing (§10.2) inside the prefix too |
+| There is no drive `Z:` | By default, Wine shows the whole file system there. Landlock does not allow it either |
+| Only the files of Wine may be executed | The box has to allow new processes, but no other programs |
+| The connection to the server is made before the isolation, and handed over | `connect()` and `bind()` stay forbidden to plugins, as they are to those for Linux |
+
+- **The registry** is copied from the user's prefix. What plugins change in it, such as activations, stays in MUTOS's folder. When the user's prefix changes, its registry is copied anew, and those changes are laid over it. This is done in the box, before Wine starts, so that the core process does not interpret the format of the registry.
+- **There is one box for each prefix.** Inside it, processes may be made, and may reach each other's memory. To separate plugins from each other, the user puts them into prefixes of their own. MUTOS shows that the protection is weaker than that of plugins for Linux.
+- The approval (§10.10) and the trust levels (§11.7) are those of plugins for Linux. Signatures of Windows cannot be checked on Linux, so that the contents alone are approved. MUTOS does not run the installers of plugins.
+- Where there is a version for Linux with the same identifier, it is used, and the user can choose otherwise.
+
+#### The exchange with the host
+
+- **The host for Windows runs in Wine as it is.** It uses the API of Windows alone, and none of Wine's insides, so that less breaks when Wine changes. The Linux side applies the isolation.
+- **The channel is inherited as standard input and output.** A program for Windows in Wine can read a pipe of Linux that it has received this way. There are no named endpoints here either (§8.5).
+- **Shared memory is sealed, as everywhere else (§10.2).** The host opens it by its path under `/proc`. In an ordinary file, a plugin could cut the memory short, and the audio process would crash as it reads.
+- **Each side wakes the other by writing a byte into a pipe.** The API of Windows has no way to a futex (§10.4). Wine reads a pipe directly, without a detour through its server.
+- **The real-time priority** is given from outside by the audio process, as to every plugin (§10.2). The API of Windows does not tell Linux's number of a thread, so the host gives its thread a name, by which the Linux side finds it.
+- **GUIs are not embedded.** They are windows of their own, as those of all plugins (§10.5), so the part of such bridges that breaks most easily is not needed at all.
+- Wine looks for the display server when it is initialized, and is treated as the plugins that do so (§10.8): to open a GUI, the box is opened again with the permission.
+
+#### ntsync
+
+- This driver of the kernel (`/dev/ntsync`, from Linux 6.14 on) does the work of Windows' synchronization. Wine uses it by itself from 11.0 on, and plugins with many threads wait less for one another.
+- **It is not required.** The screen of the state of the isolation shows whether it is in use, and how to enable it where the distribution does not load the module by itself (by a file in `/etc/modules-load.d/`). Landlock allows the device in the box.
+
+#### What is tested
+
+- The box and the programs of Wine outside it never share a server, in either direction, even while the user runs programs in the same prefix.
+- Nothing but the places allowed can be read or written from inside the box, whether through the API of Windows or by calling Linux directly.
+- When the server crashes, the plugins of that prefix alone stop.
+- The time of a round trip for each block is compared with that of the host for Linux, with 64 samples, by the 99.9th percentile and the worst case.
+- The CI runs it with new versions of Wine, and with a plugin made for the tests.
+
 ## 11. Project files
 
 ### 11.1 Two forms with the same contents
@@ -1593,6 +1658,7 @@ project.mutos/
   - Line-oriented, one line is one node or one edge, easy to edit by hand, with readable diffs.
   - The grammar is strict, and the parser is fuzzed.
   - If the documents of the future virtual chip (principle 3) take the same format, they can share the parser.
+- **The identifiers of plugins are written in a form that does not depend on the system.** An identifier of VST3 has 16 bytes, and builds for Windows order the first eight of them otherwise than builds for other systems. Written as bytes, a plugin would not be found again on another system. MUTOS writes the text form of the VST 3 SDK (`FUID::toString`), which is the same everywhere.
 
 ### 11.4 The format of the timeline
 
@@ -1751,7 +1817,8 @@ Tampering with what is listed here would loosen the defences. All of it is gathe
     - the user's choice to go on with weak isolation on a kernel that lacks a required layer (§10.2);
     - the limits of resources of each plugin (memory, processes, CPU, §10.2);
     - the exceptions of single plugins: those that do not work in an LPAC and run in an ordinary AppContainer (§10.2), and those allowed to connect to the display server from the start (§10.8). What MUTOS records by itself is included, as it loosens the defences;
-    - the list of the folders searched for plugins, as it decides the places where nothing may be written (§10.2).
+    - the list of the folders searched for plugins, as it decides the places where nothing may be written (§10.2);
+    - the Wine to use and the prefixes for plugins for Windows on Linux (§10.13), as they decide what is executed.
   - The settings of trust: the default level for unknown projects, the automatic approval of plugins, and turning off the protection of amplitude for projects that are not trusted.
   - The choices not to show the warnings that the settings above are loosened.
 
@@ -2349,6 +2416,7 @@ A tool that exports without a user interface comes before the user interface, bu
 These belong to the conditions of none of the stages, and come after M6.
 
 - Isolation by virtualization (§10.9): it is tried and measured on Linux, and the results decide whether it is adopted.
+- Plugins for Windows on Linux (§10.13): they are tried once the host for Windows exists, and the measurements decide whether they become part of MUTOS.
 - The strict package of SELinux (§10.11): it is made once the ordinary policy of SELinux is stable.
 - Protection by the user's signature (§11.9): the format of the protected record (§11.8), when M6 sets it, leaves room for a signature to be added later.
 
