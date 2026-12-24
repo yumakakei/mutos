@@ -177,13 +177,28 @@ pub fn counted(terms: f64) -> f64 {
 
 /// How the errors that enter a run at one place reach its outputs: the sum of the magnitudes of the response to one, and the sum
 /// of its squares, over as many samples as the run has.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Reach {
     pub worst: f64,
     pub squares: f64,
     /// The first for errors that come once in some samples, up to [`WINDOW`] of them, each counted for the samples that
     /// lie before it: the sum of the greatest magnitudes of the response among as many samples before each.
     pub spread: f64,
+    /// One over the size of the error that the first and the last of these are the response to; the squares are those of
+    /// the response to an error of 1.
+    pub per: f64,
+}
+
+impl Default for Reach {
+    /// Of an error that reaches no output.
+    fn default() -> Self {
+        Self {
+            worst: 0.0,
+            squares: 0.0,
+            spread: 0.0,
+            per: 1.0,
+        }
+    }
 }
 
 /// The most samples that a form takes at a time.
@@ -207,15 +222,61 @@ impl Window {
 }
 
 impl Reach {
-    /// Of a response whose samples `next` gives, with the largest magnitude of what it keeps, over at most `length` of them:
-    /// until all stay below 2⁻⁷⁰ of the largest output for 200 samples, raised by 2 % for what that leaves out.
-    pub fn of(length: usize, mut next: impl FnMut(usize) -> (f64, f64)) -> Self {
+    /// What errors of this size at most, one in each sample, make of an output at most.
+    #[must_use]
+    pub fn worst_of(&self, error: f64) -> f64 {
+        self.of_errors(self.worst, error)
+    }
+
+    /// The same of errors that come once in some samples.
+    #[must_use]
+    pub fn spread_of(&self, error: f64) -> f64 {
+        self.of_errors(self.spread, error)
+    }
+
+    /// `sum` times `error` times `per`, in the order in which no digit of it is lost below binary64's normal numbers.
+    fn of_errors(&self, sum: f64, error: f64) -> f64 {
+        let each = sum * self.per;
+        if each >= f64::MIN_POSITIVE {
+            each * error
+        } else {
+            sum * (error * self.per)
+        }
+    }
+
+    /// Of the response to an error on its way through several sections, which `run` gives for one of the size that it is
+    /// told, with the least of the sections' largest outputs. An error of 1 may leave a section below binary64's normal
+    /// numbers, or as 0, where a signal and its errors, which are larger, do not: one of 2⁴⁵⁰ or 2⁹⁰⁰ is taken then.
+    pub fn through(mut run: impl FnMut(f64) -> (Self, f64)) -> Self {
+        let (mut reach, mut least) = run(1.0);
+        for exponent in [450, 900] {
+            if least >= 2.0_f64.powi(-900) {
+                break;
+            }
+            let (larger, its_least) = run(2.0_f64.powi(exponent));
+            if !(larger.worst.is_finite() && larger.spread.is_finite()) {
+                break;
+            }
+            (reach, least) = (larger, its_least);
+        }
+        reach
+    }
+
+    /// Of the response to an error of 1, whose samples `next` gives, with the largest magnitude of what it keeps, over at
+    /// most `length` of them: until all stay below 2⁻⁷⁰ of the largest output for 200 samples, raised by 2 % for what that
+    /// leaves out.
+    pub fn of(length: usize, next: impl FnMut(usize) -> (f64, f64)) -> Self {
+        Self::of_size(length, 1.0, next)
+    }
+
+    /// The same of the response to an error of this size, a power of 2.
+    pub fn of_size(length: usize, size: f64, mut next: impl FnMut(usize) -> (f64, f64)) -> Self {
         let (mut reach, mut largest, mut quiet) = (Self::default(), 0.0_f64, 0);
         let mut window = Window::default();
         for n in 0..length {
             let (y, kept) = next(n);
             reach.worst += y.abs();
-            reach.squares += y * y;
+            reach.squares += (y / size) * (y / size);
             window.take(y.abs());
             reach.spread += window.greatest();
             largest = largest.max(y.abs());
@@ -234,6 +295,7 @@ impl Reach {
             worst: 1.02 * reach.worst,
             squares: 1.04 * reach.squares,
             spread: 1.02 * reach.spread,
+            per: 1.0 / size,
         }
     }
 }

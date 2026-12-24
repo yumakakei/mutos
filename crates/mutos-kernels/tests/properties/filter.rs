@@ -441,18 +441,23 @@ impl Responses {
         let of = |section: usize| {
             let mut reaches = [Reach::default(); PLACES];
             for &place in taken {
-                let mut states = vec![[0.0; 4]; count - section];
-                reaches[place] = Reach::of(length, |n| {
-                    let mut value = 0.0;
-                    for (index, states) in states.iter_mut().enumerate() {
-                        let mut errors = [0.0; PLACES];
-                        if n == 0 && index == 0 {
-                            errors[place] = 1.0;
+                reaches[place] = Reach::through(|size| {
+                    let mut states = vec![[0.0; 4]; count - section];
+                    let mut most = vec![0.0_f64; count - section];
+                    let reach = Reach::of_size(length, size, |n| {
+                        let mut value = 0.0;
+                        for (index, (states, most)) in states.iter_mut().zip(&mut most).enumerate() {
+                            let mut errors = [0.0; PLACES];
+                            if n == 0 && index == 0 {
+                                errors[place] = size;
+                            }
+                            let coefficients = &plan.coefficients()[section + index];
+                            value = step(plan.structure(), coefficients, states, value, &errors);
+                            *most = value.abs().max(*most);
                         }
-                        let coefficients = &plan.coefficients()[section + index];
-                        value = step(plan.structure(), coefficients, states, value, &errors);
-                    }
-                    (value, largest(&states))
+                        (value, largest(&states))
+                    });
+                    (reach, least(&most))
                 });
             }
             reaches
@@ -466,17 +471,24 @@ impl Responses {
         let running = spaces.map(|spaces| {
             // From an output of the section, or from its states before a sample.
             let reach = |section: usize, begin: [f64; 2], output: f64| {
-                let mut states = vec![[0.0; 2]; count - section];
-                states[0] = begin;
-                Reach::of(length, |n| {
-                    let mut value = spaces[section].step(&mut states[0], 0.0);
-                    if n == 0 {
-                        value += output;
-                    }
-                    for (space, states) in spaces[section + 1..].iter().zip(&mut states[1..]) {
-                        value = space.step(states, value);
-                    }
-                    (value, largest(&states))
+                Reach::through(|size| {
+                    let mut states = vec![[0.0; 2]; count - section];
+                    let mut most = vec![0.0_f64; count - section];
+                    states[0] = begin.map(|state| state * size);
+                    let reach = Reach::of_size(length, size, |n| {
+                        let mut value = spaces[section].step(&mut states[0], 0.0);
+                        if n == 0 {
+                            value += output * size;
+                        }
+                        most[0] = value.abs().max(most[0]);
+                        let after = spaces[section + 1..].iter().zip(&mut states[1..]);
+                        for ((space, states), most) in after.zip(&mut most[1..]) {
+                            value = space.step(states, value);
+                            *most = value.abs().max(*most);
+                        }
+                        (value, largest(&states))
+                    });
+                    (reach, least(&most))
                 })
             };
             let each = spaces.iter().enumerate().map(|(section, space)| Running {
@@ -491,6 +503,11 @@ impl Responses {
             running,
         }
     }
+}
+
+/// The least of these numbers.
+fn least(numbers: &[f64]) -> f64 {
+    numbers.iter().copied().fold(f64::INFINITY, f64::min)
 }
 
 /// The largest magnitude among these states.
@@ -540,8 +557,8 @@ pub fn from_states(
     scale: f64,
 ) -> Reference {
     let structure = plan.structure();
-    // Only a number that is not finite sets a state to 0, and has samples run by the plan's structure where others do
-    // not.
+    // Only a number that is not finite sets a state to 0. It has samples run by the plan's structure where others do not,
+    // and so may one that is finite, but so large that a state in which a section runs passes binary64's numbers.
     let finite = input.iter().chain(states.as_flattened()).all(|x| x.hi.is_finite());
     let exact = Exact {
         structure,
@@ -552,6 +569,9 @@ pub fn from_states(
     };
     let mut passages = Vec::new();
     let mut reset = vec![false; input.len()];
+    // What the errors of the plan's structure add to the bound, where samples go through it that the sections would
+    // otherwise run in states of their own; and whether some may.
+    let (mut again, mut over_again) = (0.0_f64, !finite);
     let (mut signal, mut worst, mut squares) = (input, 0.0_f64, 0.0_f64);
     for (index, states) in states.iter_mut().enumerate() {
         let coefficients = &plan.coefficients()[index];
@@ -566,29 +586,30 @@ pub fn from_states(
         );
         let reaches = &responses.own[index];
         let mut allowed = Errors::default();
+        over_again |= walk.large;
         if let Some(running) = running {
-            allowed = running.space.worst(&walk.before, &walk.inputs, exact.least);
-            worst = running.output.worst.mul_add(allowed.output, worst);
+            let (errors, most) = running.space.worst(&walk.before, &walk.inputs, exact.least);
+            allowed = errors;
+            over_again |= most > LARGE;
+            worst += running.output.worst_of(allowed.output);
             let small = running.space.small(exact.below);
             for (state, reach) in running.states.iter().enumerate() {
-                worst = reach.spread.mul_add(allowed.states[state] + begin[state], worst);
-                worst = reach.worst.mul_add(small[state], worst);
-                if !finite {
-                    worst = reach.worst.mul_add(walk.over[state], worst);
-                }
+                worst += reach.spread_of(allowed.states[state] + begin[state]) + reach.worst_of(small[state]);
+                again += reach.worst_of(walk.over[state]);
                 allowed.states[state] += small[state] + walk.over[state];
             }
         }
-        if running.is_none() || !finite {
-            let count = f64::from(u32::try_from(signal.len().max(1)).expect("a count of samples"));
-            for (place, reach) in reaches.iter().enumerate() {
-                worst = reach.worst.mul_add(exact.error(place, walk.most[place]), worst);
+        let count = f64::from(u32::try_from(signal.len().max(1)).expect("a count of samples"));
+        for (place, reach) in reaches.iter().enumerate() {
+            let sum = if running.is_none() { &mut worst } else { &mut again };
+            *sum += reach.worst_of(exact.error(place, walk.most[place]));
+            if running.is_none() || !finite {
                 squares = reach.squares.mul_add(walk.variances[place] / count, squares);
             }
         }
         if running.is_none() {
             for &(_, place) in exact.ruled() {
-                worst = reaches[place].worst.mul_add(exact.below, worst);
+                worst += reaches[place].worst_of(exact.below);
             }
         }
         passages.push(Passage {
@@ -597,6 +618,9 @@ pub fn from_states(
             space: running.map(|running| running.space.clone()),
             allowed,
         });
+    }
+    if over_again {
+        worst += again;
     }
     // An infinite threshold, or a response beyond binary64, bounds nothing, whatever it is multiplied by.
     let worst = if worst.is_nan() { f64::INFINITY } else { worst };
@@ -638,6 +662,8 @@ struct Walk {
     before: Vec<[f64; 2]>,
     inputs: Vec<f64>,
     over: [f64; 2],
+    /// Whether a sum passes [`LARGE`], or a state in which the section runs does.
+    large: bool,
 }
 
 impl Exact {
@@ -673,11 +699,13 @@ impl Exact {
             before: Vec::new(),
             inputs: Vec::new(),
             over: [0.0; 2],
+            large: false,
         };
         let mut known = signal.len();
         for (n, value) in signal.iter_mut().enumerate() {
             let Some((terms, rounded)) = sizes(self.structure, coefficients, states, *value, self.least) else {
                 known = n;
+                walk.large = true;
                 break;
             };
             for place in 0..PLACES {
@@ -706,6 +734,9 @@ impl Exact {
                 }
             }
             reset[n] = zeroed[2];
+            if let Some(space) = space {
+                walk.large |= !space.of(states).iter().all(|state| state.abs() <= LARGE);
+            }
             if self.keeps {
                 let mut errors = std::array::from_fn(|place| self.error(place, counted(terms[place])));
                 for &(_, place) in self.ruled() {
@@ -787,11 +818,25 @@ struct Passages {
 }
 
 impl Reset for Passages {
-    /// Goes back in time through the sections from the last one on, with the weights that an error of each output, of each state
-    /// and at each place has in the output asked for: those of a step's results, times the step's matrix.
     fn bound(&self, output: usize) -> f64 {
+        // A weight of 1 may fall below binary64's normal numbers on the way through the sections, where errors do not.
+        let sizes = [900, 450, 0].map(|exponent| 2.0_f64.powi(exponent));
+        let bounds = sizes.map(|size| self.weighed(output, size) / size);
+        let worst = bounds
+            .into_iter()
+            .find(|worst| worst.is_finite())
+            .unwrap_or(f64::INFINITY);
+        worst / self.scale * (1.0 + 2.0_f64.powi(-20)) + TINY
+    }
+}
+
+impl Passages {
+    /// Goes back in time through the sections from the last one on, with the weights that an error of each output, of each state
+    /// and at each place has in the output asked for, of which one of its own weighs `size`: those of a step's results, times
+    /// the step's matrix.
+    fn weighed(&self, output: usize, size: f64) -> f64 {
         let mut weights = vec![0.0_f64; output + 1];
-        weights[output] = 1.0;
+        weights[output] = size;
         let mut worst = 0.0_f64;
         for section in self.sections.iter().rev() {
             // What a step makes of 1 as each of its states, as its input and as the error at each place: its states and its output.
@@ -850,6 +895,6 @@ impl Reset for Passages {
                 later = std::array::from_fn(of);
             }
         }
-        worst / self.scale * (1.0 + 2.0_f64.powi(-20)) + TINY
+        worst
     }
 }

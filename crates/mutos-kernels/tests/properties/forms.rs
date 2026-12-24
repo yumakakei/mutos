@@ -233,7 +233,10 @@ impl Space {
     /// through that of its coefficient; a state is one of M + 4 terms, with the two by which the rounding of the matrix
     /// is made up for. These leave out of the inputs of up to eight samples before what the rounding of the matrix does
     /// of the states.
-    pub fn worst(&self, states: &[[f64; 2]], inputs: &[f64], least: f64) -> Errors {
+    ///
+    /// Also the largest sum of the magnitudes of a form's terms: where it passes binary64's numbers, the samples go
+    /// through the section's structure.
+    pub fn worst(&self, states: &[[f64; 2]], inputs: &[f64], least: f64) -> (Errors, f64) {
         let mut most = [([0.0_f64; 2], 0.0_f64); 3];
         for (form, (most_states, most_output)) in self.forms.iter().zip(&mut most) {
             let outputs: Vec<[f64; 2]> = form.outputs.iter().map(|row| row.map(|c| c.hi.abs())).collect();
@@ -258,6 +261,9 @@ impl Space {
         let any = most.iter().fold([0.0_f64; 2], |any, (states, _)| {
             [any[0].max(states[0]), any[1].max(states[1])]
         });
+        let largest = most.iter().fold(0.0_f64, |most, ([first, second], output)| {
+            most.max(*first).max(*second).max(*output)
+        });
         let mut errors = Errors::default();
         for (form, (most_states, most_output)) in self.forms.iter().zip(most) {
             let count = u32::try_from(form.samples).expect("a few samples");
@@ -270,7 +276,7 @@ impl Space {
                 errors.states[row] = errors.states[row].max(state / samples);
             }
         }
-        errors
+        (errors, largest)
     }
 
     /// The variance of what a form of so many samples at a time rounds over these samples, taken as independent
