@@ -527,6 +527,7 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 | IIR filter, 8 sections, 2 signals | 0.53 | 0.64 | 0.64 | 0.90 | 0.97 | 1.00 |
 | Complex Fourier transform, 1024 numbers | 0.70 | 0.78 | 0.77 | 0.92 | 0.97 | 0.98 |
 | Real Fourier transform, 1024 numbers | 0.62 | 0.73 | 0.72 | 0.92 | 0.96 | 0.99 |
+| Elementary functions, the mean of 13 (ALGORITHMS §2.9) | 0.66 | 0.85 | 0.85 | 0.86 | 1.01 | 1.00 |
 | In a chain | 0.74 | 0.92 | 0.91 | 0.93 | 0.97 | 1.00 |
 
 "In a chain" is a filter, an oversampling and a convolution that run in turn, as one thread of a graph of nodes runs them.

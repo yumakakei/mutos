@@ -333,7 +333,7 @@ Each errs by little more than half a unit in the last place (ulp) of the exact v
   - The first loop reduces the arguments, and leaves in the first cache what the next one takes: what is left beside a row of the table, and where that row is. In a single loop, the operations that wait for a row fill the processor's schedulers, and its units stand idle.
   - Where a row is goes to the registers of addresses through memory. Moving it there directly would take the units that compute.
   - One test a batch finds the arguments that take another way, such as NaN, the infinities and the subnormal numbers. The function of one number then takes the whole batch.
-  - Vectors of 512 bits serve slices of 32 numbers and more. Shorter ones take less time in vectors of 256 bits, but for those that fill whole vectors of 512 on AMD's processors, and so does what whole vectors leave of a longer slice.
+  - Vectors of 512 bits serve slices of 32 numbers and more on AMD's processors, and of 64 and more on Intel's. Shorter slices, and what whole vectors leave of a longer one, take vectors of 256 bits. The fixed part of a call takes less time with these. And the numbers of a slice have often just been written by such vectors, as the phases that a node computes: a read of 512 bits cannot take its value from two writes on their way to the cache, and has to wait for them.
   - Intel's processors take every shuffle of 512 bits at one port. There, the polynomials of $`\tanh\,x`$ and $`\ln\,\cosh\,x`$ have a loop of their own, which takes what is left of the arguments, and its square, from the first cache in the order in which it needs them, in place of shuffling them. AMD's processors have two units for shuffles, and lose by this.
 - **The order of a polynomial's operations:** a function of one number adds the terms in pairs, so that fewer operations wait for one another. The kernels, which always have other numbers to go on with, take Horner's scheme. In $`\tanh\,x`$ and $`\ln\,\cosh\,x`$, where each number has a polynomial of its own, they too take pairs: all those of a row at once, before the numbers of several rows are put side by side, which takes fewer shuffles. In vectors of 512 bits, the terms two powers apart are summed first: two rows can then go side by side by shuffles within lanes of 128 bits, which cost the least.
 - **The polynomials** are nearly the best ones by the largest error, found by Lawson's method (Rice and Usow 1968), their coefficients rounded one after another. Those of $`\tanh\,x`$ and $`\ln\,\cosh\,x`$, one a row, meet the functions at the points where the errors of the best ones would be 0. `scripts/math_tables.py` writes them and the tables. What they leave out is below 0.0003 ulp, and below 0.003 ulp for these two.
@@ -343,23 +343,56 @@ Each errs by little more than half a unit in the last place (ulp) of the exact v
 
 #### The time of one number
 
-In the geometric mean, a function of one number takes from 0.45 to 0.67 of the time that the system's own takes. Only `tanpi`, on two systems, and `exp2m1`, on one, take longer than these. The table has these ratios, less being faster: medians on GitHub's runners, over the kinds of processors that each system has there. Where a system has no such function, what takes its place is timed, such as its sine of $`2\pi x`$.
+In the geometric mean, a function of one number takes from 0.46 to 0.67 of the time that the system's own takes. Only `tanpi`, on three systems, and `exp2m1`, on one, take longer than these. The table has these ratios, less being faster: medians on GitHub's runners, over the kinds of processors that each system has there. Where a system has no such function, what takes its place is timed, such as its sine of $`2\pi x`$.
 
 | Function | GNU, x86-64 | GNU, AArch64 | Microsoft, x86-64 | Microsoft, AArch64 | Apple |
 | --- | --- | --- | --- | --- | --- |
-| `sin2pi` | 0.31 | 0.47 | 0.47 | 0.53 | 0.53 |
-| `cos2pi` | 0.32 | 0.44 | 0.48 | 0.69 | 0.51 |
-| `tanpi` | 0.80 | 0.94 | 0.95 | 1.10 | 1.04 |
-| `exp2` | 0.63 | 0.84 | 0.51 | 0.92 | 0.50 |
-| `exp` | 0.69 | 0.76 | 0.50 | 0.90 | 0.48 |
-| `db_to_gain` | 0.21 | 0.25 | 0.14 | 0.23 | 0.37 |
-| `exp2m1` | 0.61 | 0.67 | 0.72 | 1.28 | 0.85 |
-| `log2` | 0.88 | 0.83 | 0.45 | 0.85 | 0.61 |
-| `gain_to_db` | 0.54 | 0.58 | 0.66 | 0.59 | 0.67 |
-| `log2p1` | 0.73 | 0.65 | 0.62 | 0.83 | 0.63 |
-| `tanh` | 0.36 | 0.32 | 0.35 | 0.59 | 0.79 |
-| `ln_cosh` | 0.33 | 0.35 | 0.21 | 0.36 | 0.39 |
-| Geometric mean | 0.49 | 0.55 | 0.45 | 0.67 | 0.59 |
+| `sin2pi` | 0.32 | 0.53 | 0.47 | 0.53 | 0.53 |
+| `cos2pi` | 0.32 | 0.51 | 0.48 | 0.69 | 0.51 |
+| `tanpi` | 0.79 | 1.08 | 0.98 | 1.10 | 1.02 |
+| `exp2` | 0.59 | 0.95 | 0.50 | 0.93 | 0.50 |
+| `exp` | 0.69 | 0.87 | 0.48 | 0.90 | 0.47 |
+| `db_to_gain` | 0.21 | 0.24 | 0.14 | 0.23 | 0.37 |
+| `exp2m1` | 0.61 | 0.82 | 0.73 | 1.28 | 0.83 |
+| `log2` | 0.88 | 0.88 | 0.45 | 0.85 | 0.62 |
+| `gain_to_db` | 0.53 | 0.66 | 0.67 | 0.59 | 0.66 |
+| `log2p1` | 0.70 | 0.73 | 0.65 | 0.84 | 0.64 |
+| `tanh` | 0.36 | 0.38 | 0.38 | 0.58 | 0.81 |
+| `ln_cosh` | 0.33 | 0.40 | 0.21 | 0.36 | 0.39 |
+| Geometric mean | 0.49 | 0.62 | 0.46 | 0.67 | 0.59 |
+
+#### The time of slices
+
+The table has how many cycles a number takes in slices of 512: medians on GitHub's runners, each processor at the level that it takes (DESIGN §7.3). A chain of operations on integers, timed beside the functions, tells the clock.
+
+| Function | Zen 5 | Zen 4 | Zen 3 | Granite Rapids | Emerald Rapids | Ice Lake | Neoverse V3 | Neoverse N2 | Apple M1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `sin2pi` | 1.8 | 3.0 | 3.8 | 2.7 | 2.8 | 3.8 | 7.9 | 8.6 | 3.8 |
+| `cos2pi` | 1.8 | 3.0 | 3.9 | 2.7 | 2.8 | 3.7 | 7.9 | 8.6 | 3.7 |
+| `sin_cos_2pi` | 2.6 | 4.3 | 5.4 | 3.9 | 3.9 | 5.1 | 12.0 | 12.5 | 5.2 |
+| `tanpi` | 3.4 | 5.7 | 7.2 | 5.9 | 6.4 | 7.0 | 16.6 | 18.2 | 7.4 |
+| `exp2` | 1.6 | 2.1 | 2.8 | 1.9 | 2.0 | 2.3 | 5.4 | 6.1 | 3.0 |
+| `exp` | 1.6 | 2.2 | 2.8 | 1.9 | 2.0 | 2.4 | 6.1 | 6.8 | 3.1 |
+| `db_to_gain` | 1.7 | 2.2 | 2.9 | 1.9 | 2.0 | 2.4 | 6.0 | 6.8 | 3.0 |
+| `exp2m1` | 1.9 | 3.1 | 4.1 | 2.8 | 2.9 | 3.7 | 10.0 | 10.9 | 4.5 |
+| `log2` | 2.2 | 3.5 | 4.9 | 3.1 | 3.1 | 4.1 | 9.3 | 11.6 | 4.6 |
+| `gain_to_db` | 2.4 | 3.8 | 5.5 | 3.4 | 3.5 | 4.7 | 10.8 | 13.0 | 5.2 |
+| `log2p1` | 2.7 | 4.7 | 6.2 | 3.7 | 3.8 | 5.3 | 12.5 | 15.4 | 6.2 |
+| `tanh` | 3.0 | 5.1 | 6.2 | 4.5 | 4.4 | 5.5 | 9.5 | 10.7 | 4.7 |
+| `ln_cosh` | 3.0 | 5.2 | 6.1 | 4.3 | 4.3 | 5.4 | 9.8 | 10.7 | 4.6 |
+
+The kernels take from 0.44 to 0.68 of the time of the portable loops there, in the geometric mean over the functions.
+
+On short slices, vectors of 512 bits may take longer than those of 256. The next table has their time where that of 256 bits is 1, in the geometric mean over $`\sin\,2\pi x`$ and $`2^x`$, by the length of the slice and the vectors that wrote it just before. The loops of the default build write by vectors of 256 bits (DESIGN §7.3).
+
+| Slice, written by vectors of | Granite Rapids | Emerald Rapids | Zen 4 | Zen 5 |
+| --- | --- | --- | --- | --- |
+| 16 numbers, 256 bits | 1.62 | 1.70 | 0.98 | 1.33 |
+| 16 numbers, 512 bits | 1.17 | 1.22 | 0.93 | 0.84 |
+| 32 numbers, 256 bits | 1.21 | 1.35 | 0.92 | 1.11 |
+| 32 numbers, 512 bits | 0.90 | 0.95 | 0.95 | 0.86 |
+| 64 numbers, 256 bits | 0.94 | 0.98 | 0.92 | 0.79 |
+| 64 numbers, 512 bits | 0.70 | 0.69 | 0.91 | 0.70 |
 
 #### Functions of plans
 

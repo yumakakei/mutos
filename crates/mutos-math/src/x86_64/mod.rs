@@ -83,13 +83,14 @@ const ZMM_INTEL: Kernels = {
     Kernels { tanh, ln_cosh, ..ZMM }
 };
 
-/// The kernels for a set of instructions and so many numbers. A few of these take less time in vectors of 256 bits: on Intel's
-/// processors below four vectors of 512 bits, and on AMD's where they do not fill whole ones.
+/// The kernels for a set of instructions and so many numbers. A short slice takes less time in vectors of 256 bits. What a call
+/// takes once is less, and whoever calls may just have written the numbers in such vectors: a read of 512 bits cannot take
+/// its value from two writes that are on their way to the cache, and waits for them, some 30 cycles in all.
 pub fn kernels(set: Set, count: usize) -> Option<&'static Kernels> {
     match set {
         Set::Portable => None,
-        Set::Avx512Intel if count >= 32 => Some(&ZMM_INTEL),
-        Set::Avx512 | Set::Avx512Halves if count >= 32 || count.is_multiple_of(8) => Some(&ZMM),
+        Set::Avx512Intel if count >= 64 => Some(&ZMM_INTEL),
+        Set::Avx512 | Set::Avx512Halves if count >= 32 => Some(&ZMM),
         _ => Some(&YMM),
     }
 }

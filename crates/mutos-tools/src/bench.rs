@@ -598,8 +598,18 @@ const FUNCTIONS: [Function; 12] = functions! {
     ln_cosh, 0.0, 4.0, |x| x.cosh().ln();
 };
 
-/// The elementary functions of signals (`mutos_math`) of the numbers of a block: of all in one call, copied first, as it
-/// works in place, at each level; one by one; and one by one by the system's libm.
+/// Writes the numbers of a block, by the vectors in which the compiler takes a loop, as whoever computes numbers does: a copy
+/// by the system's library may write by others on every processor, and how a kernel reads what was just written depends on
+/// that.
+fn write(numbers: &[f64], to: &mut [f64]) {
+    let factor = black_box(1.0);
+    for (to, x) in to.iter_mut().zip(numbers) {
+        *to = factor * x;
+    }
+}
+
+/// The elementary functions of signals (`mutos_math`) of the numbers of a block: of all in one call, written just before, as
+/// it works in place, at each level; one by one; and one by one by the system's libm.
 fn functions(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
     for function in &FUNCTIONS {
         let arguments: Vec<f64> = noise(block, 31)
@@ -611,7 +621,7 @@ fn functions(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
             let input = at.buffer(&arguments, 0);
             let mut values = at.room(0.0, block, 1);
             Ok(Box::new(move || {
-                values.slice_mut().copy_from_slice(black_box(input.slice()));
+                write(black_box(input.slice()), values.slice_mut());
                 slice(level, black_box(values.slice_mut()));
             }))
         })?;
