@@ -22,10 +22,10 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use common::Random;
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::fft::turns::{cos_sin_turns, cos_sin_turns_dd, twiddles};
 use mutos_kernels::fft::{Complex, ComplexFft, PlanError, RealFft};
 use mutos_kernels::level::Level;
+use mutos_math::dd::DoubleDouble;
 use properties::{reference, within};
 
 /// The references of the twiddles, as tests/data/twiddles.txt holds them.

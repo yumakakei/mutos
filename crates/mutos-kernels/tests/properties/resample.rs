@@ -15,11 +15,11 @@
 //! path's sections reach its output by the responses that its recursion gives, and those of a stage go through the stages
 //! after it.
 
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::halfband::{
     ATTESTED, Decimator, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, kaiser,
 };
 use mutos_kernels::level::Level;
+use mutos_math::dd::DoubleDouble;
 
 use super::errors::{LARGE, Reach, Reference, Reset, TINY, counted, gamma, variance};
 

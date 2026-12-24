@@ -20,8 +20,8 @@
 use std::collections::TryReserveError;
 
 use super::Complex;
-use crate::dd::{DoubleDouble, QUARTER_PI};
-use crate::elementary::cos_sin_series;
+use mutos_math::dd::{DoubleDouble, QUARTER_PI};
+use mutos_math::elementary::cos_sin_series;
 
 /// The largest n that the reduction takes, below 2⁵³, so that n and every remainder below it are
 /// exact binary64.

@@ -75,10 +75,18 @@ version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
  "mutos-kernels",
+ "mutos-math",
 ]
 
 [[package]]
 name = "mutos-kernels"
+version = "0.1.0"
+dependencies = [
+ "mutos-math",
+]
+
+[[package]]
+name = "mutos-math"
 version = "0.1.0"
 
 [[package]]

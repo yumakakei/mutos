@@ -12,7 +12,7 @@
 
 use std::fmt::{Debug, Display};
 
-use mutos_kernels::dd::DoubleDouble;
+use mutos_math::dd::DoubleDouble;
 
 /// The unit of rounding of binary64, u = 2⁻⁵³.
 pub const U: f64 = f64::EPSILON / 2.0;

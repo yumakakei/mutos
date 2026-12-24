@@ -10,7 +10,7 @@
 //! Floating-Point Arithmetic and Fast Robust Geometric Predicates", *Discrete & Computational
 //! Geometry* 18, 1997, §2): the references against which the tests measure the sums of the kernels.
 
-use mutos_kernels::eft::two_sum;
+use mutos_math::eft::two_sum;
 
 /// A sum of binary64 numbers held exactly, as long as no step of it overflows: binary64 parts whose
 /// sum it is, each nonzero, in order of increasing magnitude, and none overlapping the next.

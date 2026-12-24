@@ -20,10 +20,10 @@
 //! nome is the smaller (DLMF 20.2, 20.7.30–20.7.33, 22.2): the odd-numbered ones make the path A₀
 //! and the even-numbered A₁, each the product of its sections (a + z⁻²)/(1 + az⁻²).
 
-use crate::dd::{DoubleDouble, LOG2_E, PI, exact_f64};
-use crate::eft::two_sum;
-use crate::elementary::{cos_sin_2pi_dd, cos_sin_quarter_pi_dd, exp2_dd, exp2m1_dd, log2_dd, rounded};
 use crate::fft::turns::cos_sin_turns_dd;
+use mutos_math::dd::{DoubleDouble, LOG2_E, PI, exact_f64};
+use mutos_math::eft::two_sum;
+use mutos_math::elementary::{cos_sin_2pi_dd, cos_sin_quarter_pi_dd, exp2_dd, exp2m1_dd, log2_dd, rounded};
 
 use super::Error;
 
@@ -191,7 +191,7 @@ pub fn order(passband: f64, attenuation: f64) -> Result<u64, Error> {
 
 /// The least odd N at least 2(log₂ ε − 2 − log₂(1 − ε))/log₂ q, for log₂ q = `log_q` below 0.
 fn order_of(log_q: DoubleDouble, attenuation: f64) -> u64 {
-    let log_epsilon = crate::dd::LOG2_10.mul_f64(attenuation).div_f64(-10.0);
+    let log_epsilon = mutos_math::dd::LOG2_10.mul_f64(attenuation).div_f64(-10.0);
     let rest = log2_dd(-exp2m1_dd(log_epsilon));
     let bound = (log_epsilon - DoubleDouble::from_f64(2.0) - rest).scaled(1) / log_q;
     let mut whole = bound.hi.ceil();

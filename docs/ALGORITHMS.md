@@ -298,13 +298,48 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - Running a plan allocates nothing: the caller hands it a scratch buffer, so that one read-only plan can serve several nodes.
 - The tests check the twiddles against mpmath at 300 bits (`scripts/twiddle_references.py`), and the transforms against references in double-double, themselves checked against plain sums: at every length up to 300 and at longer ones, primes that Bluestein's algorithm takes among them, on numbers of every size and on subnormal ones, within the bounds. The kernels of every level are measured so at every length up to 1100 that they serve and at longer ones.
 
-### 2.9 Elementary functions of plans
+### 2.9 Elementary functions
 
-- Plans that take elementary functions compute them in double-double (`mutos_kernels::elementary`): $`2^x`$, $`2^x - 1`$, $`\log_2\,x`$, $`\log_2(1 + x)`$ and the cosine and the sine of $`x`$ turns, of binary64 arguments and of double-double ones. libm takes no part: its results differ among systems and its accuracy is not specified, and a plan is a function of its parameters (§1).
+- The elementary functions are a crate of their own, `mutos-math`, the lowest layer of the computing, which depends on nothing. It has functions of signals, which nodes and kernels call for every sample, and functions of plans.
+- libm takes no part in either. Its results and its speed differ from one system to the next, and its accuracy is not specified.
+
+#### Functions of signals
+
+Each errs by little more than half a unit in the last place (ulp) of the exact value, the least that one rounding can. Beside the bounds stand the largest errors known of the systems' own functions (Gladman and others 2026: GNU libc 2.44, macOS 26.5.2 and Visual Studio 2026), where a system has the function or one like it, $`10^x`$ and $`\log_{10}\,x`$ for those in dB.
+
+| Function | Value | Error at most, ulp | GNU | Apple | Microsoft |
+| --- | --- | --- | --- | --- | --- |
+| `sin2pi`, `cos2pi`, `sin_cos_2pi` | $`\sin\,2\pi x`$, $`\cos\,2\pi x`$, and both | 0.503 | 1.86 | 1.53 | |
+| `tanpi` | $`\tan\,\pi x`$ | 0.507 | 2.85 | 3.96 | |
+| `exp2` | $`2^x`$ | 0.504 | 0.511 | 0.521 | 0.505 |
+| `exp` | $`\mathrm{e}^x`$ | 0.505 | 0.511 | 0.521 | 1.50 |
+| `db_to_gain` | $`10^{x/20}`$ | 0.506 | 0.513 | 0.521 | |
+| `exp2m1` | $`2^x - 1`$ | 0.503 | 1.93 | | |
+| `log2` | $`\log_2\,x`$ | 0.504 | 0.548 | 0.515 | 0.812 |
+| `gain_to_db` | $`20\,\log_{10}\,x`$ | 0.506 | 1.62 | 0.514 | 0.633 |
+| `log2p1` | $`\log_2(1 + x)`$ | 0.507 | 1.88 | | |
+| `tanh` | $`\tanh\,x`$ | 0.507 | 0.500 | 0.613 | 1.33 |
+| `ln_cosh` | $`\ln\,\cosh\,x`$ | 0.512 | | | |
+
+- **Two forms:** a function of one number, which is inlined where it is called, and one of a slice of any length, in place (`mutos_math::slices`), whose loops run in vectors. Both keep the bounds. The sine and the cosine of a slice of phases come into two.
+- **The root mean square** of the errors, over arguments spread evenly, is that of one rounding, $`1/\sqrt{12} \approx 0.289`$ ulp.
+- **A table and a polynomial:** each function looks up its value at a number close to the argument, and a polynomial gives the little that is left (Tang 1989, 1990; Muller 2016).
+  - The powers take $`2^{i/128}`$ from the table, and a polynomial of four terms for what lies within half a step of it. $`2^x - 1`$ takes the 1 away before the small terms are added.
+  - The logarithms have, for each of 128 intervals of the mantissa $`z`$, a number $`c`$ of few bits close to $`1/z`$, and its logarithm. $`r = zc - 1`$ is then exact and at most 0.0053 in size, and a polynomial of seven terms gives $`\log_2(1 + r)`$. In the interval about 1, $`c`$ is 1, so that a logarithm near 0 keeps its relative accuracy.
+  - The sine and the cosine take both at a 128th of a turn from the table, and polynomials of three terms for the angle that is left, by the addition theorem. The phase is in turns, as only then its reduction is exact. The tangent is their quotient.
+  - $`\tanh\,x`$ is $`n/(n + 2)`$ with $`n = \mathrm{e}^{2x} - 1`$, and $`\ln\,\cosh\,x`$ is $`\ln(1 + c)`$ with $`c = \cosh\,x - 1 = n^2/(2(n + 1))`$ and $`n = \mathrm{e}^x - 1`$. These $`n`$ are double-doubles, so that nothing is lost where $`x`$ is small.
+- **One rounding that counts:** the two largest terms are summed by a fused operation, and a second one gives what its rounding left. The other terms, some thousandths of these, are added to that, and the last addition alone rounds at the size of the result.
+- **The polynomials** are nearly the best ones by the largest error, found by Lawson's method (Rice and Usow 1968), their coefficients rounded one after another. `scripts/math_tables.py` writes them and the tables. What they leave out is below 0.0003 ulp.
+- **The bounds** come from an analysis, not from measurements: `scripts/math_bounds.py` goes through the operations of each function in their order, and sums what each rounding can do to the result at the worst, in every row of the tables. The table above has its results, rounded up.
+- **At the ends:** a pole gives an infinity, and NaN gives NaN. A power below the normal numbers is still rounded once, to a multiple of $`2^{-1074}`$. The other functions may err by up to 2 ulp, or by $`4 \times 2^{-1074}`$, where their results are below $`2^{-900}`$ in size, as only results of arguments as small are. The sign of a zero is not promised.
+- **The tests** hold both forms to the bounds at some four million drawn arguments, over whole domains, near the zeros and at the ends, and on the values of mpmath, and the root mean square within 1 % of that of one rounding. The exact values come from the functions of plans.
+
+#### Functions of plans
+
+- Plans that take elementary functions compute them in double-double (`mutos_math::elementary`): $`2^x`$, $`2^x - 1`$, $`\log_2\,x`$, $`\log_2(1 + x)`$ and the cosine and the sine of $`x`$ turns, of binary64 arguments and of double-double ones.
 - Each function reduces its argument exactly and sums a series in double-double by Horner's scheme: $`2^x`$ takes $`\mathrm{e}^t`$ of $`t = f\,\ln\,2`$, $`f = x - \mathrm{round}(x)`$, by its Taylor series to $`t^{23}/23!`$, and $`2^x - 1`$ the same series less its first term where $`\lvert x\rvert \le 1/2`$, without the cancellation of $`2^x`$ and 1; $`\log_2\,x`$ takes the exponent of $`x`$ and $`2\,\mathrm{atanh}\,s`$ of $`s = (m - 1)/(m + 1)`$ for the mantissa $`m`$ in $`[1/\sqrt{2}, \sqrt{2}]`$, $`m - 1`$ exact, so that $`x`$ near 1 keeps its relative accuracy; and the cosine and the sine reduce $`x`$ by its nearest integer and its quarter, exactly, to at most $`\pi/4`$.
 - The double-double operations are within these bounds of their results: a sum $`3u^2/(1 - 4u)`$ (Joldes, Muller and Popescu 2017), a product $`5u^2/(1 + u)^2`$ (Muller and Rideau 2022), a product and a quotient by a binary64 $`2u^2`$ and $`3u^2`$ (Joldes, Muller and Popescu 2017), the quotient of two $`10u^2 + 2u^3`$, taken as the quotient by the divisor's first part times one less the quotient of its parts, and the square root $`6u^2`$. So each function's double-double is within a few tens of $`u^2`$ of its value: rounded once, a binary64 result is the binary64 nearest to its value unless that lies within about $`2^{-90}`$ of itself of a midpoint, errs by at most $`\mu = u\,(1 + 2^{-40})`$ of itself, and below the normal numbers, where it is rounded once as a count of $`2^{-1074}`$, by at most $`2^{-1074}`$. Every zero that they give is +0.
-- The tests check the functions on 5552 arguments against mpmath at 300 bits (`scripts/elementary_references.py`): every binary64 result the nearest binary64 to its value, every double-double result within its bound, and the special points and the seams of their forms.
-
+- The tests check them on 5552 arguments against mpmath at 300 bits (`scripts/elementary_references.py`): every binary64 result the nearest binary64 to its value, every double-double result within its bound, and the special points and the seams of their forms.
 ### 2.10 Cosine transforms and the STFT
 
 - The DCT-II, the DCT-IV and the MDCT are computed through the FFT (§2.8). An MDCT of a block of $`n`$ samples takes one complex FFT of length $`n/4`$ and rotations before and after it (Lincoln), far less than an FFT of length $`2n`$.
@@ -488,6 +523,14 @@ The discrete Fourier transform:
 - C.-P. Jeannerod, P. Kornerup, N. Louvet, J.-M. Muller, "Error Bounds on Complex Floating-Point Multiplication with an FMA," *Mathematics of Computation*, 86(304), 881–898, 2017. https://doi.org/10.1090/mcom/3123
 - M. Joldes, J.-M. Muller, V. Popescu, "Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic," *ACM Transactions on Mathematical Software*, 44(2), 2017. https://doi.org/10.1145/3121432
 - J.-M. Muller, L. Rideau, "Formalization of Double-Word Arithmetic, and Comments on 'Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic'," *ACM Transactions on Mathematical Software*, 48(1), 1–24, 2022. https://doi.org/10.1145/3484514
+
+Elementary functions:
+
+- P. T. P. Tang, "Table-Driven Implementation of the Exponential Function in IEEE Floating-Point Arithmetic," *ACM Transactions on Mathematical Software*, 15(2), 144–157, 1989. https://doi.org/10.1145/63522.214389
+- P. T. P. Tang, "Table-Driven Implementation of the Logarithm Function in IEEE Floating-Point Arithmetic," *ACM Transactions on Mathematical Software*, 16(4), 378–400, 1990. https://doi.org/10.1145/98267.98294
+- J.-M. Muller, *Elementary Functions: Algorithms and Implementation*, 3rd ed., Birkhäuser, 2016. https://doi.org/10.1007/978-1-4899-7983-4
+- J. R. Rice, K. H. Usow, "The Lawson Algorithm and Extensions," *Mathematics of Computation*, 22(101), 118–127, 1968. https://doi.org/10.1090/S0025-5718-1968-0232137-4
+- B. Gladman, V. Innocente, J. Mather, K. Ozaki, P. Zimmermann, "Accuracy of Mathematical Functions in Single, Double, Double Extended, and Quadruple Precision," August 2026. https://members.loria.fr/PZimmermann/papers/accuracy.pdf
 
 Cosine transforms:
 

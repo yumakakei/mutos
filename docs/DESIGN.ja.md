@@ -2258,6 +2258,7 @@ crates/
   mutos-timeline/       レーン，有理数の時間，テンポマップ
   mutos-engine/         スケジュールへのコンパイル，並列実行，公開と回収．オーディオプロセスと書き出しプロセスの実行ファイルを含む
   mutos-mixer/          ミキサーの種類（ステレオ，将来の立体音響）
+  mutos-math/           信号の初等関数とプランの初等関数（docs/ALGORITHMS.ja.md §2.9）．何にも依存しない
   mutos-kernels/        共通の計算部品（docs/ALGORITHMS.ja.md）．portable 版と naked 関数の版
     src/x86_64/avx2.rs  アーキテクチャと命令セットのレベルごとの naked 関数（§7.2）．1 つずつのファイルにする
     src/x86_64/avx512.rs

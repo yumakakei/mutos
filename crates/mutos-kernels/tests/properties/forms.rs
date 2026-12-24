@@ -11,8 +11,8 @@
 //! structures' coefficients by the definitions in that document, in double-double, and from nothing that the filters
 //! keep.
 
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::{COEFFICIENTS, Section, Structure};
+use mutos_math::dd::DoubleDouble;
 
 use super::errors::{U, gamma, variance};
 

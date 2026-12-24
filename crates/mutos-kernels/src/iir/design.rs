@@ -9,8 +9,8 @@
 //! Second-order sections designed by the bilinear transform, as the formulas of Bristow-Johnson's
 //! Audio EQ Cookbook give them (docs/ALGORITHMS.md §2.3), in double-double.
 
-use crate::dd::{DoubleDouble, LOG2_10};
-use crate::elementary::{cos_sin_2pi_dd, exp2_dd};
+use mutos_math::dd::{DoubleDouble, LOG2_10};
+use mutos_math::elementary::{cos_sin_2pi_dd, exp2_dd};
 
 use super::{Error, Section};
 
@@ -246,14 +246,14 @@ impl Tracked {
     }
 
     fn scaled(self, k: i32) -> Self {
-        Self::of(self.value.scaled(k), self.error * crate::dd::power_of_two(k))
+        Self::of(self.value.scaled(k), self.error * mutos_math::dd::power_of_two(k))
     }
 }
 
 /// e^(−x) for a tracked x ≥ 0: [`exp2_dd`] of −x log₂ e, within 17u² of itself and the argument's
 /// 5u², and x's error times the result.
 fn exp_negative(x: Tracked) -> Tracked {
-    let argument = -(x.value * crate::dd::LOG2_E);
+    let argument = -(x.value * mutos_math::dd::LOG2_E);
     let value = exp2_dd(argument);
     let size = value.hi.abs() * (1.0 + f64::EPSILON);
     let error = size * (x.error * 1.0001 + (17.0 + 5.0 * x.size() * 1.45) * U2);
@@ -288,7 +288,7 @@ fn cos_series(y: Tracked) -> Tracked {
 fn matched_poles(q: Tracked, f0: Tracked) -> (Tracked, Tracked) {
     let one = Tracked::exact(DoubleDouble::from_f64(1.0));
     // qω₀ = q·2πf₀, π within 2⁻¹⁰⁷.
-    let pi = Tracked::of(crate::dd::PI, 3.2e-32);
+    let pi = Tracked::of(mutos_math::dd::PI, 3.2e-32);
     let x = q.mul(f0).mul(pi).scaled(1);
     let decay = exp_negative(x);
     let a2 = exp_negative(x.scaled(1));

@@ -22,8 +22,8 @@ use super::stages::times;
 use super::{ComplexFft, ErrorBound, MU, PlanError, TINY, U, raised, turns};
 use crate::aligned::{self, LINE};
 use crate::arch;
-use crate::dd::exact_f64;
 use crate::level::Level;
+use mutos_math::dd::exact_f64;
 
 /// The plan of the transform of real numbers of one length, and of its inverse.
 #[derive(Debug)]

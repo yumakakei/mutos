@@ -242,7 +242,8 @@ fn place<T: core::ops::Neg<Output = T>>(quarter: i32, cosine: T, sine: T) -> (T,
 /// The kth term is within 13ku² of itself (θ², a product and a quotient a step), and each of the
 /// sums rounds within 3.01u² of its partial sum, at most |θ| for the sine and 1 for the cosine: the
 /// sine is within 45.5u² of itself, and the cosine, at least 1/√2, within 66u².
-pub(crate) fn cos_sin_series(theta: DoubleDouble) -> (DoubleDouble, DoubleDouble) {
+#[must_use]
+pub fn cos_sin_series(theta: DoubleDouble) -> (DoubleDouble, DoubleDouble) {
     let square = theta * theta;
     let mut term = theta;
     let mut sine = theta;
@@ -310,8 +311,9 @@ fn log2_split(value: DoubleDouble) -> (i32, DoubleDouble) {
 /// v·2ᵏ rounded once to binary64, for a double-double v whose first part is a normal number, 0 or
 /// not finite: where the result is a normal number, v's first part scaled, which is v rounded;
 /// below, the integer nearest v·2^(k + 1074), ties to even, in units of 2⁻¹⁰⁷⁴, the least
-/// subnormal number, so that a subnormal result is rounded once too.
-pub(crate) fn rounded(v: DoubleDouble, k: i32) -> f64 {
+/// subnormal number, so that a subnormal result is rounded once too. k lies from −2044 to 2046.
+#[must_use]
+pub fn rounded(v: DoubleDouble, k: i32) -> f64 {
     if v.hi == 0.0 || !v.hi.is_finite() {
         return v.hi;
     }

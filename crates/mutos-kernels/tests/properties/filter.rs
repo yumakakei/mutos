@@ -15,7 +15,6 @@
 //! output by a response that the recursion itself gives where it is injected there. The sums are those of the forms in
 //! which the sections run (`forms`), and those of the plan's structure where it runs by these.
 
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::design::{Kind, Matched, cookbook, matched};
 use mutos_kernels::iir::prototype::{
     Normalization, bessel, butterworth, chebyshev_i, chebyshev_ii, elliptic, linkwitz_riley,
@@ -23,6 +22,7 @@ use mutos_kernels::iir::prototype::{
 use mutos_kernels::iir::transform::{self, Band};
 use mutos_kernels::iir::{COEFFICIENTS, Filter, Flush, Nonfinite, Plan, Section, Structure};
 use mutos_kernels::level::Level;
+use mutos_math::dd::DoubleDouble;
 
 use super::errors::{LARGE, Number, Reach, Reference, Reset, TINY, Window, counted, gamma, variance};
 use super::forms::{Errors, Space};

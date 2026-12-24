@@ -11,9 +11,9 @@
 //! within its bound; the cookbook's sections at their defining frequencies; the state-variable
 //! coefficients against the sections that they realize; and the refusals.
 
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::design::{Kind, cookbook};
 use mutos_kernels::iir::{Error, Plan, Section, Structure};
+use mutos_math::dd::DoubleDouble;
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -291,12 +291,12 @@ mod orders {
     //! within its bound, every response within the error that rounding the sections' coefficients
     //! and evaluating them can make, and each family's defining points.
 
-    use mutos_kernels::dd::{Complex, DoubleDouble};
     use mutos_kernels::iir::prototype::{
         Normalization, Prototype, bessel, butterworth, chebyshev_i, chebyshev_ii, elliptic, linkwitz_riley,
     };
     use mutos_kernels::iir::transform::{Band, sections};
     use mutos_kernels::iir::{Error, Plan, Section, Structure};
+    use mutos_math::dd::{Complex, DoubleDouble};
 
     use super::{U, bits, lines};
 

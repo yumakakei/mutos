@@ -25,7 +25,7 @@
 
 use super::{COEFFICIENTS, Section, Structure};
 use crate::arch::ROWS;
-use crate::dd::DoubleDouble;
+use mutos_math::dd::DoubleDouble;
 
 /// A matrix by its rows.
 type Square = [[DoubleDouble; 2]; 2];

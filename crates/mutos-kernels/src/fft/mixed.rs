@@ -38,8 +38,8 @@ use super::stages::{self, Block, Eight, Four, Odd, Prime, Radix, Two};
 use super::{ErrorBound, MU, TINY, U, raised, turns};
 use crate::aligned::{self, LINE, Table};
 use crate::arch;
-use crate::dd::exact_f64;
 use crate::level::Level;
+use mutos_math::dd::exact_f64;
 
 /// How many numbers lie between the two buffers of the stages, forty-one cache lines: a processor that
 /// finds an earlier write by the last 12 bits of its address takes a write at the same place of a

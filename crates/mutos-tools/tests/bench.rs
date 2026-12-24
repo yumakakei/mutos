@@ -84,6 +84,7 @@ fn every_part_runs_and_is_timed() {
         "halfband elliptic ",
         "iir direct form I ",
         "iir state variable ",
+        "math ",
     ] {
         assert!(names.iter().any(|name| name.starts_with(kind)), "{kind}");
         assert!(table.contains(kind), "{kind}");

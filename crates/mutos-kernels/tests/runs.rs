@@ -16,11 +16,11 @@ mod common;
 mod properties;
 
 use common::Random;
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::halfband::{self, Decimator, Interpolator, Kind, Specification, Stage};
 use mutos_kernels::iir::Plan;
 use mutos_kernels::iir::{Filter, Flush, Nonfinite, Section, Structure};
 use mutos_kernels::level::Level;
+use mutos_math::dd::DoubleDouble;
 use properties::errors::Reference;
 use properties::{filter, resample};
 

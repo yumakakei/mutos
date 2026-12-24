@@ -2258,6 +2258,7 @@ crates/
   mutos-timeline/       lanes, rational time, the tempo map
   mutos-engine/         the compilation into a schedule, parallel execution, publication and reclamation; it holds the executables of the audio process and of rendering
   mutos-mixer/          the kinds of mixer (stereo, and spatial in the future)
+  mutos-math/           the elementary functions of signals and of plans (docs/ALGORITHMS.md §2.9), which depend on nothing
   mutos-kernels/        the shared computational parts (docs/ALGORITHMS.md), portable and as naked functions
     src/x86_64/avx2.rs  the naked functions of each architecture and level of instruction set (§7.2), one file each
     src/x86_64/avx512.rs

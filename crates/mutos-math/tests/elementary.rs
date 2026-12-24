@@ -11,8 +11,8 @@
 //! value lies within 2⁻⁹⁰ of one, and each double-double result lies within its documented bound of
 //! the exact value; and their special points.
 
-use mutos_kernels::dd::DoubleDouble;
-use mutos_kernels::elementary::{
+use mutos_math::dd::DoubleDouble;
+use mutos_math::elementary::{
     cos_sin_2pi, cos_sin_2pi_dd, cos2pi, exp2, exp2_dd, exp2m1, exp2m1_dd, log2, log2_dd, log2p1, sin2pi,
 };
 
@@ -83,6 +83,8 @@ fn binary64_results_are_rounded_once() {
             "log2p1" => log2p1(reference.x),
             "sin2pi" => sin2pi(reference.x),
             "cos2pi" => cos2pi(reference.x),
+            // Those of signals alone, which tests/signals.rs has.
+            "exp" | "db_to_gain" | "gain_to_db" | "tanpi" | "tanh" | "ln_cosh" => continue,
             name => panic!("an unknown function {name}"),
         };
         assert!(

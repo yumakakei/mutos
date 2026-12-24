@@ -298,13 +298,48 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - プランの実行はメモリを確保しない．呼び出し側が作業用のバッファを渡すので，1 つの読み取り専用のプランを複数のノードで共有できる．
 - テストは，回転因子を 300 ビットの mpmath の値と比べ（`scripts/twiddle_references.py`），変換を double-double の参照と比べる．参照自体も素朴な和と突き合わせてある．300 までのすべての長さと，それより長い長さ（Bluestein のアルゴリズムを使う素数を含む）で，あらゆる大きさの数と非正規化数について，上界に収まることを確かめる．どのレベルのカーネルも，それが受け持つ 1100 までのすべての長さと，それより長い長さで，同じように測る．
 
-### 2.9 プランの初等関数
+### 2.9 初等関数
 
-- 初等関数を使うプランは，それを double-double で計算する（`mutos_kernels::elementary`）．$`2^x`$，$`2^x - 1`$，$`\log_2\,x`$，$`\log_2(1 + x)`$ と，$`x`$ 回転の余弦と正弦で，引数は binary64 と double-double の両方を取る．libm は使わない．その結果はシステムによって違い，精度も定められていないが，プランはパラメーターの関数だからである（§1）．
+- 初等関数は，それだけのクレート `mutos-math` に置く．計算の最も低い層で，何にも依存しない．ノードとカーネルがサンプルごとに呼ぶ信号の関数と，プランの関数がある．
+- どちらにも libm は使わない．結果も速さもシステムによって違い，精度は定められていないからである．
+
+#### 信号の関数
+
+どの関数の誤差も，真の値の最後の桁の単位（ulp）の半分をわずかに超えるだけで，1 回の丸めで避けられない分とほぼ等しい．上界の横に，システムが持つ関数の，知られている最大の誤差を並べる（Gladman ほか 2026．GNU libc 2.44，macOS 26.5.2，Visual Studio 2026）．同じ関数か似た関数がある場合だけで，dB の関数の行は $`10^x`$ と $`\log_{10}\,x`$ の値である．
+
+| 関数 | 値 | 誤差の上界（ulp） | GNU | Apple | Microsoft |
+| --- | --- | --- | --- | --- | --- |
+| `sin2pi`，`cos2pi`，`sin_cos_2pi` | $`\sin\,2\pi x`$，$`\cos\,2\pi x`$，両方 | 0.503 | 1.86 | 1.53 | |
+| `tanpi` | $`\tan\,\pi x`$ | 0.507 | 2.85 | 3.96 | |
+| `exp2` | $`2^x`$ | 0.504 | 0.511 | 0.521 | 0.505 |
+| `exp` | $`\mathrm{e}^x`$ | 0.505 | 0.511 | 0.521 | 1.50 |
+| `db_to_gain` | $`10^{x/20}`$ | 0.506 | 0.513 | 0.521 | |
+| `exp2m1` | $`2^x - 1`$ | 0.503 | 1.93 | | |
+| `log2` | $`\log_2\,x`$ | 0.504 | 0.548 | 0.515 | 0.812 |
+| `gain_to_db` | $`20\,\log_{10}\,x`$ | 0.506 | 1.62 | 0.514 | 0.633 |
+| `log2p1` | $`\log_2(1 + x)`$ | 0.507 | 1.88 | | |
+| `tanh` | $`\tanh\,x`$ | 0.507 | 0.500 | 0.613 | 1.33 |
+| `ln_cosh` | $`\ln\,\cosh\,x`$ | 0.512 | | | |
+
+- **2 つの形：** 1 つの数の関数は，呼んだ所にインラインで展開される．もう 1 つは，任意の長さのスライスをその場で書き換える関数で（`mutos_math::slices`），ループがベクトルで動く．どちらも同じ上界を守る．スライスの正弦と余弦を同時に求める関数は，結果を 2 つのスライスに書く．
+- 誤差の**二乗平均平方根**は，むらなく散らばった引数に対して，1 回の丸めと同じ $`1/\sqrt{12} \approx 0.289`$ ulp である．
+- **テーブルと多項式：** どの関数も，引数に近い数での値をテーブルから引き，残りのわずかな差を多項式で求める（Tang 1989，1990，Muller 2016）．
+  - べき乗は，テーブルの $`2^{i/128}`$ と，そこから半ステップ以内の差についての 4 項の多項式から求める．$`2^x - 1`$ は，小さい項を足す前に 1 を引く．
+  - 対数は，仮数 $`z`$ の 128 の区間のそれぞれについて，$`1/z`$ に近い，桁の少ない数 $`c`$ と，その対数を持つ．こうすると $`r = zc - 1`$ が正確に求まり，大きさは 0.0053 以下になる．$`\log_2(1 + r)`$ は 7 項の多項式で求める．1 を含む区間では $`c`$ を 1 とするので，0 に近い対数でも相対精度を保つ．
+  - 正弦と余弦は，1 回転の 128 分の 1 ごとの両方の値をテーブルから引き，残りの角度について 3 項の多項式を使って，加法定理で求める．位相を回転数で表すのは，そのときだけ還元が正確になるからである．正接は 2 つの商とする．
+  - $`\tanh\,x`$ は，$`n = \mathrm{e}^{2x} - 1`$ の $`n/(n + 2)`$ とする．$`\ln\,\cosh\,x`$ は，$`n = \mathrm{e}^x - 1`$ と $`c = \cosh\,x - 1 = n^2/(2(n + 1))`$ の $`\ln(1 + c)`$ とする．$`n`$ は double-double で求めるので，$`x`$ が小さくても桁を失わない．
+- **効く丸めは 1 回だけ：** 最も大きい 2 つの項を 1 つの積和で足し，その丸めで失った分をもう 1 つの積和で求める．ほかの項は，これらの数千分の 1 の大きさで，失った分のほうに足す．結果の大きさで丸めるのは，最後の足し算だけである．
+- **多項式**は，最大の誤差がほぼ最小のものを Lawson の方法（Rice と Usow 1968）で求め，係数を 1 つずつ順に丸める．多項式とテーブルは `scripts/math_tables.py` が書き出す．多項式そのものの誤差は 0.0003 ulp に届かない．
+- **上界**は，測定ではなく解析で求める．`scripts/math_bounds.py` が，各関数の演算を順にたどり，テーブルのすべての行について，それぞれの丸めが結果に及ぼす最悪の影響を足し合わせる．上の表の値は，その結果を切り上げたものである．
+- **端の扱い：** 極では無限大を，NaN には NaN を返す．べき乗は，結果が正規化数より小さいところでも，$`2^{-1074}`$ の倍数に 1 回だけ丸める．ほかの関数は，結果の大きさが $`2^{-900}`$ より小さいところで，誤差が 2 ulp か $`4 \times 2^{-1074}`$ まで大きくなりうる．結果がそこまで小さくなるのは，引数も同じくらい小さいときだけである．0 の符号は約束しない．
+- **テスト**は，2 つの形の両方について，定義域の全体，零点の近く，両端から取った約 400 万個の引数と，mpmath の値で，誤差が上界以内にあることを確かめる．二乗平均平方根が，1 回の丸めの値から 1 % 以内にあることも確かめる．真の値はプランの関数で求める．
+
+#### プランの関数
+
+- 初等関数を使うプランは，それを double-double で計算する（`mutos_math::elementary`）．$`2^x`$，$`2^x - 1`$，$`\log_2\,x`$，$`\log_2(1 + x)`$ と，$`x`$ 回転の余弦と正弦で，引数は binary64 と double-double の両方を取る．
 - 各関数は引数を正確に還元し，級数を double-double で Horner の方法で足す．$`2^x`$ は，$`f = x - \mathrm{round}(x)`$ の $`t = f\,\ln\,2`$ について，$`\mathrm{e}^t`$ をテイラー級数の $`t^{23}/23!`$ まで足す．$`2^x - 1`$ は，$`\lvert x\rvert \le 1/2`$ では同じ級数から最初の項を除いて足し，$`2^x`$ と 1 の打ち消しを避ける．$`\log_2\,x`$ は，$`x`$ の指数と，$`[1/\sqrt{2}, \sqrt{2}]`$ にとった仮数 $`m`$ の $`s = (m - 1)/(m + 1)`$ の $`2\,\mathrm{atanh}\,s`$ から求める．$`m - 1`$ は正確なので，1 に近い $`x`$ でも相対精度を保つ．余弦と正弦は，$`x`$ からそれに最も近い整数と 4 分の 1 回転の倍数を正確に引き，$`\pi/4`$ 以下の角度にする．
 - double-double の演算の誤差は，結果に対して次の上界以内にある．和は $`3u^2/(1 - 4u)`$（Joldes，Muller，Popescu 2017），積は $`5u^2/(1 + u)^2`$（Muller と Rideau 2022），binary64 との積と商は $`2u^2`$ と $`3u^2`$（Joldes，Muller，Popescu 2017），2 つの商は $`10u^2 + 2u^3`$（除数の最初の部分による商に，1 から除数の部分の商を引いたものを掛ける），平方根は $`6u^2`$ である．このため，各関数の double-double は真の値から $`u^2`$ の数十倍以内にある．1 回だけ丸めた binary64 の結果は，真の値が中点から自身の約 $`2^{-90}`$ 以内にある場合を除いて，真の値に最も近い binary64 になり，誤差は自身の $`\mu = u\,(1 + 2^{-40})`$ 以下である．正規化数より小さいところでは $`2^{-1074}`$ の個数として 1 回だけ丸め，誤差は $`2^{-1074}`$ 以下である．返す 0 はすべて +0 である．
 - テストは，5552 個の引数で関数を 300 ビットの mpmath と比べ（`scripts/elementary_references.py`），binary64 の結果がすべて真の値に最も近い binary64 であること，double-double の結果がすべて上界以内にあることを確かめる．特殊な点と，計算の形が切り替わる境目も確かめる．
-
 ### 2.10 余弦変換と STFT
 
 - DCT-II，DCT-IV，MDCT は，FFT（§2.8）に帰着させて計算する．$`n`$ サンプルのブロックの MDCT は，長さ $`n/4`$ の複素 FFT 1 回と，前後の回転で済む（Lincoln）．長さ $`2n`$ の FFT より，ずっと軽い．
@@ -488,6 +523,14 @@ IIR フィルター：
 - C.-P. Jeannerod, P. Kornerup, N. Louvet, J.-M. Muller, "Error Bounds on Complex Floating-Point Multiplication with an FMA," *Mathematics of Computation*, 86(304), 881–898, 2017. https://doi.org/10.1090/mcom/3123
 - M. Joldes, J.-M. Muller, V. Popescu, "Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic," *ACM Transactions on Mathematical Software*, 44(2), 2017. https://doi.org/10.1145/3121432
 - J.-M. Muller, L. Rideau, "Formalization of Double-Word Arithmetic, and Comments on 'Tight and Rigorous Error Bounds for Basic Building Blocks of Double-Word Arithmetic'," *ACM Transactions on Mathematical Software*, 48(1), 1–24, 2022. https://doi.org/10.1145/3484514
+
+初等関数：
+
+- P. T. P. Tang, "Table-Driven Implementation of the Exponential Function in IEEE Floating-Point Arithmetic," *ACM Transactions on Mathematical Software*, 15(2), 144–157, 1989. https://doi.org/10.1145/63522.214389
+- P. T. P. Tang, "Table-Driven Implementation of the Logarithm Function in IEEE Floating-Point Arithmetic," *ACM Transactions on Mathematical Software*, 16(4), 378–400, 1990. https://doi.org/10.1145/98267.98294
+- J.-M. Muller, *Elementary Functions: Algorithms and Implementation*, 3rd ed., Birkhäuser, 2016. https://doi.org/10.1007/978-1-4899-7983-4
+- J. R. Rice, K. H. Usow, "The Lawson Algorithm and Extensions," *Mathematics of Computation*, 22(101), 118–127, 1968. https://doi.org/10.1090/S0025-5718-1968-0232137-4
+- B. Gladman, V. Innocente, J. Mather, K. Ozaki, P. Zimmermann, "Accuracy of Mathematical Functions in Single, Double, Double Extended, and Quadruple Precision," 2026 年 8 月. https://members.loria.fr/PZimmermann/papers/accuracy.pdf
 
 余弦変換：
 

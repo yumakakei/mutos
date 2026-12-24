@@ -18,10 +18,10 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use common::{Random, allocations, within};
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::iir::design::{Kind, cookbook};
 use mutos_kernels::iir::{Filter, Flush, Nonfinite, Plan, Section, Structure};
 use mutos_kernels::level::Level;
+use mutos_math::dd::DoubleDouble;
 use properties::errors::Reference;
 use properties::filter::{BELOW, Responses, filter, form, from_states, reference, usual};
 

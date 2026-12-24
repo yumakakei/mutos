@@ -12,10 +12,14 @@
 # at hand may not: started by hand, on as many machines at once as it is told to
 # take.
 #
-# GitHub's Ubuntu runners are virtual machines on processors of a few kinds, of
+# GitHub's x86-64 runners are virtual machines on processors of a few kinds, of
 # AMD's and Intel's, with AVX-512 and without, and there is no asking for one: a
 # job gets whichever is free. So many jobs take one each. Those for AArch64 and
-# those of macOS are of a kind each, so that a few of them are enough.
+# those of macOS are of a kind each, so that a few of them are enough. The kernels
+# take the same time on every system, so that Ubuntu's machines tell of them; what
+# differs from one system to the next is its own library, whose functions
+# mutos-tools times beside MUTOS's (docs/ALGORITHMS.md §2.9), and a few machines
+# of Windows and of macOS tell of that.
 #
 #  - The plan job lists the machines, and the build jobs build the program for
 #    each system (ci/measure.sh). Given loops in assembler, they build the one
@@ -31,7 +35,9 @@
 
 name: Measure
 
-run-name: Measure on ${{ inputs.x86-64 }} + ${{ inputs.aarch64 }} + ${{ inputs.macos }} machines
+run-name: >-
+  Measure on ${{ inputs.x86-64 }} + ${{ inputs.aarch64 }} machines of Ubuntu, ${{ inputs.macos }} of macOS and
+  ${{ inputs.windows }} + ${{ inputs.windows-aarch64 }} of Windows
 
 on:
   workflow_dispatch:
@@ -45,6 +51,12 @@ on:
       macos:
         description: How many of macOS
         default: '2'
+      windows:
+        description: How many of x86-64 Windows
+        default: '0'
+      windows-aarch64:
+        description: How many of AArch64 Windows
+        default: '0'
       rounds:
         description: How many times the program runs on a machine
         default: '5'
@@ -55,7 +67,7 @@ on:
         description: How many samples a block has, or several such numbers with spaces between them
         default: '512'
       loops:
-        description: Loops in assembler to time instead of the parts, on machines of their architecture alone (ci/loops)
+        description: Loops in assembler to time instead of the parts, on Ubuntu or macOS of their architecture (ci/loops)
         default: ''
 
 permissions:
@@ -82,6 +94,8 @@ jobs:
           X86_64: ${{ inputs.x86-64 }}
           AARCH64: ${{ inputs.aarch64 }}
           MACOS: ${{ inputs.macos }}
+          WINDOWS: ${{ inputs.windows }}
+          WINDOWS_AARCH64: ${{ inputs.windows-aarch64 }}
           LOOPS: ${{ inputs.loops != '' }}
         run: |
           systems=() machines=()
@@ -98,8 +112,14 @@ jobs:
           add ubuntu-26.04 "$X86_64"
           add ubuntu-26.04-arm "$AARCH64"
           add xcode-27 "$MACOS"
+          add windows-2025-vs2026 "$WINDOWS"
+          add windows-11-vs2026-arm "$WINDOWS_AARCH64"
           if [[ $LOOPS == true ]] && ((10#$X86_64 > 0 && 10#$AARCH64 + 10#$MACOS > 0)); then
             echo "error: the loops are for one architecture, and so are the machines to be" >&2
+            exit 1
+          fi
+          if [[ $LOOPS == true ]] && ((10#$WINDOWS + 10#$WINDOWS_AARCH64 > 0)); then
+            echo "error: the program that times loops is for Ubuntu and macOS alone" >&2
             exit 1
           fi
           # A matrix has at least one job, and at most 256.
@@ -145,8 +165,8 @@ jobs:
           else
             bash ci/measure.sh build measured
           fi
-          # In a tar archive, which keeps it executable.
-          tar -czf measured.tar.gz measured
+          # In a tar archive, which keeps it executable. On Windows it is measured.exe.
+          tar -czf measured.tar.gz measured*
 
       - name: Keep the program
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -13,9 +13,9 @@
 //! conjugate, computed as its exact mirror, so that the pairs stay conjugate through every map
 //! after.
 
-use crate::dd::{Complex, DoubleDouble, LN_2, LOG2_10, LOG2_E, PI};
-use crate::elementary::{exp2_dd, exp2m1_dd, log2_dd};
 use crate::fft::turns::cos_sin_turns_dd;
+use mutos_math::dd::{Complex, DoubleDouble, LN_2, LOG2_10, LOG2_E, PI};
+use mutos_math::elementary::{exp2_dd, exp2m1_dd, log2_dd};
 
 use super::Error;
 

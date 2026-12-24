@@ -13,8 +13,8 @@
 
 use core::cmp::Ordering;
 
-use crate::dd::{Complex, DoubleDouble};
-use crate::elementary::cos_sin_2pi_dd;
+use mutos_math::dd::{Complex, DoubleDouble};
+use mutos_math::elementary::cos_sin_2pi_dd;
 
 use super::prototype::Prototype;
 use super::{Error, Section};
@@ -577,7 +577,7 @@ fn group(zeros: &Roots, poles: &Roots, gain: DoubleDouble) -> Result<Vec<Section
 #[cfg(test)]
 mod tests {
     use super::{Group, Nearest};
-    use crate::dd::{Complex, DoubleDouble};
+    use mutos_math::dd::{Complex, DoubleDouble};
 
     /// The search of every group for every pole that `Nearest` stands for: the nearest of the class,
     /// the first in order among equals, taken out.

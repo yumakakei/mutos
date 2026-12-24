@@ -15,11 +15,11 @@
 //! Every kernel that runs here has to give its caller's registers back (`set::run`).
 
 use super::{Down, Paths, Rows, Up, Windowed};
-use crate::dd::DoubleDouble;
 use crate::fft::{ComplexFft, RealFft};
 use crate::flush::{Flush, Nonfinite};
 use crate::level::Level;
 use crate::scratch::{Room, Scratch};
+use mutos_math::dd::DoubleDouble;
 
 const USUAL: Flush = Flush {
     below: f64::from_bits((1023 - 500) << 52),

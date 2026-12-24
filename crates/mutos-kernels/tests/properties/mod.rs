@@ -270,7 +270,7 @@ pub fn inverse_of_bins(
     }
     let real = |value: Wide| Wide {
         re: value.re,
-        im: mutos_kernels::dd::DoubleDouble::from_f64(0.0),
+        im: mutos_math::dd::DoubleDouble::from_f64(0.0),
     };
     (inverse(&spectrum).into_iter().map(real).collect(), norm(&taken))
 }

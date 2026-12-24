@@ -21,8 +21,8 @@ use std::collections::TryReserveError;
 
 use super::stages::times;
 use super::{ErrorBound, MU, TINY, U, mixed, raised, turns};
-use crate::dd::exact_f64;
 use crate::level::Level;
+use mutos_math::dd::exact_f64;
 
 /// Whether the transform of length n, of these `radices`, is taken by Bluestein's algorithm: where
 /// a radix is a prime above 7 and the count of operations of the algorithm, two transforms of

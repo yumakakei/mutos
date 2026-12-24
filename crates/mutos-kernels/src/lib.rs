@@ -22,19 +22,14 @@
 //! of blocks by a binary tree of fixed shape, which every mixer takes; [`fft`], the discrete Fourier
 //! transform of any length, complex and real; [`halfband`], resampling by powers of 2 through
 //! cascades of halfband stages, Kaiser-windowed and elliptic; [`iir`], IIR filters as cascades of
-//! second-order sections in three structures, with the cookbook's designs; [`elementary`], the
-//! elementary functions that plans take, in double-double; [`flush`], the rules for recursive
-//! states; [`level`], the levels of instruction set that plans are made for; and [`eft`] and
-//! [`dd`], the error-free transformations and the double-double arithmetic on which exact sums, the
-//! plans and the tests' references rest.
+//! second-order sections in three structures, with the cookbook's designs; [`flush`], the rules for
+//! recursive states; and [`level`], the levels of instruction set that plans are made for. The plans
+//! take their elementary functions and their double-double arithmetic from [`mutos_math`].
 #![deny(unsafe_code)]
 
 mod aligned;
 #[expect(unsafe_code, reason = "kernels in assembly and their calls")]
 mod arch;
-pub mod dd;
-pub mod eft;
-pub mod elementary;
 pub mod fft;
 pub mod flush;
 pub mod halfband;

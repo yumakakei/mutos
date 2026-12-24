@@ -27,6 +27,8 @@ English | [日本語](README.ja.md)
 
 Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the computational parts that nodes share, is under way. MUTOS makes no sound yet.
 
+`mutos-math` holds the elementary functions: sines, powers, logarithms, tanh and the like. Each errs by at most a little more than half a unit in the last place, the least that a rounding can, where those of the systems' own libraries err by up to several.
+
 `mutos-kernels` has four parts so far:
 
 - **Summation:** over a tree of a fixed shape, which every mixer uses.
@@ -38,10 +40,11 @@ Each has a bound on its error, is tested to stay within it, and is fuzzed with l
 
 Kernels in assembly are chosen at run time to suit the processor. The stages of halfbands and the IIR filters have them for AVX2, AVX-512 and NEON, and the Fourier transform for AVX2 and AVX-512. Which forms are added is decided by `mutos-tools bench`, which times the parts at each level of instruction set.
 
-The other 17 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
+Apart from `mutos-tools`, the other 16 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |
+| `mutos-math` | The elementary functions of signals and of plans, on which all others rest | M1 |
 | `mutos-kernels` | The shared computational parts: the FFT, convolution, sample-rate conversion, filters and the like, in portable Rust and in assembly | M1 |
 | `mutos-graph` | The graph: nodes, typed ports and edges, channel layouts, the checks of types and of cycles, delay compensation | M2, M3 |
 | `mutos-timeline` | The timeline: lanes, time in beats and in seconds as rational numbers, the tempo map | M2 |

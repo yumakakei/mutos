@@ -22,9 +22,9 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch;
-use crate::dd::DoubleDouble;
-use crate::elementary::cos_sin_2pi_dd;
 use crate::level::Level;
+use mutos_math::dd::DoubleDouble;
+use mutos_math::elementary::cos_sin_2pi_dd;
 
 mod blocks;
 pub mod design;
@@ -430,7 +430,7 @@ impl Plan {
             bound = bound.mul_add(most, error * size);
             size *= most;
         }
-        let count = crate::dd::exact_f64(u64::try_from(self.sections.len()).unwrap_or(0));
+        let count = mutos_math::dd::exact_f64(u64::try_from(self.sections.len()).unwrap_or(0));
         let bound = (20.0 * U2 * count).mul_add(size, bound) * (1.0 + f64::from_bits((1023 - 40) << 52));
         (product, bound)
     }

@@ -17,7 +17,8 @@
 #
 # A target is one part of MUTOS given what libFuzzer makes up, and held to the
 # property of that part that its crate's tests check as well
-# (crates/mutos-kernels/tests/properties/). The lints are the workspace's.
+# (crates/mutos-kernels/tests/properties/, crates/mutos-math/tests/properties/).
+# The lints are the workspace's.
 
 [package]
 name = "mutos-fuzz"
@@ -36,6 +37,7 @@ members = ["."]
 
 [dependencies]
 mutos-kernels = { path = "../../crates/mutos-kernels" }
+mutos-math = { path = "../../crates/mutos-math" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
@@ -55,6 +57,13 @@ bench = false
 [[bin]]
 name = "halfband"
 path = "fuzz_targets/halfband.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "math"
+path = "fuzz_targets/math.rs"
 test = false
 doc = false
 bench = false

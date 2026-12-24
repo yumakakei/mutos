@@ -8,9 +8,9 @@
 
 //! Double-double arithmetic: a number held as the unevaluated sum `hi + lo` of two binary64, `hi`
 //! the sum rounded to nearest and `lo` what that rounding left, about 106 bits in all. Plans use it
-//! where binary64 would round too much while they are made (the twiddles of the FFT, the
-//! elementary functions of [`crate::elementary`], the designs of [`crate::halfband`]), and the
-//! tests use it for references that binary64 can be measured against.
+//! where binary64 would round too much while they are made (the twiddles of the FFT, the designs of
+//! filters, through the elementary functions of [`crate::elementary`]), and the tests use it for
+//! references that binary64 can be measured against.
 //!
 //! Each operation is within a bound of its exact result relatively, u = 2⁻⁵³, as long as nothing
 //! overflows or underflows. The sum of two double-doubles is within 3u²/(1 − 4u) (`+`, Algorithm 6

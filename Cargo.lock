@@ -29,6 +29,13 @@ version = "0.1.0"
 [[package]]
 name = "mutos-kernels"
 version = "0.1.0"
+dependencies = [
+ "mutos-math",
+]
+
+[[package]]
+name = "mutos-math"
+version = "0.1.0"
 
 [[package]]
 name = "mutos-media"
@@ -75,4 +82,5 @@ name = "mutos-tools"
 version = "0.1.0"
 dependencies = [
  "mutos-kernels",
+ "mutos-math",
 ]

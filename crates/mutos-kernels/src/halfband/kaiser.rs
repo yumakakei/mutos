@@ -13,10 +13,10 @@
 
 use core::f64::consts::{LOG2_10, TAU};
 
-use crate::dd::{DoubleDouble, FRAC_1_PI, exact_f64};
-use crate::eft::two_sum;
-use crate::elementary::{cos_sin_2pi_dd, cos_sin_quarter_pi_dd, cos2pi, exp2, log2, rounded};
 use crate::fft::turns::cos_sin_turns_dd;
+use mutos_math::dd::{DoubleDouble, FRAC_1_PI, exact_f64};
+use mutos_math::eft::two_sum;
+use mutos_math::elementary::{cos_sin_2pi_dd, cos_sin_quarter_pi_dd, cos2pi, exp2, log2, rounded};
 
 use super::Error;
 
@@ -355,13 +355,13 @@ pub fn response_dd(taps: &[f64], turns: f64) -> (DoubleDouble, DoubleDouble) {
     let mut sum = DoubleDouble::from_f64(taps[0]);
     for (k, &h) in (1_u64..).zip(&taps[1..]) {
         if h != 0.0 {
-            let (hi, lo) = crate::eft::two_product(exact_f64(k), turns);
+            let (hi, lo) = mutos_math::eft::two_product(exact_f64(k), turns);
             let cosine = cos_sin_2pi_dd(DoubleDouble { hi, lo }).0;
             sum = sum + cosine.mul_f64(2.0 * h);
         }
     }
     let half = exact_f64(u64::try_from(last).expect("a count of taps below 2^64"));
-    let (hi, lo) = crate::eft::two_product(half, turns);
+    let (hi, lo) = mutos_math::eft::two_product(half, turns);
     let (cosine, sine) = cos_sin_2pi_dd(DoubleDouble { hi, lo });
     (sum * cosine, -(sum * sine))
 }

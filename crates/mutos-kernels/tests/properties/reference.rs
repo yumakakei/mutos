@@ -11,9 +11,9 @@
 //! of unity that `fft::turns` computes in double-double, and the plain sum of the whole transform
 //! that checks the recursion. They err by some 2⁻¹⁰⁰ of the transform, below what binary64 can show.
 
-use mutos_kernels::dd::DoubleDouble;
 use mutos_kernels::fft::Complex;
 use mutos_kernels::fft::turns::cos_sin_turns_dd;
+use mutos_math::dd::DoubleDouble;
 
 /// The magnitude below which [`Reference::transform`] scales its numbers up, 2⁻⁹⁰⁰, and by how much, 2⁶⁰⁰.
 const SMALL: f64 = f64::from_bits((1023 - 900) << 52);

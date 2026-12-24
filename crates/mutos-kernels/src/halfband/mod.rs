@@ -27,8 +27,8 @@ use std::collections::TryReserveError;
 use std::fmt;
 
 use crate::arch;
-use crate::dd::{DoubleDouble, exact_f64};
 use crate::level::Level;
+use mutos_math::dd::{DoubleDouble, exact_f64};
 
 pub mod elliptic;
 pub mod kaiser;

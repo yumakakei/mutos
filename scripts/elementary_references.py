@@ -6,16 +6,18 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 
-"""Write the references of the elementary functions that the plans take.
+"""Write the references of the elementary functions, those that the plans take and those of signals.
 
     python3 scripts/elementary_references.py
 
-For exp2, exp2m1, log2, log2p1, sin2pi and cos2pi of mutos_kernels::elementary, at special points (the ends of each
-function's range, the edges of binary64's normal and subnormal numbers, the points where a function's reduction changes
-its form) and at points that SplitMix64 draws over each function's domain and over the binades of its small and large
-arguments, the exact value by mpmath at 300 bits from the exact binary64 argument: 2^x, 2^x - 1 through expm1 of x ln 2,
-log2 x, log2(1 + x) through log1p, and sin 2 pi x and cos 2 pi x through sinpi and cospi of 2x, which reduce the exact
-argument. It writes crates/mutos-kernels/tests/data/elementary.txt: for each a line with the function's name, the
+For exp2, exp2m1, log2, log2p1, sin2pi and cos2pi of mutos_math::elementary, which are functions of signals too, and for
+the other functions of signals, exp, db_to_gain, gain_to_db, tanpi, tanh and ln_cosh, at special points (the ends of
+each function's range, the edges of binary64's normal and subnormal numbers, the points where a function's reduction
+changes its form) and at points that SplitMix64 draws over each function's domain and over the binades of its small and
+large arguments, the exact value by mpmath at 300 bits from the exact binary64 argument: 2^x and the other powers, 2^x -
+1 through expm1 of x ln 2, the logarithms, log2(1 + x) through log1p, sin 2 pi x, cos 2 pi x and tan pi x through sinpi
+and cospi, which reduce the exact argument, and tanh x and ln cosh x through expm1. It writes
+crates/mutos-math/tests/data/elementary.txt: for each a line with the function's name, the
 argument, the value as a double-double (the binary64 nearest to it and the one nearest to the rest; the value itself
 where it is infinite or NaN), and a flag, 1 where the value lies within 2^-90 of itself of a midpoint between two
 binary64, where the binary64 that a double-double rounds to may be either; every binary64 in hexadecimal.
@@ -31,7 +33,7 @@ import mpmath
 mpmath.mp.prec = 300
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "crates" / "mutos-kernels" / "tests" / "data" / "elementary.txt"
+OUTPUT = ROOT / "crates" / "mutos-math" / "tests" / "data" / "elementary.txt"
 MASK = (1 << 64) - 1
 TINY = 2.0**-1074
 NEAR = mpmath.mpf(2) ** -90
@@ -137,6 +139,41 @@ def cos2pi(x: float) -> mpmath.mpf:
     return mpmath.cospi(2 * mpmath.mpf(x))
 
 
+def exp(x: float) -> mpmath.mpf:
+    """e^x."""
+    return mpmath.exp(mpmath.mpf(x))
+
+
+def db_to_gain(x: float) -> mpmath.mpf:
+    """10^(x/20)."""
+    return mpmath.power(10, mpmath.mpf(x) / 20)
+
+
+def gain_to_db(x: float) -> mpmath.mpf:
+    """20 log10 x."""
+    return 20 * mpmath.log(mpmath.mpf(x)) / mpmath.log(10)
+
+
+def tanpi(x: float) -> mpmath.mpf:
+    """tan pi x, from the exact argument."""
+    return mpmath.sinpi(mpmath.mpf(x)) / mpmath.cospi(mpmath.mpf(x))
+
+
+def tanh(x: float) -> mpmath.mpf:
+    """tanh x, through expm1 of 2|x|."""
+    n = mpmath.expm1(2 * mpmath.mpf(min(abs(x), 1000.0)))
+    return mpmath.sign(x) * n / (n + 2)
+
+
+def ln_cosh(x: float) -> mpmath.mpf:
+    """ln cosh x, through expm1 of |x|, or for a large one |x| - ln 2, which it is within e^(-2|x|)."""
+    a = mpmath.mpf(abs(x))
+    if a > 1000:
+        return a - mpmath.log(2)
+    n = mpmath.expm1(a)
+    return mpmath.log1p(n**2 / (2 * (n + 1)))
+
+
 def around(points: list[float]) -> list[float]:
     """Each point and the binary64 on each side of it."""
     out = []
@@ -194,6 +231,44 @@ def turn_points(randoms: Iterator[int]) -> list[float]:
     return out
 
 
+def exp_points(randoms: Iterator[int]) -> list[float]:
+    """exp's: around 0, half a step of its table, its ends and the edge of the normal numbers, and drawn ones."""
+    out = around([0.0, math.log(2) / 256, 1.0, -1.0, 708.0, -708.0, 709.782712893384, -708.3964185322641, -745.13])
+    out += [2.0**-53, -(2.0**-54), 1e-300, TINY, -TINY, 709.0, -744.0, 0.1, 10.0]
+    out += [uniform(randoms, -745.0, 709.7) for _ in range(300)]
+    out += [uniform(randoms, -1.0, 1.0) for _ in range(300)]
+    out += [binades(randoms, -1074, -1) for _ in range(100)]
+    return out
+
+
+def db_to_gain_points(randoms: Iterator[int]) -> list[float]:
+    """db_to_gain's: around 0 and a mixer's levels, its ends and the edge of the normal numbers, and drawn ones."""
+    out = around([0.0, 20.0, -20.0, 6.0, -6.0, -120.0, 6150.0, -6150.0, 6165.095, -6153.0, -6472.0, -200.0])
+    out += [2.0**-50, 1e-300, TINY, -TINY]
+    out += [uniform(randoms, -6472.0, 6165.0) for _ in range(300)]
+    out += [uniform(randoms, -120.0, 24.0) for _ in range(300)]
+    out += [binades(randoms, -1074, 3) for _ in range(100)]
+    return out
+
+
+def tanpi_points(randoms: Iterator[int]) -> list[float]:
+    """tanpi's: sin2pi's, and beside its poles, without the poles."""
+    out = [x for x in turn_points(randoms) if abs(x) < 2.0**51]
+    out += [0.5 + binades(randoms, -53, -4) for _ in range(100)]
+    return [x for x in out if (x - math.floor(x)) != 0.5]
+
+
+def hyperbolic_points(randoms: Iterator[int]) -> list[float]:
+    """tanh's and ln_cosh's: around 0, half a step of the table of exponentials, and where they become 1 and a straight
+    line, and drawn ones."""
+    out = around([0.0, math.log(2) / 256, math.log(2) / 512, 0.35, 1.0, -1.0, 18.7, 19.0625, 22.0, -22.0])
+    out += [TINY, -TINY, 1e-300, 2.0**-900, 2.0**-480, 2.0**-30, 1e-8, 100.0, -1e4, 1e300, -1.7976931348623157e308]
+    out += [uniform(randoms, -1.0, 1.0) for _ in range(300)]
+    out += [uniform(randoms, -25.0, 25.0) for _ in range(300)]
+    out += [binades(randoms, -1074, -1) for _ in range(200)]
+    return out
+
+
 FUNCTIONS: list[tuple[str, Callable[[float], mpmath.mpf], Callable[[Iterator[int]], list[float]], int]] = [
     ("exp2", exp2, exp2_points, 1),
     ("exp2m1", exp2m1, exp2m1_points, 2),
@@ -201,6 +276,12 @@ FUNCTIONS: list[tuple[str, Callable[[float], mpmath.mpf], Callable[[Iterator[int
     ("log2p1", log2p1, log2p1_points, 4),
     ("sin2pi", sin2pi, turn_points, 5),
     ("cos2pi", cos2pi, turn_points, 6),
+    ("exp", exp, exp_points, 7),
+    ("db_to_gain", db_to_gain, db_to_gain_points, 8),
+    ("gain_to_db", gain_to_db, log2_points, 9),
+    ("tanpi", tanpi, tanpi_points, 10),
+    ("tanh", tanh, hyperbolic_points, 11),
+    ("ln_cosh", ln_cosh, hyperbolic_points, 12),
 ]
 
 

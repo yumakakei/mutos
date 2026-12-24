@@ -16,7 +16,7 @@
 # any machine at hand: the kernels in assembly and the portable forms beside one
 # another in one program, that of the dist profile, as it is distributed.
 #
-# `build` builds mutos-tools and copies it to PROGRAM.
+# `build` builds mutos-tools and copies it to PROGRAM, on Windows to PROGRAM.exe.
 #
 # `loops` builds a program at PROGRAM that times the loops in assembler of FILE
 # instead, on x86-64 under Linux and on AArch64 under Linux and macOS (ci/loops,
@@ -31,14 +31,24 @@
 # of L samples in RESULTS/L/round-N.json. Within a round the lengths, the parts
 # and the levels take turns, so that a moment when the machine did something else
 # reaches each of them alike, and each round is a run of its own, whose memory
-# the system places anew. It stays on one core where the system lets a program
-# choose, which macOS does not.
+# the system places anew. It stays on one core under Linux, whose taskset holds
+# it there; macOS lets no program choose, and Windows has no such tool in its
+# shell.
 # scripts/measure_summary.py makes tables of the results.
 set -euo pipefail
 
+# What the names of programs end in: .exe on Windows, whose shell here is Git's.
+suffix() {
+    case $(uname -s) in
+    MINGW* | MSYS*) echo .exe ;;
+    esac
+}
+
 build() {
+    local suffix
+    suffix=$(suffix)
     cargo build --locked --profile dist --package mutos-tools
-    cp target/dist/mutos-tools "$1"
+    cp "target/dist/mutos-tools$suffix" "$1$suffix"
 }
 
 loops() {
@@ -46,17 +56,23 @@ loops() {
         -o "$1" ci/loops/main.rs
 }
 
-# The processor's name, as the system gives it.
+# The processor's name, as the system gives it, and on Windows the system's too,
+# so that its times stand apart from those of the same processor under Linux.
 processor() {
-    if [[ $(uname -s) == Darwin ]]; then
-        sysctl -n machdep.cpu.brand_string
-    else
-        LC_ALL=C lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1
-    fi
+    case $(uname -s) in
+    Darwin) sysctl -n machdep.cpu.brand_string ;;
+    MINGW* | MSYS*)
+        # The shell would take /v for a path, but not //v, which it hands on as /v.
+        reg query 'HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0' //v ProcessorNameString |
+            tr -d '\r' | sed -n 's/^.*REG_SZ[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1, Windows/p'
+        ;;
+    *) LC_ALL=C lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1 ;;
+    esac
 }
 
 run() {
-    local program=$1 results=$2 rounds=$3 filter=${4:-} round number
+    local program results=$2 rounds=$3 filter=${4:-} round number
+    program=$1$(suffix)
     local pin=() lengths=()
     read -r -a lengths <<< "${5:-512}"
     for number in "$rounds" "${lengths[@]}"; do
