@@ -25,7 +25,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 現状
 
-計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初の段階を進めています．まだ音は出ません．
+計画（[docs/DESIGN.ja.md](docs/DESIGN.ja.md) §14）のマイルストーン M1，ノードが共有する計算部品の最初のものがそろいました．いまは，マイルストーン M2 のグラフ，タイムライン，プロジェクトファイルを作っています．まだ音は出ません．
 
 `mutos-math` には，正弦，べき乗，対数，tanh などの初等関数が入りました．誤差は最後の桁の単位の半分をわずかに超えるだけで，1 回の丸めで避けられない分とほぼ等しい大きさです．システムのライブラリの関数には，単位の数倍になるものがあります．
 
@@ -40,7 +40,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 アセンブリのカーネルは，プロセッサーに合わせて実行時に選びます．初等関数，ハーフバンドの段，IIR フィルターには AVX2，AVX-512，NEON 向けが，フーリエ変換には AVX2 と AVX-512 向けがあります．どの形を加えるかは，部品の時間を命令セットのレベルごとに測る `mutos-tools bench` で決めます．
 
-`mutos-tools` を除く 16 個のクレートはまだ空です．その周りに，lint とツールチェーンの設定と，Windows，Ubuntu（どちらも x86-64 と AArch64），macOS での CI があります．
+`mutos-timeline` は，拍と秒の位置を正確な分数で持ちます．テンポマップは，一定のテンポ，直線で変わるテンポ，自由に描いた曲線に沿って変わるテンポのどれでも，拍と秒を相互に変換します．レーンはこれから作ります．
+
+`mutos-tools` を除く 15 個のクレートはまだ空です．その周りに，lint とツールチェーンの設定と，Windows，Ubuntu（どちらも x86-64 と AArch64），macOS での CI があります．
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
@@ -96,6 +98,16 @@ bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 ```
 
 `ci/fuzz.sh` は，x86-64 の Linux で，`fuzz/libfuzzer` の各ターゲットを，指定した秒数ずつ libFuzzer でファズし，増えたコーパスと失敗した入力を，指定したフォルダに残します．`setup` は，このスクリプトが固定している nightly の Rust と cargo-fuzz を，rustup を通して入れます．`bash ci/python.sh` は，mpmath で定数を導き，テストの参照を書く `scripts/` のスクリプトを，ruff で検査します．手動で起動するワークフロー `measure.yml` は，GitHub のランナーの x86-64 と AArch64 のプロセッサーの上で，`mutos-kernels` の共有の部品の時間を，命令セットのレベルごとに測ります（`ci/measure.sh`）．アセンブラーのループを渡すと，代わりにそれを測ります．カーネルを書く前に，取りうる形を比べるために使います（`ci/loops/`）．
+
+```bash
+bash ci/kani.sh setup
+```
+
+```bash
+bash ci/kani.sh
+```
+
+`ci/kani.sh` は，x86-64 の Linux で [Kani](https://github.com/model-checking/kani) を使い，整数の計算があふれもパニックもしないことを，それぞれの証明が対象とするすべての入力について証明します．`setup` は，固定したバージョンの Kani と，それが使う Rust を，rustup を通して入れます．
 
 ## 脆弱性の報告
 

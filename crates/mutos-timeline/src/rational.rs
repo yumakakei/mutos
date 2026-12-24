@@ -18,6 +18,9 @@ use std::fmt;
 
 use mutos_math::dd::DoubleDouble;
 
+#[cfg(kani)]
+mod proofs;
+
 /// The largest numerator and denominator, 2⁶³ − 1.
 const LIMIT: u64 = i64::MAX.unsigned_abs();
 
@@ -165,8 +168,19 @@ impl Rational {
     }
 }
 
+/// The integer nearest to a double-double, the larger one of two as near, and what the number has beyond it, from −1/2 to
+/// 1/2 and within 2⁻⁵⁴; none where the number is not finite, or the integer has no 64 bits.
+pub(crate) fn rounded(x: DoubleDouble) -> Option<(i64, f64)> {
+    /// The digits behind the binary point that count.
+    const DIGITS: i32 = 62;
+    let units = units(x, DIGITS)?;
+    let whole = (units + (1 << (DIGITS - 1))) >> DIGITS;
+    let rest = quotient(units - (whole << DIGITS), 1 << DIGITS);
+    Some((i64::try_from(whole).ok()?, rest.to_f64()))
+}
+
 /// The quotient of two integers, the second above 0, within 2⁻¹⁰² of itself.
-pub(crate) fn quotient(numerator: i128, denominator: i128) -> DoubleDouble {
+fn quotient(numerator: i128, denominator: i128) -> DoubleDouble {
     let size = leading(numerator.unsigned_abs()) / leading(denominator.unsigned_abs());
     if numerator < 0 { -size } else { size }
 }
@@ -185,7 +199,7 @@ fn exponent(x: f64) -> i32 {
 
 /// A double-double in units of 2⁻ᵏ, each of its parts rounded towards 0; none where a part has 2¹²⁶ of them or more, or is
 /// not finite.
-pub(crate) fn units(x: DoubleDouble, k: i32) -> Option<i128> {
+fn units(x: DoubleDouble, k: i32) -> Option<i128> {
     let part = |x: f64| {
         if x == 0.0 {
             return Some(0);
@@ -215,11 +229,39 @@ fn nearest(p: u128, q: u128, limit: u64) -> Option<(u64, u64)> {
     if q == 0 || p.div_ceil(q) > limit {
         return None;
     }
-    // The last two convergents, numerators and denominators, and what is left of the continued fraction as a quotient.
-    let (mut before, mut last) = ([0, 1], [1, 0]);
-    let (mut rest, mut unit) = (p, q);
-    while unit != 0 {
-        let (whole, next) = (rest / unit, rest % unit);
+    let mut search = Search {
+        before: [0, 1],
+        last: [1, 0],
+        rest: p,
+        unit: q,
+    };
+    while search.unit != 0 {
+        search.step(limit);
+    }
+    let [numerator, denominator] = search.last.map(|part| u64::try_from(part).ok());
+    Some((numerator?, denominator?))
+}
+
+/// The way to the nearest fraction: the last two convergents, each with its numerator and its denominator, and what is left
+/// of the continued fraction as the quotient of `rest` and `unit`, which is 0 at the end.
+#[derive(Clone, Copy, Debug)]
+struct Search {
+    before: [u128; 2],
+    last: [u128; 2],
+    rest: u128,
+    unit: u128,
+}
+
+impl Search {
+    /// Goes on by one term of the continued fraction.
+    fn step(&mut self, limit: u128) {
+        self.take(self.rest / self.unit, self.rest % self.unit, limit);
+    }
+
+    /// Goes on to the next convergent by a term `whole`, after which `next` is left; where that convergent has no room within
+    /// the limit, to the nearest fraction, which is the end.
+    fn take(&mut self, whole: u128, next: u128, limit: u128) {
+        let Self { before, last, unit, .. } = *self;
         let on = |times: u128| [0, 1].map(|part| times * last[part] + before[part]);
         // How often the last convergent may be added to the one before it within the limit.
         let most = [0, 1]
@@ -227,25 +269,28 @@ fn nearest(p: u128, q: u128, limit: u64) -> Option<(u64, u64)> {
             .filter_map(|part| (limit - before[part]).checked_div(last[part]))
             .min()
             .unwrap_or(0);
-        if whole > most {
-            // With t = whole + next/unit, h/k the last convergent and k′ the denominator of the one before it, h/k lies
-            // 1/(k(tk + k′)) from p/q, and the fraction on the way (t − most)/((most·k + k′)(tk + k′)): this one is nearer
-            // where t < 2·most + k′/k, and k′/k is at most 1.
-            let nearer = match whole.cmp(&(2 * most)) {
-                Ordering::Less => true,
-                Ordering::Greater => false,
-                Ordering::Equal => product(next, last[1]) < product(unit, before[1]),
+        if whole <= most {
+            *self = Self {
+                before: last,
+                last: on(whole),
+                rest: unit,
+                unit: next,
             };
-            if nearer {
-                last = on(most);
-            }
-            break;
+            return;
         }
-        (before, last) = (last, on(whole));
-        (rest, unit) = (unit, next);
+        // With t = whole + next/unit, h/k the last convergent and k′ the denominator of the one before it, h/k lies
+        // 1/(k(tk + k′)) from p/q, and the fraction on the way (t − most)/((most·k + k′)(tk + k′)): this one is nearer
+        // where t < 2·most + k′/k, and k′/k is at most 1.
+        let nearer = match whole.cmp(&(2 * most)) {
+            Ordering::Less => true,
+            Ordering::Greater => false,
+            Ordering::Equal => product(next, last[1]) < product(unit, before[1]),
+        };
+        if nearer {
+            self.last = on(most);
+        }
+        self.unit = 0;
     }
-    let [numerator, denominator] = last.map(|part| u64::try_from(part).ok());
-    Some((numerator?, denominator?))
 }
 
 /// x·y, y below 2⁶⁴, as its bits from the 64th on and those below.

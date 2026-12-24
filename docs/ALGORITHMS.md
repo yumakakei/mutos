@@ -582,6 +582,7 @@ These are the laws by which Friberg and Sundberg (1999) described runners who co
 
 - Beats and seconds are fractions whose numerators and denominators have 63 bits (DESIGN §4). What has no room among them is rounded to the nearest one that has, by its continued fraction (DLMF §1.12): the nearest is the last convergent that has room, or the largest of the fractions on the way to the next one. Which of the two is nearer is told exactly, in integers.
 - **A simple fraction comes back.** The beat that is computed for a second is rounded to the nearest fraction. Every other fraction lies at least $`2^{-63}/q`$ away from one with the denominator $`q`$, which is far more than what the computation errs by. The second on which a simple beat falls therefore leads back to that beat exactly.
+- **Proved:** for all fractions and all double-doubles that there are, nothing of this overflows or panics, by Kani (DESIGN §13.4). A step of the search for the nearest fraction is proved for limits of 8 bits, as solvers take too long with more; the tests go on from there.
 - **The tests** hold the seconds, the beats and the tempi to what is promised here on 55 maps, by the closed form in mpmath, and any fractions, metres and maps to weaker bounds, by another quadrature.
 
 ## 3. Sources

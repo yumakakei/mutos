@@ -16,7 +16,7 @@
 use mutos_math::dd::DoubleDouble;
 
 use crate::Rational;
-use crate::rational::{quotient, units};
+use crate::rational::rounded;
 
 /// A base of time: positions on the timeline, from its origin on or before it, and lengths of it.
 macro_rules! base {
@@ -103,17 +103,11 @@ impl Seconds<DoubleDouble> {
     /// seconds err by. None where the rate is not above 0, or the sample has no number of 64 bits.
     #[must_use]
     pub fn sample(self, rate: Rational) -> Option<SamplePosition> {
-        /// The digits behind the binary point with which a place is taken apart.
-        const DIGITS: i32 = 62;
         if rate <= Rational::ZERO {
             return None;
         }
-        let place = units(self.0 * rate.to_double_double(), DIGITS)?;
-        let index = (place + (1 << (DIGITS - 1))) >> DIGITS;
-        Some(SamplePosition {
-            index: i64::try_from(index).ok()?,
-            offset: quotient(place - (index << DIGITS), 1 << DIGITS).to_f64(),
-        })
+        let (index, offset) = rounded(self.0 * rate.to_double_double())?;
+        Some(SamplePosition { index, offset })
     }
 }
 

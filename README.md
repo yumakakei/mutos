@@ -25,7 +25,7 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-Milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), the first of the computational parts that nodes share, is under way. MUTOS makes no sound yet.
+The first of the computational parts that nodes share, milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), are in place. Milestone M2, the graph, the timeline and the project files, is under way. MUTOS makes no sound yet.
 
 `mutos-math` holds the elementary functions: sines, powers, logarithms, tanh and the like. Each errs by at most a little more than half a unit in the last place, the least that a rounding can, where those of the systems' own libraries err by up to several.
 
@@ -40,7 +40,9 @@ Each has a bound on its error, is tested to stay within it, and is fuzzed with l
 
 Kernels in assembly are chosen at run time to suit the processor. The elementary functions, the stages of halfbands and the IIR filters have them for AVX2, AVX-512 and NEON, and the Fourier transform for AVX2 and AVX-512. Which forms are added is decided by `mutos-tools bench`, which times the parts at each level of instruction set.
 
-Apart from `mutos-tools`, the other 16 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
+`mutos-timeline` holds positions as exact fractions of beats and of seconds. Its tempo map leads from beats to seconds and back, along tempi that stay, change in straight lines or follow any curve that is drawn. Its lanes are to follow.
+
+Apart from `mutos-tools`, the other 15 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |
@@ -96,6 +98,16 @@ bash ci/fuzz.sh 60 fuzz-run/corpora fuzz-run/crashes
 ```
 
 `ci/fuzz.sh` fuzzes each target of `fuzz/libfuzzer` with libFuzzer for the seconds given, on x86-64 Linux, and keeps the corpora that it grows and the inputs that fail in the folders given. `setup` installs, through rustup, the nightly Rust and the cargo-fuzz that it pins. `bash ci/python.sh` checks the scripts of `scripts/`, which derive constants and write the references of the tests with mpmath, with ruff. The workflow `measure.yml`, started by hand, times the shared parts of `mutos-kernels` at every level of instruction set on the processors of GitHub's runners, of x86-64 and of AArch64 (`ci/measure.sh`). Given loops in assembler, it times these instead, by which the forms that a kernel could take are compared before one is written (`ci/loops/`).
+
+```bash
+bash ci/kani.sh setup
+```
+
+```bash
+bash ci/kani.sh
+```
+
+`ci/kani.sh` proves with [Kani](https://github.com/model-checking/kani), on x86-64 Linux, that computations in integers neither overflow nor panic, for every input that their proofs name. `setup` installs the pinned Kani, and through rustup the Rust that it is built against.
 
 ## Reporting a vulnerability
 
