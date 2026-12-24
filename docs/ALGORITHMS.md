@@ -36,7 +36,7 @@ It assumes every principle of [docs/DESIGN.md](DESIGN.md): principle 5 (no const
 
 ## 2. The parts
 
-The parts of §2.1, §2.3 and §2.7 to §2.9 are in the code, and state the bounds of their errors here. The others are designs. Each gets its bounds in its section when it is made.
+The parts of §2.1, §2.3, §2.7 to §2.9 and §2.20 are in the code, and state the bounds of their errors here. The others are designs. Each gets its bounds in its section when it is made.
 
 ### 2.1 Resampling by powers of 2: multistage halfband filters
 
@@ -518,6 +518,72 @@ The scene (DESIGN §2.4) is rendered for loudspeakers at any places and for head
 - The axes of Ambisonics (x to the front, y to the left) differ from those of MUTOS (DESIGN §2.4). The encoder converts between them, and nothing else sees them.
 - The tests compare with the renderer of ITU-R BS.2127, through its implementations by the EBU, which are used in the CI alone.
 
+### 2.20 The time of a tempo curve
+
+The tempo map (DESIGN §4.2) tells on which second a beat falls, and which beat falls on a second. For a curve, that takes an integral.
+
+With $`t`$ from 0 to 1, $`x(t)`$ is the part of the segment that has passed, and $`y(t)`$ the tempo there in beats a minute. Both are cubic polynomials. Up to $`t`$, a segment of $`n`$ beats takes
+
+```math
+S(t) = 60\,n \int_0^t \frac{x'(\tau)}{y(\tau)}\,\mathrm{d}\tau
+```
+
+seconds. For a beat, $`t`$ comes from solving $`x(t) = u`$, with $`u`$ the beat's part of the segment. For a second, it comes from solving $`S(t) = s`$. Both are solved by Newton's method, and by halves wherever a step of it would leave the interval in which the solution lies.
+
+**The integral is taken by quadrature, not in closed form.** The closed form is a sum of logarithms over the roots of $`y`$, whose terms cancel where roots lie close together or far away. Quadrature adds up terms of which none is below 0, and serves every shape alike. The tests take the closed form as their reference, with 6000 bits.
+
+#### The quadrature
+
+- **Pieces:** the curve is cut into pieces, and each is integrated by the rule of Gauss and Legendre with 24 nodes, in double-double.
+- **How short a piece has to be:** in the complex plane, the disc around the middle of the piece with a radius of $`17/8`$ of its half length is taken. On it, $`y`$ may differ from its value in the middle by at most half of that. A piece on which it differs by more is cut in halves.
+- **Usual curves** take from 1 to 6 pieces. One that all but stops takes more, some 150 where it comes down to $`10^{-7}`$ beats a minute.
+
+What a rule of $`N`$ nodes leaves out is bounded whatever the curve:
+
+- The rule is exact for polynomials up to degree $`2N - 1`$. Its error is therefore at most 4 times that of the best such polynomial.
+- The disc holds the ellipse whose foci are the ends of the piece and whose half axes add up to $`\rho = 4`$ half lengths. For a function that is analytic there and at most $`M`$ in size, the best polynomial of degree $`k`$ errs by at most $`2M\rho^{-k}/(\rho - 1)`$ (Trefethen 2008).
+- $`x'`$ is a quadratic polynomial that is not below 0 on the piece. Anywhere on the disc, it is less than 15 times its mean on the piece. $`1/y`$ is less than 3 times its least value there.
+- All in all, a piece errs by at most $`60 \times 4^{-(2N - 1)}`$ of its time.
+
+| Nodes | The bound, of the time | The largest error of 68 curves, of the time |
+| --- | --- | --- |
+| 8 | $`2^{-24}`$ | $`2^{-41}`$ |
+| 12 | $`2^{-40}`$ | $`2^{-63}`$ |
+| 16 | $`2^{-56}`$ | $`2^{-84}`$ |
+| 20 | $`2^{-72}`$ | $`2^{-104}`$ |
+| 24 | $`2^{-88}`$ | $`2^{-126}`$ |
+
+With 24 nodes, what is left out of each of these curves is less than the rounding of double-double.
+
+#### What is promised
+
+- **The seconds of a beat** err by at most $`2^{-87} + m\,2^{-104}`$ of those that the segments from beat 0 to there take, $`m`$ of them, and by the seconds that $`2^{-98}`$ of a segment's length takes at the beat and at beat 0.
+  - An hour from beat 0, the first part is less than $`10^{-22}`$ seconds. The others are the rounding of the places of the two beats in their segments.
+- **Where a handle lies below 0,** terms of $`y`$ cancel. The seconds are then those of a curve whose four tempi differ from the given ones by at most $`2^{-100}`$ of themselves.
+- **The beat of a second** is one whose seconds lie so close to the given one, but for $`2^{-100}`$ of itself.
+- **Tempi lie between** $`2^{-400}`$ **and** $`2^{400}`$ beats a minute. Beyond these, digits of the double-doubles would fall below the normal numbers of binary64.
+- **The time:** on an i7-1360P, a beat takes 0.02 µs to place where the tempo is held, 0.5 µs on a straight line and 1.2 µs on a curve. The beat of a second takes from 2 to 6 µs on the latter two.
+
+#### Curves that are refused, and three laws
+
+A curve runs back in time where $`x'`$ is below 0. With $`x_1`$ and $`x_2`$ the places of its handles, it does not if and only if $`x_1 \ge 0`$, $`x_2 \le 1`$, and either $`x_1 \le x_2`$ or $`(x_1 - x_2)^2 \le x_1(1 - x_2)`$. The handles may thus stand in reverse order, as long as the curve is at most upright at one point.
+
+Where a power $`T^q`$ of the tempo is a straight line over the beats, the course from $`T_0`$ to $`T_1`$ is a cubic Bézier curve exactly, for $`q`$ up to 3. The tempi of its handles lie at one and two thirds of the way from $`T_0`$ to $`T_1`$, and their places are these:
+
+| $`q`$ | The course | $`x_1`$ | $`x_2`$ |
+| --- | --- | --- | --- |
+| 1 | Even over the beats | $`1/3`$ | $`2/3`$ |
+| 2 | Even in time, as a body under a constant force | $`(2/3)\,T_0/(T_0 + T_1)`$ | $`x_1 + 1/3`$ |
+| 3 | As a body braked at a constant power | $`T_0^2/(T_0^2 + T_0 T_1 + T_1^2)`$ | $`1 - T_1^2/(T_0^2 + T_0 T_1 + T_1^2)`$ |
+
+These are the laws by which Friberg and Sundberg (1999) described runners who come to a stop, and final ritardandi.
+
+#### Fractions
+
+- Beats and seconds are fractions whose numerators and denominators have 63 bits (DESIGN §4). What has no room among them is rounded to the nearest one that has, by its continued fraction (DLMF §1.12): the nearest is the last convergent that has room, or the largest of the fractions on the way to the next one. Which of the two is nearer is told exactly, in integers.
+- **A simple fraction comes back.** The beat that is computed for a second is rounded to the nearest fraction. Every other fraction lies at least $`2^{-63}/q`$ away from one with the denominator $`q`$, which is far more than what the computation errs by. The second on which a simple beat falls therefore leads back to that beat exactly.
+- **The tests** hold the seconds, the beats and the tempi to what is promised here on 55 maps, by the closed form in mpmath, and any fractions, metres and maps to weaker bounds, by another quadrature.
+
 ## 3. Sources
 
 Planning and execution:
@@ -632,6 +698,12 @@ Sequences and counterpoint:
 - G. Pesant, "A Regular Language Membership Constraint for Finite Sequences of Variables," CP 2004. https://doi.org/10.1007/978-3-540-30201-8_36
 - S. Demassey, G. Pesant, L.-M. Rousseau, "A Cost-Regular Based Hybrid Column Generation Approach," *Constraints*, 11(4), 2006. https://doi.org/10.1007/s10601-006-9003-7
 - D. Eppstein, "Finding the k Shortest Paths," *SIAM Journal on Computing*, 28(2), 1998. https://ics.uci.edu/~eppstein/pubs/p-kpath.html
+
+Tempo curves:
+
+- A. Friberg, J. Sundberg, "Does Music Performance Allude to Locomotion? A Model of Final Ritardandi Derived from Measurements of Stopping Runners," *Journal of the Acoustical Society of America*, 105(3), 1469–1484, 1999. https://doi.org/10.1121/1.426687
+- L. N. Trefethen, "Is Gauss Quadrature Better than Clenshaw–Curtis?," *SIAM Review*, 50(1), 67–87, 2008. https://doi.org/10.1137/060659831
+- *NIST Digital Library of Mathematical Functions*: §1.12 (continued fractions). https://dlmf.nist.gov/1.12
 
 Spatial audio:
 

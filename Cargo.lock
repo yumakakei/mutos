@@ -76,6 +76,9 @@ version = "0.1.0"
 [[package]]
 name = "mutos-timeline"
 version = "0.1.0"
+dependencies = [
+ "mutos-math",
+]
 
 [[package]]
 name = "mutos-tools"

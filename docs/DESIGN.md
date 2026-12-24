@@ -269,6 +269,8 @@ MUTOS has a screen and functions for counterpoint.
 ## 4. Time
 
 - Positions on the timeline are stored as **rational numbers in units of beats** (not as integer ticks).
+  - A beat is a quarter note, whatever the metre.
+  - The numerator and the denominator have 63 bits each. Sums, products and comparisons are exact as long as the result has room, and otherwise the nearest fraction that has. A thousand beats into a song, that lies within $`10^{-16}`$ of a beat.
 - They are turned into positions in samples through the tempo map, during playback and export.
 - Tempo and metre are data of the timeline too (principle 2).
 
@@ -283,6 +285,33 @@ MUTOS has a screen and functions for counterpoint.
   - **Beats by default:** when the tempo changes, the clip's start position moves with the beats, and its contents flow in seconds. The default suits making music.
   - **Seconds can be chosen:** the clip stays at its absolute time whatever the tempo. This serves work that follows a picture (sound effects and dialogue) in making films and animation.
   - The choice is held for each clip, and the default for new clips can be changed in the settings of the project, since media for music and for a picture can be mixed in one project.
+
+### 4.2 The tempo map
+
+A tempo map is a list of points. A point has its beat, the tempo from there on in beats a minute (a binary64 number, as the values of other controls are), and the shape in which the tempo goes on to the next point.
+
+| Shape | The tempo up to the next point |
+| --- | --- |
+| Held | It stays as it is. |
+| Straight line | It goes evenly over the beats to the value at the end of the segment. |
+| Curve | It follows a cubic Bézier curve, shaped by two handles, to the value at the end of the segment. |
+
+- **Any course can be drawn.** On the screen, the handles shape a curve, and with more points it comes as close to any other as wanted. The place of a handle is held as a part of the segment, so that the curve keeps its form when its points move.
+- **The value at the end of a segment is its own,** not that of the next point. After a ritardando, the old tempo can return at once.
+- **Ritardandi by the laws of motion** are such curves exactly (docs/ALGORITHMS.md §2.20). One slows evenly in time, as a body does under a constant force. Another slows as a body braked at a constant power, which is found in runners who come to a stop and in the final ritardandi of music alike.
+- **Two kinds of curves are refused,** as no seconds belong to them. By a curve that runs back in time, one beat would have several tempi. A curve that comes down to 0 would take for ever.
+- Beat 0 falls on second 0. Before the first point its tempo holds, and after the last point the tempo of that.
+
+From beats to samples:
+
+- **Seconds are computed in double-double,** about 106 bits. They err by less than $`10^{-25}`$ of the time that the segments from beat 0 to there take (docs/ALGORITHMS.md §2.20).
+- **A place in the stream of samples is the nearest sample and the distance from it,** at most half a sample to either side. If it were the sample before and the distance behind that, the rounding of the seconds could move a place that lies on a sample to the one before.
+
+### 4.3 Metre
+
+- The metre is a list of points too. A bar begins at each of them, whatever is left of the bar before. An upbeat is a bar in a metre of its length.
+- A metre is two whole numbers above 0: how many notes a bar has, and how many of these make a whole note. The second is not limited to powers of two: 5/12 is five of the eighths of triplets.
+- The metre tells which bar and which note of it a beat is, for the display, the grid and the metronome. The time of a beat does not depend on it.
 
 ## 5. Real-time processing
 

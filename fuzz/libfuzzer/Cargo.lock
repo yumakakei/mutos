@@ -76,6 +76,7 @@ dependencies = [
  "libfuzzer-sys",
  "mutos-kernels",
  "mutos-math",
+ "mutos-timeline",
 ]
 
 [[package]]
@@ -88,6 +89,13 @@ dependencies = [
 [[package]]
 name = "mutos-math"
 version = "0.1.0"
+
+[[package]]
+name = "mutos-timeline"
+version = "0.1.0"
+dependencies = [
+ "mutos-math",
+]
 
 [[package]]
 name = "r-efi"

@@ -17,7 +17,8 @@
 #
 # A target is one part of MUTOS given what libFuzzer makes up, and held to the
 # property of that part that its crate's tests check as well
-# (crates/mutos-kernels/tests/properties/, crates/mutos-math/tests/properties/).
+# (crates/mutos-kernels/tests/properties/, crates/mutos-math/tests/properties/,
+# crates/mutos-timeline/tests/properties/).
 # The lints are the workspace's.
 
 [package]
@@ -38,6 +39,7 @@ members = ["."]
 [dependencies]
 mutos-kernels = { path = "../../crates/mutos-kernels" }
 mutos-math = { path = "../../crates/mutos-math" }
+mutos-timeline = { path = "../../crates/mutos-timeline" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
@@ -71,6 +73,13 @@ bench = false
 [[bin]]
 name = "sum"
 path = "fuzz_targets/sum.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tempo"
+path = "fuzz_targets/tempo.rs"
 test = false
 doc = false
 bench = false
