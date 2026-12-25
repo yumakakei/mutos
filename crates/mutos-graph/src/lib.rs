@@ -6,13 +6,42 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The graph of MUTOS: nodes, their typed ports, and the edges between them (docs/DESIGN.md §3).
+//! The graph of MUTOS (docs/DESIGN.md §3): the one place that tells where every signal comes from and where it goes.
 //!
-//! An audio edge carries a channel layout, a sequence of what each channel means rather than one of
-//! a list of formats (docs/DESIGN.md §2.4); a control edge carries a value space, which says how
-//! its values are interpolated; a note edge carries events. This crate is to hold the data model,
-//! subgraphs among it, the checks of the edges' types, the check that the graph with its subgraphs
-//! expanded has no cycle, and the computation of delay compensation.
+//! - [`Graph`] is the graph as a project holds it: nodes, the edges between their ports, and the definitions of subgraphs.
+//! - A port has a type: audio of a [`Layout`], a sequence of what each channel means and not one of a list of formats
+//!   (§2.4); notes; or controls of a [`Space`], which tells what lies between two values (§3.1).
+//! - [`Graph::check`] looks whether all is there, no signal goes round for ever and every port gets what it takes, without
+//!   expanding a subgraph (§3.4). What the kinds of nodes take and give, it asks of [`Kinds`].
+//! - [`Checked::expand`] gives the nodes that are to be computed, with every subgraph expanded.
 //!
-//! Nothing is here yet: the crate is filled in milestones M2 and M3 (docs/DESIGN.md §14).
+//! Delay compensation is to follow (§3.5). Nothing here recurses with the depth of a graph, and nothing whose size a
+//! project's file decides is allocated without the means to tell that there is no memory (§13.3).
 #![forbid(unsafe_code)]
+
+mod check;
+mod expansion;
+mod inference;
+mod interface;
+mod layout;
+mod model;
+mod name;
+mod problem;
+#[cfg(kani)]
+mod proofs;
+mod real;
+mod space;
+mod structure;
+mod table;
+mod wiring;
+
+pub use check::Checked;
+pub use expansion::{Expansion, Feed, Key, Leaf};
+pub use interface::{Constants, Input, Interface, Kinds, Takes};
+pub use layout::{Channel, Digest, Ear, Layout, Normalization, Place};
+pub use model::{Definition, Entrance, Graph, Kind, Network, Node, Output, Parameter, Setting, Sink, Source};
+pub use name::{Id, Name, NameError, Slot};
+pub use problem::{Problem, Refusal, Type, What};
+pub use real::Real;
+pub use space::{Constant, Domain, Space, Unit, Value};
+pub use table::Table;

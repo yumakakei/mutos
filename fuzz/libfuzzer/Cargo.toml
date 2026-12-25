@@ -16,9 +16,8 @@
 # that it is up to date.
 #
 # A target is one part of MUTOS given what libFuzzer makes up, and held to the
-# property of that part that its crate's tests check as well
-# (crates/mutos-kernels/tests/properties/, crates/mutos-math/tests/properties/,
-# crates/mutos-timeline/tests/properties/).
+# property of that part that its crate's tests check as well (the folders
+# tests/properties/ of the crates).
 # The lints are the workspace's.
 
 [package]
@@ -37,6 +36,7 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
+mutos-graph = { path = "../../crates/mutos-graph" }
 mutos-kernels = { path = "../../crates/mutos-kernels" }
 mutos-math = { path = "../../crates/mutos-math" }
 mutos-timeline = { path = "../../crates/mutos-timeline" }
@@ -52,6 +52,13 @@ bench = false
 [[bin]]
 name = "filter"
 path = "fuzz_targets/filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph"
+path = "fuzz_targets/graph.rs"
 test = false
 doc = false
 bench = false

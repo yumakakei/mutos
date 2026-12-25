@@ -42,7 +42,9 @@ Kernels in assembly are chosen at run time to suit the processor. The elementary
 
 `mutos-timeline` holds positions as exact fractions of beats and of seconds. Its tempo map leads from beats to seconds and back, along tempi that stay, change in straight lines or follow any curve that is drawn. Its lanes are to follow.
 
-Apart from `mutos-tools`, the other 15 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
+`mutos-graph` holds the graph: nodes, the edges between their typed ports, and subgraphs, one in another as deep as one likes. It checks that types and channel layouts fit and that no signal goes round for ever, without expanding the subgraphs, and expands them.
+
+Apart from `mutos-tools`, the other 14 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |

@@ -109,7 +109,7 @@ Each node has the following:
 | Routing and structure | Mixer (DESIGN §2.1), gain, inversion of polarity, pan, balance and width, splitting and joining channels, matrix of channels, conversion of layouts, conversion to and from M/S, delay, removal of DC | Initial |
 | Control | Constant, arithmetic, conversion of value spaces, smoothing, LFO, envelope follower | Initial |
 | Control | Envelopes started by notes (ADSR and the like), random values, sample and hold | Later |
-| Notes | Transposition, velocity curve, splitting and selecting by range, changing channels | Initial |
+| Notes | Transposition, velocity curve, splitting and selecting by range, changing channels, joining | Initial |
 | Notes | Arpeggiator, making chords | Later |
 | Filters and EQ | Single filters of any order, parametric EQ (a subgraph) | Initial |
 | Filters and EQ | Linear-phase EQ, general FIR filter, crossover | Later |
@@ -225,6 +225,7 @@ Each node has the following:
 - **Transposition** by semitones, and by cents through the pitch of each note in MIDI 2.0.
 - **The velocity curve** maps velocities by any curve, with the 16 bits of MIDI 2.0.
 - **Splitting and selecting:** only notes in a range of pitch, of velocity and of channels pass. Two such nodes split a keyboard.
+- **Joining** makes one stream of several, as an input port takes one edge (DESIGN §3.1). What becomes of a note that two of them hold at once is a setting.
 
 ### 2.12 Dynamics
 

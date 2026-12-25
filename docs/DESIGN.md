@@ -94,9 +94,9 @@ MUTOS is to have a spatial audio system of its own, which places sources anywher
 - "Able to represent any state" means the following here. No finite representation can represent an arbitrary sound field exactly, so what is guaranteed is that **the representation assumes no particular reproduction system**. The reproduction on each system is an approximation, made by rendering for that system.
 - As a format of exchange, ADM (ITU-R BS.2076) is close: it can describe objects, channels (loudspeakers at any position) and scenes (Ambisonics), and does not fix the number of loudspeakers. MUTOS's internal representation is its own, and ADM is a format of import and export (§11.6).
 - **A channel layout is data, not an enumeration.** Holding 5.1 or 7.1.4 as members of an enumeration could not represent an arbitrary arrangement. A layout is a sequence of descriptions of what each channel means.
-  - Examples of what a channel means: the signal for a loudspeaker at any position (azimuth, elevation and distance), a component of Ambisonics (its degree and order, and its normalization; with no limit on the order), a binaural signal (with the head-related transfer function that it assumes), mono.
-  - 5.1, 7.1.4, stereo and the like are merely named combinations of this data.
-  - Type checks compare the data of layouts.
+  - What a channel can mean: the signal for a loudspeaker in a direction (azimuth and elevation), at a distance or at none in particular; that for a loudspeaker for low frequencies alone; a component of Ambisonics (its degree and order, and its normalization; with no limit on the degree); the signal for an ear (with the head-related transfer function that it assumes, if known); the sum or the difference of two channels (M/S); mono, a signal without a place; or a channel that has a number alone, such as an input of a device.
+  - 5.1, 7.1.4, stereo and the like are merely named combinations of this data. The loudspeakers of these stand where ITU-R BS.2051 has them.
+  - Type checks compare the data of layouts. Two are the same where their channels are, in the same order.
   - This form of data is built into the model of the graph from the start (milestone M2, §14). Turning an enumeration into data later would mean remaking the project format and the type checks.
 - **Audio edges have a channel layout as their type.** The layout is data, as above, and is checked when an edge is connected. Layouts are converted by explicit conversion nodes; there is no implicit upmix or downmix (principle 1).
 - **Mixers have kinds.** The kind decides the placement parameters of each input and the layout of the output.
@@ -159,11 +159,13 @@ Edges have four types. Edges of different types cannot be connected. Scenes come
     - Instead of using the exception, an upmix or downmix node can be placed explicitly.
   - Whether processing is linked across channels (the stereo link of a compressor's detection and so on) is a parameter of each node.
   - The only exceptions are the nodes whose very role is to change the layout: splitting and joining channels, matrices, the conversion of layouts, and the kinds of mixer.
+- **An input port takes one edge at most,** whatever its type. From an output port, any number can go out (branching).
+  - Signals are summed by mixers, notes are joined by a node of their own, and controls are combined by nodes. Each of these is then seen in the graph (principle 1), and has a place for its settings, such as what becomes of a note that two lanes hold at once.
 - Controls are sequences of breakpoints rather than of samples because third-party plugins can take changes of parameters only as events (CLAP's parameter events, VST3's `IParameterChanges`, AU's scheduled parameters). MUTOS's own nodes expand them into ramps sample by sample as they need.
 - **The type of a control is a value space.** The space decides the dimensions and what interpolation means.
   - Examples of spaces: a linear scalar; a logarithmic scalar (frequencies and the like move at an uneven speed to the ear unless interpolated in a logarithmic space); decibels; discrete values (enumerations and Booleans, not interpolated but changing in steps); angles (from 359° to 1° through 0°, which interpolating components cannot do); positions in three dimensions; orientations (quaternions, interpolated by spherical linear interpolation).
   - A space has a set of permitted interpolations, from which each segment chooses. For positions in three dimensions, for instance, both a straight line and an orbit around the listener are legitimate intentions.
-  - Only edges of the same space can be connected. Spaces are converted by explicit nodes.
+  - Only edges of the same space can be connected. The unit of a number belongs to its space (hertz, seconds, beats, metres and so on), so that a time cannot drive a frequency by mistake, and screens can show it. Spaces are converted by explicit nodes.
   - The shape of a segment is not limited to a straight line: curves (exponentials, powers and so on) can be held too. At the boundary with a third-party plugin, a segment is divided adaptively into a polyline and turned into points, keeping within a bound of the error measured in its space. The bound is a setting (principle 5).
 
 ### 3.2 Parameter inputs
@@ -196,10 +198,20 @@ The inputs of continuous parameters follow these rules:
   - The parameters that it exposes are **control input ports**. Inside, control edges (with nodes of arithmetic and the like where needed) lead from such a port to the parameters of the nodes inside. As one port can have several edges, one exposed parameter can move several parameters inside. There is no dedicated mechanism of mapping (principle 1).
   - An exposed parameter that no edge from outside reaches takes the value of its knob on the subgraph's settings screen (a static value, §3.2).
   - **Exposed structural parameters:** the structural parameters of the nodes inside (the order of a filter and so on, §3.2) have no port, so the method above cannot expose them. A subgraph can therefore have **exposed structural parameters** without ports, constants of each instance; inside, structural parameters are bound to them. Changing one compiles the schedule again, as changing a structural parameter does.
+  - **An audio port can leave its layout open.** What is inside then takes on the layout that comes there, instance by instance: one definition serves mono and stereo. Where two ports must have the same layout, as two signals that are summed inside, that is checked at each instance.
 - **Nesting:** subgraphs can be placed inside subgraphs, with no limit on the depth (principle 5). A subgraph that contains itself, directly or indirectly, is refused as a structural premise, since it would expand without end. The number of nodes after the expansion can grow exponentially with the depth. The size is computed before anything is expanded, and what cannot be handled is an error (§13.3).
 - **Expansion:** subgraphs are expanded flat at the compilation of the schedule (§5), so they cost nothing at run time.
-  - The check that the graph is a DAG (principle 3) is made on the expanded graph: a graph with no cycle seen from outside can make a cycle once expanded, depending on the paths inside its subgraphs (which input leads to which output). So that edits can be checked quickly, each subgraph records which of its input ports lead to which of its output ports.
+  - **The checks expand nothing.** A graph with no cycle seen from outside can have one once it is expanded, depending on the paths inside its subgraphs. So each definition tells which of its input ports lead to which of its output ports, and which of them must have the same layout. Where it has an instance, the check goes by this alone.
+  - A cycle is found if and only if the expanded graph has one: in the innermost network that holds the whole cycle, each passage through an instance leads from one of its inputs to one of its outputs. The check takes a time in proportion to the definitions, not to the expanded graph.
   - Delay compensation (§3.5) is computed on the expanded graph too. The delay of a subgraph can differ from one output port to another.
+
+The time that the check and the expansion take, as medians on an i7-1360P:
+
+| Graph | Nodes as written | Nodes expanded | Check | Expansion |
+| --- | --- | --- | --- | --- |
+| 200 tracks, each of 31 nodes and an equalizer of 10 filters, and a mixer | 6,411 | 8,201 | 6 ms | 1.4 ms |
+| 17 definitions, each with two instances of the one before it | 36 | 131,073 | 0.02 ms | 21 ms |
+
 - **The timeline:** the source nodes of the lanes of the timeline (§3.3) are placed in the top-level graph alone, and subgraphs take notes and controls through their input ports. However many places a subgraph is used in as a part, which lane leads where is then determined uniquely. To automate a parameter inside a subgraph, expose it.
 - **Definitions and instances.** Where one subgraph is placed in several places, the relation between the instances is chosen instance by instance (principle 5).
   - **Linked (the default):** one definition is shared, and editing the definition changes every instance.
@@ -265,6 +277,14 @@ MUTOS has a screen and functions for counterpoint.
 | The metronome | A node of the graph, whose edges decide where it goes. The number of bars counted before a recording is a setting | It can go to the player's headphones alone, and stays out of exports |
 | Monitoring oneself | A path that does not wait for delay compensation (§3.5) can be chosen, and its delay is shown as a number | Nobody can play while hearing themselves late |
 | A crash midway | What has been recorded is written to its file at short intervals, and is there when the project is opened again | A performance cannot be made again |
+
+### 3.9 Numbers and names
+
+- **Everything that can be changed has a number:** nodes, the rows of mixers, the definitions of subgraphs, lanes, clips and notes. The numbers are integers of 64 bits, counted from 1 on for all of these together.
+- **A number is never given again,** even when what had it is deleted. Edit operations (§3.6), the recovery journal (§11.11) and people who work together (§8.9) name things by their numbers, and a number given twice would lead them to something else.
+- A lane of the timeline and its source node (§3.3) belong together one to one, and have the same number.
+- **Ports and parameters have short names of ASCII,** by which edges and files refer to them. Where a node has several alike, as a mixer has a level for every row, the number of the row goes with the name. An edge then stays with its row when the rows are put in another order.
+- What a screen shows is another text, in the user's language.
 
 ## 4. Time
 

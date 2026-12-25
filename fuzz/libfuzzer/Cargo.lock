@@ -74,10 +74,15 @@ name = "mutos-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
+ "mutos-graph",
  "mutos-kernels",
  "mutos-math",
  "mutos-timeline",
 ]
+
+[[package]]
+name = "mutos-graph"
+version = "0.1.0"
 
 [[package]]
 name = "mutos-kernels"
