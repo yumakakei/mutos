@@ -79,11 +79,23 @@ pub struct Windowed {
     rows: Table,
     /// M, how many inputs an output takes besides its middle one.
     taps: usize,
+    /// How many of the rows that every lane takes go to each of the two sums, as [`split`] gives them.
+    split: [usize; 2],
     center: f64,
 }
 
 /// The most lanes of a vector.
 const WIDEST: usize = 8;
+
+/// How many of the rows that every lane takes each of the two sums has, of so many taps in vectors of so many lanes: that of the
+/// older inputs, from the first row on, and that of the newer ones, from the last back. The rows of the newer inputs are about
+/// half of all, and an odd number, by which two lanes take them in pairs but the last one. None where a sum would have none:
+/// the kernels begin each with such a row, and count from there.
+fn split(taps: usize, lanes: usize) -> Option<[usize; 2]> {
+    let newer = ((taps + lanes - 1) / 2) | 1;
+    let split = [taps.checked_sub(newer)?, (newer + 1).checked_sub(lanes)?];
+    split.iter().all(|&rows| rows > 0).then_some(split)
+}
 
 impl Windowed {
     /// How many numbers lie from one input that the taps take to the next, as a decimator holds them.
@@ -100,12 +112,29 @@ impl Windowed {
     ///
     /// Where its memory cannot be had.
     pub fn new(level: Level, taps: &[f64]) -> Result<Option<Self>, TryReserveError> {
+        Self::of(level, taps, taps[0])
+    }
+
+    /// The same of the last one of these taps and every second one before it, without a middle one besides: the half of the
+    /// taps of a filter that has none of 0, which every second input takes.
+    ///
+    /// # Errors
+    ///
+    /// Where its memory cannot be had.
+    pub fn of_every_second(level: Level, taps: &[f64]) -> Result<Option<Self>, TryReserveError> {
+        Self::of(level, taps, 0.0)
+    }
+
+    fn of(level: Level, taps: &[f64], center: f64) -> Result<Option<Self>, TryReserveError> {
         let half = taps.len() - 1;
         let count = half + 1;
         let Some(kernels) = level.set().windowed(count) else {
             return Ok(None);
         };
         let lanes = kernels.lanes;
+        let Some(split) = split(count, lanes) else {
+            return Ok(None);
+        };
         // The tap of the input that is `age` inputs older than the output's newest.
         let tap = |age: usize| taps[half.abs_diff(2 * age)];
         let row = |s: usize| {
@@ -119,7 +148,8 @@ impl Windowed {
             kernels,
             rows: Table::new(rows * lanes, (0..rows).flat_map(row))?,
             taps: count,
-            center: taps[0],
+            split,
+            center,
         }))
     }
 
@@ -155,21 +185,19 @@ impl Windowed {
             "the inputs of whole vectors, and room for whole outputs"
         );
         let to = outputs.as_mut_ptr();
-        // The rows of the newer inputs are about half of all, and an odd number, by which two lanes take them in pairs but the
-        // last one.
         let rows = self.taps + lanes - 1;
-        let newer = (rows / 2) | 1;
+        let [older, newer] = self.split;
         let mut call = Call {
             rows: self.rows.numbers().as_ptr(),
             inputs: ptr::null(),
             middle: ptr::null(),
             outputs: ptr::null_mut(),
-            older: rows - newer + 1 - lanes,
+            older,
             others: self.kernels.others.as_ptr(),
             center: self.center,
             last: self.rows.numbers()[(rows - 1) * lanes..].as_ptr(),
             newest: ptr::null(),
-            newer: newer + 1 - lanes,
+            newer,
             first_newest: ptr::null(),
         };
         let (mut from, whole) = (0, count / lanes);

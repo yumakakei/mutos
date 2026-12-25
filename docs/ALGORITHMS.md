@@ -27,7 +27,9 @@ It assumes every principle of [docs/DESIGN.md](DESIGN.md): principle 5 (no const
   - **Choices of implementation that in theory do not change the result** (the radices of an FFT and the order of its factorization, SIMD paths, the division of loops and so on) are not settings of users: they change only the rounding of the last bits and the speed, not the meaning of the sound. The plan chooses them, from the parameters and the level of the instruction set.
   - For benchmarks and verification, developers have a means to override the choice of implementation (an environment variable and the like, after Keptone's `KEPTONE_ISA`), which is not saved in projects.
 - Accuracy: computations inside are made in f64 (DESIGN §3.1).
-- **Accuracy promised:** each part states two bounds of its error, derived from an analysis of its rounding errors: one of the worst case, for any order of its operations, and one of the root mean square over noise. Its tests measure every form of it against a reference (DESIGN §6.1). The bounds are given with each part in §2.
+- **Accuracy promised:** each part states the bound of its error in the worst case, for any order of its operations, derived from an analysis of its errors: those of rounding, and those of the method, such as what a finite filter leaves of its stopband (DESIGN §6.3).
+  - The bound holds from 0 Hz to the Nyquist frequency at any sample rate. The tests measure every form of a part against a reference (DESIGN §6.1), with signals and designs at both ends of the band among the rest. The bounds are given with each part in §2.
+  - The root mean square of the error over noise is given beside it, and tested. It is what independent roundings add up to, a model by which a form that loses digits without need is found, and no promise.
 - **References:** for running sums, FFTs, IIR filters and halfband stages, the tests compute the same definitions again, exactly or in double-double arithmetic built on the error-free transformations of Dekker and Knuth: precise enough to measure binary64 against, with no files of data, and for inputs of any length. These references are held themselves to values that mpmath computes from the definitions alone (`scripts/twiddle_references.py`, `scripts/run_references.py`), by which a mistake that they shared with the code would show. Designs that involve transcendental functions (the poles of Bessel and elliptic filters, the Bessel function $`I_0`$ of the Kaiser window, the coefficients of elliptic halfbands and the like) are checked against values that mpmath computes at high precision, kept as the tests' data.
 - **State:** a part with state can be reset, and its state can be taken as a snapshot and restored (NODES §1.1). The rules of `engine.flush_below` and `engine.nonfinite_state`, given to it as arguments, apply to its recursive states (NODES §1.4); the delay lines of FIR filters, which only hold past inputs, are left as they are.
 - **No allocation in execution:** running a plan allocates nothing, which the tests check by counting the allocations of the thread that runs it.
@@ -38,26 +40,72 @@ It assumes every principle of [docs/DESIGN.md](DESIGN.md): principle 5 (no const
 
 The parts of §2.1, §2.3, §2.7 to §2.9 and §2.20 are in the code, and state the bounds of their errors here. The others are designs. Each gets its bounds in its section when it is made.
 
-### 2.1 Resampling by powers of 2: multistage halfband filters
+### 2.1 Resampling by powers of 2: multistage filters
 
-- Conversion by a ratio that is a power of 2 is made by **multistage halfband filters, each stage converting by 2**. Most oversampling is of this kind.
-- Halfband FIR filters (linear phase) and IIR filters (low latency, light) can be chosen (principle 5). The default is FIR for the reading of clips and for device output; inside nodes, it is FIR where the sound itself is oversampled, and IIR for detection alone and for monitoring with low latency (NODES §1.3). On every processor measured (DESIGN §7.3), a stage of either form takes less than 4 µs for 512 samples, so that the phase and the delay decide, not the speed.
-- **The stages** (`mutos_kernels::halfband`). A plan of $`m`$ stages resamples by $`2^m`$. Stage $`\ell`$, from 1 beside the base rate $`f_{\mathrm{s}}`$ to $`m`$ beside the highest, runs between $`2^{\ell-1}f_{\mathrm{s}}`$ and $`2^{\ell}f_{\mathrm{s}}`$, and its passband $`p`$ is in cycles per sample of its higher rate. A decimating stage folds the band $`[1/2 - p, 1/2]`$ onto its passband $`[0, p]`$ as it keeps every second sample, and an interpolating stage puts the image of its passband there as it inserts a zero after each sample, so that each stage stops that band. For a passband of $`p_0`$ cycles per sample of the base rate, stage $`\ell`$ passes $`p_0/2^{\ell}`$, and its transition, $`1/2 - p_0/2^{\ell-1}`$, is the narrowest at stage 1: a decimator's last stage and an interpolator's first are the steepest, and the others take fewer coefficients (Crochiere and Rabiner 1976). Each stage has a kind, a passband and an attenuation of its own, which a plan takes as they are or changed stage by stage.
-- **Kaiser-windowed stages** (linear phase) have $`2d + 1`$ taps, $`d`$ odd, the ideal halfband's under a Kaiser window (Kaiser 1974): $`h_0 = 1/2`$, $`h_n = 0`$ at every other even $`n`$, $`h_{-n} = h_n`$, and at odd $`n`$
+- Conversion by a ratio that is a power of 2 is made by **filters in stages, each of which converts by 2**. Most oversampling is of this kind.
+- **Stage 1, beside the base rate, is an edge:** a linear-phase FIR filter that stops everything from that rate's Nyquist frequency on.
+- **The stages above it are halfbands,** which take half as many coefficients. FIR halfbands (linear phase) and IIR ones (low latency, light) can be chosen (principle 5).
+  - The default is FIR for the reading of clips and for device output. Inside nodes, it is FIR where the sound itself is oversampled, and IIR for detection alone and for monitoring with low latency (NODES §1.3).
+  - On every processor measured (DESIGN §7.3), a halfband of either form takes less than 4 µs for 512 samples, so that the phase and the delay decide, not the speed.
+
+#### The stages
+
+- A plan (`mutos_kernels::halfband`) of $`m`$ stages resamples by $`2^m`$. Stage $`\ell`$, from 1 beside the base rate $`f_{\mathrm{s}}`$ to $`m`$ beside the highest, runs between $`2^{\ell-1}f_{\mathrm{s}}`$ and $`2^{\ell}f_{\mathrm{s}}`$. Its passband $`p`$ is in cycles per sample of its higher rate. Each stage has a kind, a passband and an attenuation of its own, which a plan takes as they are or changed stage by stage.
+- **What folds.** A decimating stage keeps every second sample, by which the upper half of its band folds onto the lower. An interpolating stage inserts a zero after each sample, which puts images of the lower half there.
+- **The edge** passes $`[0, p_0/2]`$ for a passband of $`p_0`$ cycles per sample of the base rate, and stops $`[1/4, 1/2]`$, the whole of what folds.
+- **A halfband** stops $`[1/2 - p, 1/2]`$, which folds onto its passband $`[0, p]`$. That of stage $`\ell`$ is the whole band of the base rate, $`p = 1/2^{\ell+1}`$. What folds beyond it is stopped by the stages below. The higher a stage, the wider its transition, and the fewer its coefficients (Crochiere and Rabiner 1976).
+- **Why no halfband stands beside the base rate.** The responses of a windowed halfband at $`t`$ and at $`1/2 - t`$ sum to 1, and the powers of an elliptic one. At the Nyquist frequency the response is therefore $`1/2`$ or $`1/\sqrt{2}`$, whatever the attenuation of the stopband. In plans of halfbands alone, all that folds onto that frequency comes to 0.50 of its size with windowed ones and to 0.71 with elliptic ones.
+- **A plan is for a band.** `Plan::new` makes one for the whole band of the base rate, and refuses stages that do not stop all that folds onto it. Halfbands alone serve where another filter stops what lies about the Nyquist frequency, as the polyphase stage of §2.11 does. `Plan::within` makes a plan of them for the part of the band that they pass, and its bounds hold for that part.
+- **The transition band.** Only between $`p_0`$ and the Nyquist frequency does the response fall from 1 to 0. No filter of finite length can do without this band, and its width in hertz goes by the filter's length in seconds (DESIGN §6.3).
+
+#### All that folds together
+
+- Onto each frequency of the base band fold $`2^m - 1`$ others, and an interpolator leaves as many images of it. What counts is the sum of the magnitudes of the response at all of them. `Plan::aliasing` bounds this sum over the whole band, from 0 Hz to the Nyquist frequency, by
 
 ```math
-h_n = \frac{\sin(\pi n/2)}{\pi n}\,\frac{I_0\left(\beta\sqrt{1 - (n/d)^2}\right)}{I_0(\beta)}
+\sum_{j=1}^{m}\left(\prod_{i \lt j} g_i\right)\delta_j\left(\prod_{i \gt j} r_i\right)
 ```
 
+- Of the response of stage $`i`$, $`\delta_i`$ is the largest magnitude in $`[1/2 - 1/2^{i+1}, 1/2]`$, $`g_i`$ the largest one in $`[0, 1/4]`$, and $`r_i`$ the largest sum of the magnitudes at two frequencies half a turn apart. A frequency that folds is stopped by one stage $`j`$. The stages below take it for a part of the base band, and each of those above folds two such frequencies together.
+- In a windowed stage, the bound below serves all three. In an elliptic one, $`g_i = 1`$ and $`r_i = \sqrt{2}`$, as no response is greater than 1 and the powers at two such frequencies sum to 1.
+- **The attenuation that is asked of a plan is that of this sum.** `specifications` gives each stage as much more as the formula makes of stages alike, 10 to 13 dB for three stages. `Plan::passed` gives the least passband of all stages, and how far from 1 the response is there at most.
+- Plans that pass 0.49 cycles per sample of the base rate, for 150 dB, with half lengths $`d`$ and orders $`N`$ from stage 1 on:
+
+| Stages | Halfbands | Attenuation of each stage, dB | Half lengths and orders | Bound of all that folds, dB | Largest sum found, dB |
+| --- | --- | --- | --- | --- | --- |
+| 1 | none | 150.00 | $`d = 1005`$ | 150.3 | 150.5 |
+| 2 | windowed | 156.20 | $`d = 1055, 23`$ | 151.0 | 156.5 |
+| 2 | elliptic | 157.73 | $`d = 1073`$; $`N = 13`$ | 154.8 | 159.4 |
+| 3 | windowed | 159.89 | $`d = 1081, 23, 15`$ | 150.4 | 155.3 |
+| 3 | elliptic | 163.04 | $`d = 1103`$; $`N = 13, 9`$ | 154.0 | 163.2 |
+| 4 | windowed | 162.56 | $`d = 1113, 23, 17, 13`$ | 152.2 | 156.2 |
+| 4 | elliptic | 167.39 | $`d = 1147`$; $`N = 13, 9, 7`$ | 153.6 | 162.6 |
+
+#### Kaiser-windowed stages
+
+- They are of linear phase and have $`2d + 1`$ taps, $`d`$ odd: those of the ideal lowpass at $`t`$ cycles per sample, under a Kaiser window (Kaiser 1974). $`h_0 = 2t`$, $`h_{-n} = h_n`$, and
+
+```math
+h_n = \frac{\sin(2\pi nt)}{\pi n}\,\frac{I_0\left(\beta\sqrt{1 - (n/d)^2}\right)}{I_0(\beta)}
+```
+
+- An edge's $`t`$ lies in the middle of its transition, at $`(p + 1/4)/2`$. A halfband's is $`1/4`$, so that $`h_0 = 1/2`$ and $`h_n = 0`$ at every other even $`n`$.
 - $`I_0`$ is its power series $`\sum_j q^j/(j!)^2`$, $`q = x^2/4`$ (DLMF 10.25.2), summed in double-double; a tap's $`q`$ is $`(\beta/(2d))^2(d - n)(d + n)`$, which never forms $`1 - (n/d)^2`$. As the terms' index averages less than $`x/2`$ (DLMF 10.37), each tap, rounded once, is within $`u\,(1 + 2^{-38})`$ of itself for every $`\beta`$ for which binary64 holds $`I_0(\beta)`$, up to about 713.99, $`u = 2^{-53}`$.
-- Kaiser's estimates give $`\beta`$ and $`d`$ for a design attenuation, which starts at the attenuation $`A`$ asked and rises by 1 dB at a time until the stopband's bound below is at most $`10^{-A/20}`$, or its floor where that is larger: four times the bound's own rounding and what the taps' rounding can change of the response, over the bound's divisor, the least that the bound attests of the taps as they are. Raising the design attenuation raises $`\beta`$ with the length, which meets $`A`$ with fewer taps than lengthening at the $`\beta`$ of $`A`$.
-- **The stopband's bound** (Szegő's inequality, as Totik 2012 states it). With $`\theta = \pi - \omega`$ the stopband is $`\theta \in [0, 2\pi p]`$, where the response is $`\sum_k c_k\cos\,k\theta`$, $`c_0 = h_0`$ and $`c_k = 2(-1)^k h_k`$; $`\sin(\theta/2) = \sin(\psi/2)\,\sin\,\pi p`$ makes it a cosine polynomial $`\tilde{H}(\psi)`$ of degree $`d`$ on $`[0, \pi]`$, whose largest magnitude $`\delta`$ is the stopband's. By Szegő's inequality $`\tilde{H}'^2 + d^2\tilde{H}^2 \le d^2\delta^2`$, so that $`\lvert\tilde{H}\rvert`$ is at least $`\delta\cos\,d\rho`$ within $`\rho \lt \pi/(2d)`$ of where it reaches $`\delta`$. At the points $`\psi_i = i\pi/J`$, $`i = 0, \ldots, J = 8d`$, each placed within $`1.001u`$ of itself through double-double, the largest magnitude $`M`$, which Reinsch's modification of Clenshaw's recurrence sums in binary64 within $`E`$ of itself, gives the bound below, with $`S_1 = \sum_k k\lvert c_k\rvert`$, $`S_0 = \sum_k\lvert c_k\rvert`$ and $`w = (6d + 8)u \le 1/2`$. It is at least $`\delta`$ for the taps as they are and at most 2 % above it but for $`E`$, and takes $`8d^2`$ steps.
+- Kaiser's estimates give $`\beta`$ and $`d`$ for a design attenuation. It starts at the attenuation $`A`$ asked, and rises by 1 dB at a time until the bound of the stopband, and in an edge that of the passband too, is at most $`10^{-A/20}`$, or its floor where that is larger. The floor is four times the bound's own rounding and what the taps' rounding can change of the response, over the bound's divisor: the least that the bound attests of the taps as they are. Raising the design attenuation raises $`\beta`$ with the length, which meets $`A`$ with fewer taps than lengthening at the $`\beta`$ of $`A`$.
+- **The bound of a stopband** (Szegő's inequality, as Totik 2012 states it). The stopband reaches $`w`$ cycles per sample down from $`1/2`$: a halfband's $`w`$ is its $`p`$, and an edge's $`1/4`$. With $`\theta = \pi - \omega`$ it is $`\theta \in [0, 2\pi w]`$, where the response is $`\sum_k c_k\cos\,k\theta`$, $`c_0 = h_0`$ and $`c_k = 2(-1)^k h_k`$; $`\sin(\theta/2) = \sin(\psi/2)\,\sin\,\pi w`$ makes it a cosine polynomial $`\tilde{H}(\psi)`$ of degree $`d`$ on $`[0, \pi]`$, whose largest magnitude $`\delta`$ is the stopband's.
+  - By Szegő's inequality $`\tilde{H}'^2 + d^2\tilde{H}^2 \le d^2\delta^2`$, so that $`\lvert\tilde{H}\rvert`$ is at least $`\delta\cos\,d\rho`$ within $`\rho \lt \pi/(2d)`$ of where it reaches $`\delta`$.
+  - It is taken at the points $`\psi_i = i\pi/J`$, $`i = 0, \ldots, J = 8d`$, each placed within $`1.001u`$ of itself through double-double. Reinsch's modification of Clenshaw's recurrence sums it there in binary64, within $`E`$ of itself. The largest magnitude $`M`$ of these sums gives the bound below, with $`S_1 = \sum_k k\lvert c_k\rvert`$, $`S_0 = \sum_k\lvert c_k\rvert`$ and $`v = (6d + 8)u \le 1/2`$.
+  - It is at least $`\delta`$ for the taps as they are, between the points too, and at most 2 % above it but for $`E`$. It takes $`8d^2`$ steps.
 
 ```math
-\delta \le \frac{M + E}{\cos(\pi/16 + 1.01ud)}, \qquad E = (u\,(4.9S_1 + 4.5S_0) + (d + 1)\,2^{-1073})(1 + 2w)
+\delta \le \frac{M + E}{\cos(\pi/16 + 1.01ud)}, \qquad E = (u\,(4.9S_1 + 4.5S_0) + (d + 1)\,2^{-1073})(1 + 2v)
 ```
 
-- **Elliptic stages** (two allpass paths; Valenzuela and Constantinides 1983) are designed by the formulas of de Soras's HIIR with the nome computed exactly, in double-double. The coefficients alternate between the paths, the odd-numbered in $`A_0`$ and the even-numbered in $`A_1`$, each $`a_c`$ in $`(0, 1)`$:
+- **The same bound serves the other bands,** with $`\theta = \omega`$: the passband's ripple, for which the response is taken less 1; $`g`$; and $`r`$, the larger one of twice what the even taps and twice what the odd ones give of the response, as half a turn changes the sign of the odd ones alone.
+
+#### Elliptic stages
+
+- They are halfbands of two allpass paths (Valenzuela and Constantinides 1983), designed by the formulas of de Soras's HIIR with the nome computed exactly, in double-double. The coefficients alternate between the paths, the odd-numbered in $`A_0`$ and the even-numbered in $`A_1`$, each $`a_c`$ in $`(0, 1)`$:
 
 ```math
 H(z) = \frac{A_0(z^2) + z^{-1}A_1(z^2)}{2}, \qquad A_i(z) = \prod_c \frac{a_c + z^{-1}}{1 + a_c z^{-1}}
@@ -71,11 +119,31 @@ q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
 
 - The order $`N`$ is the least odd number for which $`4q^{N/2}/(1 + 4q^{N/2}) \le 10^{-A/10}`$, which bounds the stopband's peak power (DLMF 20.2, 22.2.2): the least odd number at least $`2(\log_2\,\varepsilon - 2 - \log_2(1 - \varepsilon))/\log_2\,q`$, $`\varepsilon = 10^{-A/10}`$.
 - The coefficients are $`a_c = (1 - x_c)/(1 + x_c)`$, $`c = 1, \ldots, (N - 1)/2`$, where $`x_c = \mathrm{dn}\,\mathrm{cn}/(1 + w_c^2)`$ of $`w_c = \sqrt{k}\,\mathrm{sn}(2cK/N, k)`$ is taken through the theta functions of the smaller nome (DLMF 20.2, 22.2), through Jacobi's imaginary transformation where that is $`q'`$ (DLMF 20.7), so that $`1 - kw^2`$ and $`1 - w^2/k`$, which cancel as sn nears 1, are never formed. Every angle is a whole number over $`4N`$ of a turn, reduced exactly, and every sum of terms of both signs falls from its first term to its second by a factor of at most $`3\mathrm{e}^{-\pi} \lt 0.13`$, so that none cancels. Each coefficient is within $`u\lvert a\rvert + 2^{-90}`$ of its exact value, and is taken within $`[0, 1 - u]`$, so that no section's poles reach the unit circle.
+- **The bound of its stopband** counts the rounding of the coefficients too. The exact ones leave a power of at most $`P/(1 + P)`$, $`P = 4q^{N/2}`$. A coefficient that is $`e_c \le ua_c + 2^{-90}`$ off turns the phase of its section by at most $`2e_c/((1 - a_c - e_c)(1 + a_c))`$, while its magnitude stays 1. The response is the mean of the two paths, and moves by at most half of what all sections turn:
+
+```math
+\delta \le \sqrt{\frac{P}{1 + P}} + \sum_c \frac{e_c}{(1 - a_c - e_c)(1 + a_c)}
+```
+
+- The sum lies far below what the attenuation asked leaves, unless the passband comes extremely near to $`1/4`$, where the coefficients come near to 1. At 150 dB, the bound is 156 dB for $`p = 1/4 - 2^{-10}`$, 140 dB for $`1/4 - 2^{-30}`$ and 83 dB for $`1/4 - 2^{-40}`$. Each design holds its bound, and a plan reckons with it.
+
+#### Delays, limits and responses
+
 - A stage's group delay at 0 Hz, in samples of its higher rate, is half the sum of its sections' $`2(1 - a_c)/(1 + a_c)`$ and of 1; a Kaiser-windowed stage delays by $`d`$ at every frequency. A plan's delay in samples of the base rate is the sum of its stages', each over $`2^{\ell}`$.
 - **An attenuation above** $`20\,\log_{10}\,2^{53} \approx 319.09`$ dB, that of $`u`$, which binary64 attests of no stopband, is taken as that by both kinds of stage.
-- **Running.** A decimator and an interpolator hold the state of one channel and run with a read-only plan, which every channel and node that takes it shares. Each stage takes its samples in order, however the input is divided, and the state can be reset, taken as a snapshot and restored without allocating.
-  - A decimating stage gives its output at each even input $`n = 2k`$: a Kaiser-windowed one $`\sum_j h_j(x_{2k-d+j} + x_{2k-d-j})`$ over the odd $`j`$ from $`d`$ down to 1, then $`h_0 x_{2k-d}`$; an elliptic one $`((A_0e)_k + (A_1o)_k)/2`$ of the even inputs $`e_k = x_{2k}`$ and the odd ones $`o_k = x_{2k-1}`$, each path at half the input rate, the half of the second added to that of the first in one fused operation.
-  - An interpolating stage gives two outputs an input, twice its filter's response to its input with zeros inserted, so that its passband's gain is 1: a Kaiser-windowed one $`y_{2k} = \sum_j 2h_j(x_{k-(d-j)/2} + x_{k-(d+j)/2})`$ and $`y_{2k+1} = x_{k-(d-1)/2}`$; an elliptic one $`y_{2k} = (A_0x)_k`$ and $`y_{2k+1} = (A_1x)_k`$.
+- **Responses.** Each stage's response, and a plan's, the product of its stages', stage $`\ell`$ at $`t\,2^{m-\ell}`$ cycles per sample of its higher rate for $`t`$ cycles per sample of the highest rate, are computed in double-double and rounded once, each part within $`u`$ of itself and a bound of the double-double's error more.
+
+#### Running
+
+- A decimator and an interpolator hold the state of one channel and run with a read-only plan, which every channel and node that takes it shares. Each stage takes its samples in order, however the input is divided, and the state can be reset, taken as a snapshot and restored without allocating.
+  - A decimating stage gives its output at each even input $`n = 2k`$:
+    - a windowed halfband $`\sum_j h_j(x_{2k-d+j} + x_{2k-d-j})`$ over the odd $`j`$ from $`d`$ down to 1, then $`h_0 x_{2k-d}`$;
+    - an edge the same sum over the odd $`j`$ and, by itself, that over the even ones from $`d - 1`$ down with $`h_0 x_{2k-d}`$ last, and then the sum of the two;
+    - an elliptic one $`((A_0e)_k + (A_1o)_k)/2`$ of the even inputs $`e_k = x_{2k}`$ and the odd ones $`o_k = x_{2k-1}`$, each path at half the input rate, the half of the second added to that of the first in one fused operation.
+  - An interpolating stage gives two outputs an input, twice its filter's response to its input with zeros inserted, so that its passband's gain is 1:
+    - a windowed halfband $`y_{2k} = \sum_j 2h_j(x_{k-(d-j)/2} + x_{k-(d+j)/2})`$ over the odd $`j`$ and $`y_{2k+1} = x_{k-(d-1)/2}`$;
+    - an edge the same $`y_{2k}`$, and $`y_{2k+1} = \sum_j 2h_j(x_{k-(d-1-j)/2} + x_{k-(d-1+j)/2})`$ over the even $`j`$ from $`d - 1`$ down, then $`2h_0 x_{k-(d-1)/2}`$;
+    - an elliptic one $`y_{2k} = (A_0x)_k`$ and $`y_{2k+1} = (A_1x)_k`$.
   - **A Kaiser-windowed stage's sum** goes from the outermost inputs to the middle one, as the taps grow that way: the partial sums stay small, and so do the units that they are rounded in, until the last terms. A sum from the oldest input to the newest takes half of its terms once it is as large as the output, and errs some four times as much.
     - The portable form rounds the sum of each pair of inputs and takes it by one fused operation.
     - The kernels in assembly take each input by a fused operation of its own, in two sums, one from the oldest input on and one from the newest back, which meet within half a vector of the middle. An input is handed to all lanes of a vector, each of which multiplies it by the tap of its own output, so that the only vectors read are those of the taps, laid out within cache lines. The sums of pairs read vectors of inputs from every place, of which most cross two lines at 512 bits.
@@ -85,14 +153,28 @@ q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
     - **The lag.** In the kernels, each two sections take the outputs that those before them gave a step ago, so that no operation of a step waits for another one of it. Where a sample went through all sections in one step, the operations that wait would fill the processor's window.
     - **The rules** apply to each section's last output, which is the next section's last input too (NODES §1.4): that of `engine.flush_below` after each stretch of samples, of 512 at most, and that of `engine.nonfinite_state` after each sample. The first section's last input and a Kaiser-windowed stage's delay line, which only hold past inputs, are left as they are. The kernels run without the latter rule. A signal whose last outputs are not finite after a stretch, as one that is not finite stays so, goes through it again a sample at a time with the rule.
     - **Short blocks.** In blocks of some 64 samples, what stands around the call of a kernel can take more than the kernel itself. The kernels are therefore chosen when the plan is made, and read and write the states of each signal where they lie. The room for the numbers that one stage gives to the next is used without being set to 0 first.
-- **Bounds of running.** The worst case, which the tests compute for each input, holds for any order of a stage's sums:
+
+#### Bounds of running
+
+- The worst case, which the tests compute for each input, holds for any order of a stage's sums:
   - A Kaiser-windowed stage's output is within $`\gamma(d + 2)\sum_m\lvert h_m\rvert\lvert x_m\rvert`$ of its exact value on the same input.
   - An elliptic section's $`y`$ errs by at most $`\gamma(3)\,T_s`$, $`T_s`$ the largest $`\lvert x_1\rvert + \lvert a_sx\rvert + \lvert a_sy_1\rvert`$ of section $`s`$, and a state that the rule of `engine.flush_below` sets to 0 by less than that threshold.
   - These errors reach the path's output through $`G_s(z) = (1 + a_s z^{-1})^{-1}`$ and the path's later sections, by at most $`\lVert G_s\rVert_1`$ times as much. A decimator's mean of its paths adds $`\gamma(2)`$ of its terms, and the errors of a stage pass through those after it.
   - Where the rule of `engine.nonfinite_state` has set a state to 0, the responses are those of the recursion with this change, as in §2.3.
-- **The root mean square** of the error over noise is at most 1.25 times what the roundings of the operations above add up to where they are independent, and 1.5 times with a Kaiser-windowed stage. Each rounding has a variance of a twelfth of the square of its result's last place, and reaches the output by the sum of the squares of its response.
-- **Responses.** Each stage's response, and a plan's, the product of its stages', stage $`\ell`$ at $`t\,2^{m-\ell}`$ cycles per sample of its higher rate for $`t`$ cycles per sample of the highest rate, are computed in double-double and rounded once, each part within $`u`$ of itself and a bound of the double-double's error more.
-- The tests check, against mpmath (`scripts/halfband_references.py`), the nomes, every one the nearest binary64 to its value, the orders, the coefficients, the delays and the responses of elliptic stages, and the taps, the stopbands' peaks, which the bound holds within 3 %, the responses and the bound's points of Kaiser-windowed ones; that every design meets its condition; and that the running stages, at every level of the instruction set that the processor has, for one signal and for several, however their input is divided and across snapshots, lie within both bounds of the same stages in double-double, and near what mpmath makes of their transfer functions, flush their states by the rules and allocate nothing. The fuzz target checks the same on plans of up to three stages of any parameters and on any signal.
+- **The root mean square** of the error over noise is checked beside it (§1): it is at most 1.25 times what the roundings of the operations above add up to where they are independent, and 1.5 times with a Kaiser-windowed stage. Each rounding has a variance of a twelfth of the square of its result's last place, and reaches the output by the sum of the squares of its response.
+
+#### What is tested
+
+- Against mpmath (`scripts/halfband_references.py`):
+  - of elliptic stages, the nomes, every one the nearest binary64 to its value, the orders, the coefficients, the delays, the responses, and the largest magnitudes of their stopbands, which the bound holds;
+  - of Kaiser-windowed ones, the taps, the responses, the bound's points, and the largest magnitudes of their stopbands and of an edge's passband less 1, which the bounds hold within 3 %;
+  - of plans of up to three stages, the largest sum of all that folds together, sought over the whole band from 0 Hz to the Nyquist frequency.
+- That every design meets its condition, and every plan stops all that folds by the attenuation asked.
+- Of the running stages, at every level of the instruction set that the processor has, for one signal and for several, however their input is divided and across snapshots:
+  - that they lie within the bounds of the same stages in double-double, and near what mpmath makes of their transfer functions;
+  - that sinusoids at the ends of every band come out as the response says: at 0 Hz, right above it, at a quarter of the rate, right below the Nyquist frequency and at it, and at each frequency that folds onto one of these;
+  - that they flush their states by the rules and allocate nothing.
+- The fuzz target checks the same on plans of up to three stages of any parameters and on any signal.
 
 ### 2.2 Partitioned convolution
 
@@ -105,10 +187,10 @@ q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
 ### 2.3 IIR filters
 
 - A filter of high order is always represented as **a cascade of second-order sections** (with one first-order section for an odd order). Direct forms of high order are not used: where poles lie close to the unit circle (low cutoff frequencies, high Q), the rounding of the coefficients makes them unstable.
-- The coefficients and the states are held in f64.
+- The states are held in f64. A design holds its coefficients in twice that precision, by how far $`z`$ is from an end of the band (below).
 - The low-pass, high-pass and other filters **have orders that can be set**.
 - **Where parameters change in time, the state variable filter (SVF) is the default.** An SVF by trapezoidal integration (TPT, zero-delay feedback) stays stable even when its parameters move fast, which suits automation and modulation (Zavalishin, Simper).
-- **Coefficients are interpolated in the space of the SVF's parameters ($`g`$ and $`k`$).** Interpolating the coefficients of a direct form ($`b`$ and $`a`$) linearly can give intermediate coefficients with unstable poles; interpolating the SVF's parameters does not have this problem.
+- **While a parameter moves, every sample has coefficients of its own** (NODES §1.2), computed from the parameter's value there as the SVF's $`g`$ and $`k`$. The states of the SVF keep their meaning as these move. Those of a direct form go with its coefficients, and give transients where they change.
 - **Evaluating frequency responses:** every linear time-invariant (LTI) node has a function that returns its complex frequency response at any frequency. A second-order section evaluates it in closed form.
 - **Sections** (`mutos_kernels::iir`). A section is the transfer function below, a first-order one with $`b_2 = a_2 = 0`$. A plan holds the sections of a cascade, in their order, and the structure that runs them. It takes only finite coefficients, and the SVF only sections whose poles lie inside the unit circle: $`\lvert a_2\rvert \lt 1`$ and $`\lvert a_1\rvert \lt 1 + a_2`$, or $`\lvert a_1\rvert \lt 1`$ in the first order, each compared exactly.
 
@@ -116,7 +198,16 @@ q \leftarrow \lambda\,\frac{1 + 2q^4 + 2q^{16}}{1 + q^8 + q^{24}}
 H(z) = \frac{b_0 + b_1 z^{-1} + b_2 z^{-2}}{1 + a_1 z^{-1} + a_2 z^{-2}}
 ```
 
-- **The structures**, each with coefficients that it takes from the section's in double-double and rounds once. Direct form I computes $`y = b_2x_2 + b_1x_1 + b_0x - a_2y_2 - a_1y_1`$. The states of the transposed direct form II are what the past samples give to the next output and to the one after it: $`y = s_1 + b_0x`$, $`s_1 \leftarrow s_2 + b_1x - a_1y`$ and $`s_2 \leftarrow b_2x - a_2y`$. MUTOS puts the output into the states' sums as $`s_1 + b_0x`$, so that no rounding of an output enters the recursion, with $`e_1 = b_1 - a_1b_0`$ and $`e_2 = b_2 - a_2b_0`$:
+- **Held about an end of the band** (`iir::Near`). As a cutoff frequency falls toward 0 Hz, the poles crowd at $`z = 1`$, and as it rises toward the Nyquist frequency, they can crowd at $`z = -1`$. There $`1 + a_1 + a_2`$, or $`1 - a_1 + a_2`$, is as small as the square of the distance, and hardly a digit of it is left once $`a_1`$ and $`a_2`$ are rounded to binary64. A design therefore holds its section by $`w = z - \sigma`$, $`\sigma`$ the one of $`1`$ and $`-1`$ that its poles lie nearer to, in double-double:
+
+```math
+H = \frac{\beta_0w^2 + \beta_1w + \beta_2}{w^2 + \alpha_1w + \alpha_2}, \qquad \alpha_2 = 1 + \sigma a_1 + a_2
+```
+
+- There, $`a_1 = \alpha_1 - 2\sigma`$, $`a_2 = 1 - \sigma\alpha_1 + \alpha_2`$, $`b_0 = \beta_0`$, $`b_1 = \beta_1 - 2\sigma\beta_0`$ and $`b_2 = \beta_0 - \sigma\beta_1 + \beta_2`$. A first-order section is $`(\beta_0w + \beta_1)/(w + \alpha_1)`$.
+- What the errors of these coefficients make of the response stays below a quarter of one rounding, however near 0 Hz or the Nyquist frequency a cutoff frequency lies, for qualities up to $`10^{11}`$ and bands no narrower than $`10^{-8}`$ of their frequency. DESIGN §6.3 has the errors of rounded ones.
+- A section can also be given by $`b_0`$ to $`a_2`$ in binary64. It is then the section of just these numbers.
+- **The structures**, each with coefficients that it takes from the section's in double-double. Direct form I computes $`y = b_2x_2 + b_1x_1 + b_0x - a_2y_2 - a_1y_1`$. The states of the transposed direct form II are what the past samples give to the next output and to the one after it: $`y = s_1 + b_0x`$, $`s_1 \leftarrow s_2 + b_1x - a_1y`$ and $`s_2 \leftarrow b_2x - a_2y`$. MUTOS puts the output into the states' sums as $`s_1 + b_0x`$, so that no rounding of an output enters the recursion, with $`e_1 = b_1 - a_1b_0`$ and $`e_2 = b_2 - a_2b_0`$:
 
 ```math
 y = s_1 + b_0x, \qquad s_1 \leftarrow s_2 + e_1x - a_1s_1, \qquad s_2 \leftarrow e_2x - a_2s_1
@@ -129,7 +220,14 @@ v = x - s_2, \qquad s_1 \leftarrow s_1 - ds_1 + hv, \qquad s_2 \leftarrow s_2 + 
 ```
 
 - Its output's coefficients are $`n_1 = (e_1 - e_2)/(2h)`$ and $`n_2 = (e_1 + e_2)/(2p)`$, the latter the response at 0 Hz less $`b_0`$. A first-order section has the one state $`s_1 \leftarrow s_1 - ds_1 + hx`$, $`d = h = 1 + a_1`$, and $`y = n_1s_1 + b_0x`$, $`n_1 = e_1/(1 + a_1)`$.
-- **The structure is what the states mean, not how they are computed.** The recursions above define what a plan computes, and what its states mean when another plan goes on with them. The sections run by another form of the same recursion, which errs less and waits less: several samples at once, in states of its own.
+- **Where these coefficients come from.** All are taken from the section about its end, so that what is small there is not a difference of what is not. With $`\varepsilon = \beta_2 - \alpha_2\beta_0`$, they are $`e_1 = \beta_1 - \alpha_1\beta_0`$ and $`e_2 = \varepsilon - \sigma e_1`$. The SVF's $`1 + a_1 + a_2`$, $`1 - a_1 + a_2`$ and $`d`$ are
+
+| | $`1 + a_1 + a_2`$ | $`1 - a_1 + a_2`$ | $`d`$ |
+| --- | --- | --- | --- |
+| About 0 Hz | $`\alpha_2`$ | $`4 - 2\alpha_1 + \alpha_2`$ | $`\alpha_1 - \alpha_2/2`$ |
+| About the Nyquist frequency | $`4 + 2\alpha_1 + \alpha_2`$ | $`\alpha_2`$ | $`2 - \alpha_2/2`$ |
+
+- **The structure is what the states mean, not how they are computed.** The recursions above, with exact coefficients, define what a plan computes, and what its states mean when another plan goes on with them. The sections run by another form of the same recursion, which errs less and waits less: several samples at once, in states of its own.
 - **Several samples at once.** In every structure, a section is $`s \leftarrow As + Bx`$ and $`y = Cs + b_0x`$ with two states. $`M`$ samples on, its states and its outputs on the way are
 
 ```math
@@ -140,20 +238,24 @@ s_{n+M} = A^M s_n + \sum_{i=0}^{M-1} A^{M-1-i}Bx_{n+i}, \qquad y_{n+j} = CA^j s_
 - **The states in which the sections run.** They are $`z = Ts`$ with $`z_1 = Cs`$, the output less $`b_0x`$, and $`z_2`$ which the next output takes as it is beside a multiple of $`z_1`$.
   - The direct forms run in the states of the normal form, with $`c = -a_1/2`$. From those of the transposed form they are $`z_1 = s_1`$ and $`z_2 = cs_1 + s_2`$. Then $`z_1 \leftarrow cz_1 + z_2 + e_1x`$ and $`z_2 \leftarrow (c^2 - a_2)z_1 + cz_2 + (ce_1 + e_2)x`$.
   - The SVF's states are turned by the angle of $`(n_1, n_2)`$, so that $`z_1`$ lies along the output. Each is then scaled.
-  - **Why not the structure's own.** Where the poles lie near 1, as at low cutoff frequencies, the next output is a small difference of the direct forms' large states. Each rounding of these comes out magnified, by about $`1/\omega_0`$. In the states $`z`$ nothing cancels: $`z_2`$ is as small as what the output changes by from one sample to the next, and is rounded in units as small.
+  - **Why not the structure's own.** Where the poles lie near 1, as at low cutoff frequencies, the next output is a small difference of the direct forms' large states. Each rounding of these comes out magnified, by about $`1/\omega_0`$, and the rounding of the coefficients moves the response itself. In the states $`z`$ nothing cancels: $`z_2`$ is as small as what the output changes by from one sample to the next, and is rounded in units as small.
 - **What the rounding of the matrix leaves out is made up for.** $`A^M`$ rounded to binary64 errs by the same amount at every step. In a filter that rings for long, these errors add up to more than all other roundings. The difference between the exact power and the rounded one is therefore kept too, and applied to the states of one step before, for which nothing waits.
 - **The states stay as they are while the plan goes on.** Going over from $`z`$ to the direct forms' states and back brings the large roundings back. A filter does so only where another plan takes its place, and goes on with $`z`$ from one call to the next. For a plan in direct form I to go on from, it keeps the last two inputs and each section's last two outputs besides.
-- **The errors of one section**, in the root mean square over white noise of up to 1 (the highpass of RBJ's Cookbook with $`Q = 0.707`$, in calls of 512 samples):
+- **The errors of one section** against the design's own output, in the root mean square over white noise of up to 1 (the highpass of RBJ's Cookbook with $`Q = 0.707`$, over $`2^{21}`$ samples in calls of 512). Taken a sample at a time, a structure runs by its coefficients rounded to binary64:
 
 | Cutoff frequency (cycles per sample) | Direct form I, a sample at a time | The transposed form II, a sample at a time | The SVF, a sample at a time | Any structure as it runs |
 | --- | --- | --- | --- | --- |
-| 0.0001 | $`4.2 \times 10^{-12}`$ | $`4.8 \times 10^{-14}`$ | $`3.7 \times 10^{-17}`$ | $`2.6 \times 10^{-17}`$ to $`2.8 \times 10^{-17}`$ |
-| 0.001 | $`1.3 \times 10^{-13}`$ | $`4.7 \times 10^{-15}`$ | $`3.7 \times 10^{-17}`$ | $`2.8 \times 10^{-17}`$ |
-| 0.01 | $`4.4 \times 10^{-15}`$ | $`4.8 \times 10^{-16}`$ | $`3.9 \times 10^{-17}`$ | $`3.3 \times 10^{-17}`$ to $`3.4 \times 10^{-17}`$ |
-| 0.1 | $`1.4 \times 10^{-16}`$ | $`6.2 \times 10^{-17}`$ | $`4.3 \times 10^{-17}`$ | $`4.3 \times 10^{-17}`$ to $`5.1 \times 10^{-17}`$ |
-| 0.3 | $`3.2 \times 10^{-17}`$ | $`3.1 \times 10^{-17}`$ | $`4.2 \times 10^{-17}`$ | $`3.6 \times 10^{-17}`$ to $`3.9 \times 10^{-17}`$ |
+| $`10^{-8}`$ | $`4.7 \times 10^{-8}`$ | $`1.2 \times 10^{-10}`$ | $`2.4 \times 10^{-17}`$ | $`2.4 \times 10^{-17}`$ |
+| $`10^{-6}`$ | $`4.8 \times 10^{-9}`$ | $`6.6 \times 10^{-10}`$ | $`3.7 \times 10^{-17}`$ | $`2.6 \times 10^{-17}`$ to $`2.7 \times 10^{-17}`$ |
+| 0.0001 | $`4.3 \times 10^{-12}`$ | $`1.0 \times 10^{-12}`$ | $`3.7 \times 10^{-17}`$ | $`2.7 \times 10^{-17}`$ |
+| 0.001 | $`1.5 \times 10^{-13}`$ | $`1.2 \times 10^{-13}`$ | $`3.9 \times 10^{-17}`$ | $`2.9 \times 10^{-17}`$ |
+| 0.01 | $`4.4 \times 10^{-15}`$ | $`1.6 \times 10^{-15}`$ | $`4.8 \times 10^{-17}`$ | $`4.3 \times 10^{-17}`$ to $`4.4 \times 10^{-17}`$ |
+| 0.1 | $`1.4 \times 10^{-16}`$ | $`7.2 \times 10^{-17}`$ | $`5.6 \times 10^{-17}`$ | $`4.7 \times 10^{-17}`$ to $`4.8 \times 10^{-17}`$ |
+| 0.3 | $`3.6 \times 10^{-17}`$ | $`3.1 \times 10^{-17}`$ | $`5.1 \times 10^{-17}`$ | $`3.9 \times 10^{-17}`$ to $`4.0 \times 10^{-17}`$ |
+| 0.499 | $`9.1 \times 10^{-14}`$ | $`9.1 \times 10^{-14}`$ | $`5.4 \times 10^{-16}`$ | $`9.1 \times 10^{-18}`$ to $`1.0 \times 10^{-17}`$ |
+| $`0.5 - 10^{-6}`$ | $`4.2 \times 10^{-10}`$ | $`4.2 \times 10^{-10}`$ | $`2.4 \times 10^{-15}`$ | $`2.9 \times 10^{-18}`$ |
 
-- As it runs, a section errs by about as much as rounding its output once does, at any cutoff frequency and in any structure.
+- Rounding this input once errs by $`2.4 \times 10^{-17}`$. As it runs, a section errs by about twice that at most, at any cutoff frequency and in any structure.
 - **How many samples at once.** It goes by whether sections run by themselves or side by side:
 
 | What runs | $`M`$ | How |
@@ -188,36 +290,73 @@ s_{n+M} = A^M s_n + \sum_{i=0}^{M-1} A^{M-1-i}Bx_{n+i}, \qquad y_{n+j} = CA^j s_
 - **Bounds of running.** The worst case, which the tests compute for each input in double-double, holds for any order of a sum:
   - Each output and each state is a sum of terms, which errs by at most $`\gamma(m)\,T`$, $`T`$ the sum of its terms' magnitudes. With the rounding of the coefficients, $`m`$ is $`M + 3`$ for an output and $`M + 5`$ for a state. A state errs by $`u\lvert A^M\rvert\,T'`$ besides, $`T'`$ the largest such sum of a state, for the inputs of up to eight samples before: what makes up for the rounding of the matrix leaves them out.
   - The errors reach the cascade's output through the response from where they enter, so that the output lies within $`\sum_p\lVert h_p\rVert_1\,E_p`$ of that of the exact recursion on the same input, $`h_p`$ the impulse response from the point $`p`$ to the output and $`E_p`$ the error there.
-  - Where the structure's own recursion runs, its sums take the place of these. $`m`$ is then 5 in direct form I; 3 for $`s_1`$ and 2 for $`s_2`$ and $`y`$ in the transposed direct form II; and 4 for the states and 3 for $`y`$ in the SVF.
+  - Where the structure's own recursion runs, its sums take the place of these. With the rounding of the coefficients, $`m`$ is then 6 in direct form I; 4 for $`s_1`$ and 3 for $`s_2`$ and $`y`$ in the transposed direct form II; and 5 for the states and 4 for $`y`$ in the SVF.
   - A state that the rule of `engine.flush_below` sets to 0 errs by less than that threshold.
   - Where the rule of `engine.nonfinite_state` has set a state to 0, an error that is on its way through the section goes on by its other states alone. The response from $`p`$ is then that of the recursion with this change, which depends on when the error arises, and may be larger.
-- **The root mean square** of the error over noise goes by two things:
+- **The root mean square** of the error over noise is checked beside it (§1). It goes by two things:
   - the roundings of the sums above, taken as independent: $`\sum_p\lVert h_p\rVert_2^2\,\sigma_p^2`$ in square, $`\sigma_p^2`$ a twelfth of the mean square of the last place of what is rounded at $`p`$;
   - what the rounding of the coefficients makes of the same input.
   - Over many filters together, the errors are at most 1.1 times as much. One filter alone may err by up to twice as much where it is narrow, as few of the errors in a run are then independent.
-- **Responses.** A section's response at $`t`$ cycles per sample is computed in double-double from the cosines and sines of $`t`$ and $`2t`$, exact arguments, with a bound of its error; rounded once, each part lies within $`u`$ of itself and that bound. A plan's response is the product of its sections'.
-- **Second-order designs of RBJ's Cookbook** (`mutos_kernels::iir::design::cookbook`): the lowpass, the highpass, the bandpass of 0 dB at its peak, the notch, the allpass, the peaking filter and the two shelves, with $`\omega_0 = 2\pi f_0`$, $`\alpha = \sin\,\omega_0/(2Q)`$ and $`A = 10^{G/40}`$ for a gain of $`G`$ dB. They are computed in double-double, $`1 - \cos\,\omega_0`$ as $`2\,\sin^2(\omega_0/2)`$ and $`1 + \cos\,\omega_0`$ as $`2\,\cos^2(\omega_0/2)`$, so that neither cancels at an end of the band, and each coefficient, over $`a_0`$ and rounded once, is within $`u\lvert c\rvert + 2^{-90}s`$ of its exact value, $`s`$ the largest magnitude of the terms that it is formed from over $`a_0`$, at most $`8\,\mathrm{max}(1, A)^2`$.
-- **Matched designs** (`design::matched`; Vicanek 2016): second-order lowpass, highpass, bandpass and peaking filters whose poles are the analog filter's mapped by impulse invariance, $`a_2 = \mathrm{e}^{-2q\omega_0}`$ and $`a_1 = -2\mathrm{e}^{-q\omega_0}\,\cos(\sqrt{1 - q^2}\,\omega_0)`$, the cosine a hyperbolic one where $`q \gt 1`$, of $`q = 1/(2Q)`$, or $`1/(2Q\sqrt{G})`$ for the peaking filter of gain $`G`$. Their numerators come from Vicanek's closed forms, which match the analog filter's magnitude at chosen frequencies, so that the response does not cramp near the Nyquist frequency. Where $`(1 - q^2)\,\omega_0^2`$ lies within 4, the cosine is taken by its series in it, which the square root's slope at $`q = 1`$ does not reach. Each value is computed in double-double with a running bound of its error (Higham 2002, §3.3), and the design gives each coefficient's bound with the section.
+- **Responses.** A section's response at $`t`$ cycles per sample is computed in double-double about its end. With $`S = \sin^2\,\pi t`$ about 0 Hz, or $`\cos^2\,\pi t`$ about the Nyquist frequency, its denominator over $`z`$ is the following, and its numerator over $`z`$ the same of its own coefficients:
+
+```math
+\sigma\,(\alpha_2 - 2(1 + a_2)S) + \mathrm{j}\,(1 - a_2)\,\sin\,2\pi t
+```
+
+- Nothing cancels in it but where the response itself is small or resonates, at any $`t`$. The computation gives a bound of its error. Rounded once, each part lies within $`u`$ of itself and that bound. A plan's response is the product of its sections'.
+- **Second-order designs of RBJ's Cookbook** (`mutos_kernels::iir::design::cookbook`): the lowpass, the highpass, the bandpass of 0 dB at its peak, the notch, the allpass, the peaking filter and the two shelves, with $`\omega_0 = 2\pi f_0`$, $`\alpha = \sin\,\omega_0/(2Q)`$ and $`A = 10^{G/40}`$ for a gain of $`G`$ dB. They are held about 0 Hz where $`f_0`$ is below $`1/4`$, and else about the Nyquist frequency.
+  - Their coefficients come from $`\kappa = 1 - \sigma\,\cos\,\omega_0`$, which is $`2\,\sin^2(\omega_0/2)`$ or $`2\,\cos^2(\omega_0/2)`$, by sums that cancel nowhere. The poles, for one, have $`a_0 = 1 + \alpha`$, $`\alpha_1 = 2\sigma(\kappa + \alpha)/a_0`$ and $`\alpha_2 = 2\kappa/a_0`$.
+  - Each coefficient is within $`(420 + 10{\lvert x\rvert})\,u^2`$ of itself, $`x = G\,\log_2\,10/40`$, however near $`f_0`$ lies to 0 or to $`1/2`$. The one difference is $`\beta_1 = 2\sigma(\kappa - \alpha)/a_0`$ of the allpass, which is within as much of $`2(\kappa + \alpha)/a_0`$.
+- **Matched designs** (`design::matched`; Vicanek 2016): second-order lowpass, highpass, bandpass and peaking filters whose poles are the analog filter's mapped by impulse invariance, $`a_2 = \mathrm{e}^{-2q\omega_0}`$ and $`a_1 = -2\mathrm{e}^{-q\omega_0}\,\cos(\sqrt{1 - q^2}\,\omega_0)`$, the cosine a hyperbolic one where $`q \gt 1`$, of $`q = 1/(2Q)`$, or $`1/(2Q\sqrt{G})`$ for the peaking filter of gain $`G`$. Their numerators match the analog filter's magnitude at chosen frequencies, so that the response does not cramp near the Nyquist frequency.
+  - **The numerators.** Vicanek's closed forms lose the more digits the lower $`f_0`$ is. They come to the ones below, in which nothing is lost. There $`\varphi_1 = \sin^2(\omega_0/2)`$, $`\varphi_0 = 1 - \varphi_1`$, $`D = 1 + a_1 + a_2`$ and $`\Delta = 1 - a_2`$. $`r = (1 + a_2)\,\cos\,\omega_0 + a_1`$ is the real part of the denominator over $`z`$ at $`f_0`$, and $`R = r^2 + 4\Delta^2\varphi_0\varphi_1`$ its squared magnitude. $`N`$ is the numerator at the Nyquist frequency, $`s = b_0 - b_2`$, $`\rho = r/\varphi_1`$ and $`P = \varphi_0D/\varphi_1`$.
+
+| Filter | $`N^2`$ | $`s^2`$ | The coefficients |
+| --- | --- | --- | --- |
+| Lowpass | $`(Q^2R - D^2\varphi_0)/\varphi_1`$ | | $`b_0 = (D + N)/2`$, $`b_1 = (D - N)/2`$, $`b_2 = 0`$ |
+| Highpass | | | $`b_0 = b_2 = -b_1/2 = Q\sqrt{R}/(4\varphi_1)`$ |
+| Bandpass | $`\rho(\rho - 2P)`$ | $`\Delta^2 + \rho D/2`$ | $`b_1 = -N/2`$, $`b_0 = (s + N/2)/2`$, $`b_2 = b_0 - s`$ |
+| Peaking | $`P^2 + G^2\rho(\rho - 2P)`$ | $`G^2(\Delta^2 + \rho D/2 + D\rho(\rho - 2P)/(2(N + P)))`$ | $`b_1 = (D - N)/2`$, $`b_0 = ((D + N)/2 + s)/2`$, $`b_2 = b_0 - s`$ |
+
+- **Two differences are smaller still:** $`r`$ is about $`-q^2\omega_0^4/3`$, and $`Q^2R - D^2\varphi_0`$ about $`\omega_0^6/12`$. Where $`\omega_0`$ and $`q\omega_0`$ are 1 at most, both come from power series whose larger terms cancel beforehand, in the formula and not in the computation.
+- **The poles of a matched design** come from what makes their distances from the end small: $`\alpha_1`$ and $`\alpha_2`$ of $`1 - \mathrm{e}^{-q\omega_0}`$ and of 1 less the cosine about 0 Hz, or 1 more about the Nyquist frequency. Where $`(1 - q^2)\,\omega_0^2`$ is small, the latter is taken by its series, which the square root's slope at $`q = 1`$ does not reach.
+- Each of its values is computed in double-double with a running bound of its error (Higham 2002, §3.3), and the design gives each coefficient's bound with the section. The bounds hold however near $`f_0`$ lies to 0 or to $`1/2`$. They grow only as a design nears the edge of what it can match.
 - **Analog prototypes** (`mutos_kernels::iir::prototype`), of any order up to $`2^{20}`$, as zeros, poles and gain in double-double, $`H(s) = k\prod_i(s - z_i)/\prod_i(s - p_i)`$, each with its cutoff at 1 rad/s. Each complex root comes with its conjugate, its exact mirror. With $`\theta_k = \pi(2k - 1)/(2N)`$:
   - Butterworth's poles are $`-\sin\,\theta_k \pm \mathrm{j}\cos\,\theta_k`$. Linkwitz and Riley's of an even order $`N`$ (Linkwitz 1976) has each pole of Butterworth's of order $`N/2`$ twice, so that its lowpass and its highpass sum to an allpass.
   - Chebyshev's of type I of a ripple of $`R`$ dB has the poles $`-\sinh\,\mu\,\sin\,\theta_k \pm \mathrm{j}\cosh\,\mu\,\cos\,\theta_k`$, $`\mu = \mathrm{asinh}(1/\varepsilon)/N`$ and $`\varepsilon = \sqrt{10^{R/10} - 1}`$. That of type II of an attenuation of $`A`$ dB has the zeros $`\pm\mathrm{j}/\cos\,\theta_k`$ and the reciprocals of type I's poles of $`\varepsilon = 1/\sqrt{10^{A/10} - 1}`$.
   - The elliptic one of a ripple of $`A_\mathrm{p}`$ dB in $`[0, 1]`$ and an attenuation of $`A_\mathrm{s}`$ dB from $`1/k`$ on is Orfanidis's (2006). The degree equation $`NK'/K = K_1'/K_1`$ of $`k_1 = \varepsilon_\mathrm{p}/\varepsilon_\mathrm{s}`$ gives the selectivity $`k`$ through the nomes, $`\log\,q = (\log\,q_1)/N`$: $`q_1`$ comes from Jacobi's $`\lambda`$ as the halfbands' nome does (§2.1), and $`k`$ from $`q`$ by the theta functions (DLMF 22.2.2). With $`u_i = (2i - 1)/N`$, the zeros are $`\pm\mathrm{j}/(k\,\mathrm{cd}(u_iK, k))`$, the poles $`\mathrm{j}\,\mathrm{cd}((u_i - \mathrm{j}v_0)K, k)`$ and their conjugates, and for an odd $`N`$ the pole $`\mathrm{j}\,\mathrm{sn}(\mathrm{j}v_0K, k)`$, where $`v_0 = 2\,\mathrm{asinh}(y)/(\pi N)`$, $`y`$ the image of $`1/\varepsilon_\mathrm{p}`$ under $`k_1`$'s Landen transformations. cd and sn come from their circular values by the descending Landen transformation (DLMF 22.7), each modulus $`k_{n+1} = k_n^2/(1 + k_n')^2`$, which is $`(1 - k_n')/(1 + k_n')`$ without its cancellation.
-  - Bessel's poles (Thomson 1949) are the roots of the reverse Bessel polynomial $`\theta`$ of order $`N`$ (DLMF 18.34), found by Aberth's iteration (Aberth 1973) in double-double, the polynomial taken by its recurrence $`\theta_k = (2k - 1)\,\theta_{k-1} + s^2\theta_{k-2}`$, whose terms do not cancel near a root as the sum of its monomials does. The prototype is normalized for a group delay of 1 s at 0 Hz, or for a magnitude of $`1/\sqrt{2}`$ at 1 rad/s by Newton's method. Its order is at most 25: the roots grow ill-conditioned with the order, so that the iteration settles them within $`2^{-64}`$ of themselves up to order 25 and no closer than $`2^{-55}`$ at order 30.
+  - Bessel's poles (Thomson 1949) are the roots of the reverse Bessel polynomial $`\theta`$ of order $`N`$ (DLMF 18.34), found by Aberth's iteration (Aberth 1973) in double-double, the polynomial taken by its recurrence $`\theta_k = (2k - 1)\,\theta_{k-1} + s^2\theta_{k-2}`$, whose terms do not cancel near a root as the sum of its monomials does. The prototype is normalized for a group delay of 1 s at 0 Hz, or for a magnitude of $`1/\sqrt{2}`$ at 1 rad/s by Newton's method. Its order is at most 25: the roots grow ill-conditioned with the order. The iteration settles them within $`2^{2N - 112}`$ of themselves, or $`2^{-100}`$ up to order 6, which is $`2^{-62}`$ at order 25.
   - The gain $`k = \prod_i(-p_i)/\prod_i(-z_i)`$ makes the response 1 at 0 Hz, times $`10^{-R/20}`$, the passband's least, for an even order of type I or of the elliptic one, $`R`$ its ripple. The products are taken a pole and a zero in turn, so that they do not overflow where their ratio does not.
   - Ripples and attenuations are taken through $`\log_2(10^{x/10} - 1)`$, so that every finite specification whose roots and gain binary64 holds has them. Others are refused, as are orders so high for an elliptic specification that its selectivity rounds to 1.
-- **Bands and the bilinear transform** (`mutos_kernels::iir::transform::sections`). The band's edges are prewarped to $`\Omega = 2\,\tan\,\pi f`$, and the prototype's cutoff is taken to them: a lowpass by $`s \to s/\Omega`$, a highpass by $`s \to \Omega/s`$, a bandpass by $`s \to (s^2 + \Omega_0^2)/(Bs)`$ and a bandstop by $`s \to Bs/(s^2 + \Omega_0^2)`$, $`\Omega_0 = \sqrt{\Omega_\mathrm{l}\Omega_\mathrm{h}}`$ and $`B = \Omega_\mathrm{h} - \Omega_\mathrm{l}`$, the zeros at infinity to 0 or to $`\pm\mathrm{j}\Omega_0`$. Then $`z = (2 + s)/(2 - s)`$ takes every root, the zeros at infinity to $`-1`$, and the gain keeps the response. The transform takes only prototypes of finite roots and gain, each complex root with its conjugate and no more zeros than poles.
-- **Sections from roots**, by fixed rules. A complex pole and its conjugate make a group, and the real poles, from the farthest from the origin, pair in turn, an odd one left alone; the zeros likewise. The pole groups, from the nearest the unit circle, each take the remaining zero group of their kind, a single root or not, whose root lies nearest their own, the first in order of those that lie equally near. A search sweeps the zero groups by their roots' real parts, each distinct root once, so that for the prototypes' designs its time grows about as $`N\,\log\,N`$, not as $`N^2`$. The sections run from the pole group farthest from the unit circle to the nearest, and the first takes the whole gain. Each coefficient, a sum or a product of roots in double-double, is rounded once. Where a section so rounded does not keep its poles inside the unit circle or a coefficient is not finite, the design does not hold in binary64, and is refused.
+- **Bands and the bilinear transform** (`mutos_kernels::iir::transform::sections`). The band's edges are prewarped to $`\Omega = 2\,\tan\,\pi f`$, and the prototype's cutoff is taken to them: a lowpass by $`s \to s/\Omega`$, a highpass by $`s \to \Omega/s`$, a bandpass by $`s \to (s^2 + \Omega_0^2)/(Bs)`$ and a bandstop by $`s \to Bs/(s^2 + \Omega_0^2)`$, $`\Omega_0 = \sqrt{\Omega_\mathrm{l}\Omega_\mathrm{h}}`$ and $`B = \Omega_\mathrm{h} - \Omega_\mathrm{l}`$, taken as $`2\,\sin\,\pi(f_\mathrm{h} - f_\mathrm{l})/(\cos\,\pi f_\mathrm{h}\,\cos\,\pi f_\mathrm{l})`$ so that a narrow band keeps its digits, the zeros at infinity to 0 or to $`\pm\mathrm{j}\Omega_0`$. Then $`z = (2 + s)/(2 - s)`$ takes every root, the zeros at infinity to $`-1`$, and the gain keeps the response. How far each root is from the ends, $`z - 1 = 2s/(2 - s)`$ and $`z + 1 = 4/(2 - s)`$, is computed by itself, as a difference from $`z`$ would lose the digits of a root near one. The transform takes only prototypes of finite roots and gain, each complex root with its conjugate and no more zeros than poles.
+- **Sections from roots**, by fixed rules. A complex pole and its conjugate make a group, and the real poles, from the farthest from the origin, pair in turn, an odd one left alone; the zeros likewise. The pole groups, from the nearest the unit circle, each take the remaining zero group of their kind, a single root or not, whose root lies nearest their own, the first in order of those that lie equally near. A search sweeps the zero groups by their roots' real parts, each distinct root once, so that for the prototypes' designs its time grows about as $`N\,\log\,N`$, not as $`N^2`$. The sections run from the pole group farthest from the unit circle to the nearest, and the first takes the whole gain. Each section is held about the end that its poles lie nearer to, its coefficients the sums and the products, in double-double, of how far its roots are from there. A design is refused where a section does not keep its poles inside the unit circle in double-double, or a coefficient is not finite.
 - The tests check, against mpmath (`scripts/iir_references.py`):
-  - the cookbook's coefficients and the sections' responses within their bounds, the prototypes' roots and gains within $`2^{-90}`$ of themselves, Bessel's within $`2^{-60}`$, the designs' responses within what rounding their coefficients can change, and the matched sections within their running bounds;
-  - that each design meets its definition: the half-power points of Butterworth's and of Bessel's normalized for magnitude, Linkwitz and Riley's half amplitude at the crossover, Chebyshev's passband and stopband, the elliptic ones' equal ripples in both, and the cookbook's values at $`f_0`$;
-  - that the coefficients of each structure realize the section's transfer function.
+  - the coefficients of the cookbook's sections and of the matched ones, about the ends of the band, and the prototypes' roots and gains, every one of Bessel's among them, each within its bound;
+  - the designs' responses from 0 Hz to the Nyquist frequency, for $`f_0`$ from $`2^{-450}`$ to $`1/2 - 2^{-40}`$, qualities up to $`10^{12}`$ and bands as narrow as $`10^{-8}`$ of their frequency, each part within one rounding of the exact design's and what the coefficients' errors make of it;
+  - that each design meets its definition: the half-power points of Butterworth's and of Bessel's normalized for magnitude, Linkwitz and Riley's half amplitude at the crossover, Chebyshev's passband and stopband, the elliptic ones' equal ripples in both, and the cookbook's values at $`f_0`$ and at both ends of the band;
+  - that the coefficients of each structure realize the section's transfer function, and that stability is told exactly, one unit of the last place on either side of the unit circle.
 - The tests check of the running filters, at every level of the instruction set that the processor has, for one signal and for several, however their input is divided, across snapshots and where a plan of another structure goes on:
-  - that they lie within both bounds of the exact recursion in double-double, and near what mpmath makes of their sections (`scripts/run_references.py`);
-  - that they give the response of the plan in every structure, flush their states by the rules and allocate nothing.
+  - that they lie within their bounds of the exact recursion of the design in double-double, and near what mpmath makes of the design itself (`scripts/run_references.py`), over up to 200 000 samples;
+  - that the states that they leave lie within their bounds of the exact recursion's;
+  - that sinusoids from 0 Hz to the Nyquist frequency, those right beside both among them, come out as the response says, and that filters right beside either end lie within their bounds;
+  - that they flush their states by the rules and allocate nothing.
 - The fuzz target checks the same on cascades of any coefficients and of designs of any parameters, and on any signal.
 - **Peaking and shelving filters of high order** are still to be made, in two designs to choose from: that of Orfanidis (2005), from the prototypes of Butterworth, Chebyshev and elliptic filters, and that of Holters and Zölzer (2006). In the latter, the gain changes without the other coefficients being computed again, which suits automation of the gain.
 
-### 2.4 Antiderivative antialiasing by tables
+### 2.4 The aliasing of nonlinear functions
+
+A nonlinear function makes components above the Nyquist frequency, which fold into the band. The exact result is the function of the band-limited signal, without what lies above the Nyquist frequency (DESIGN §6.3). Oversampling (§2.1) and antiderivative antialiasing keep down what folds, and can be combined.
+
+#### The bound of what folds
+
+- It is computed from the function, the largest magnitude of the input and its band, for each factor of oversampling, and holds at every frequency of the band. The factor that a given attenuation needs follows from it (NODES §1.3).
+
+| Function | How it is bounded |
+| --- | --- |
+| A polynomial of degree $`N`$ | It makes the band at most $`N`$ times as wide. With a factor of $`(N + 1)/2`$ or more, nothing of it folds into the base band, and only what the filters on the way down leave remains (§2.1) |
+| A smooth function, such as $`\tanh`$ | A polynomial takes its place: the first terms of its Chebyshev series over the range of the input. That part is bounded as above. The whole of the rest counts as an error, and falls geometrically with the degree, by the ellipse on which the function is analytic (Trefethen 2008) |
+| A function with corners, such as hard clipping | The rest falls as $`1/N`$ alone, so that oversampling by itself does not reach a high attenuation. The corners are added in a band-limited form, as polyBLAMP does (Esqueda and others 2016), but as long as a windowed sinc. What its truncation leaves is bounded |
+
+#### Antiderivative antialiasing by tables
 
 - Antiderivative antialiasing (ADAA) applies a nonlinear function to the discrete-time signal interpolated in continuous time, convolves the result in continuous time and samples it again. In its first order, the output is the difference of the antiderivative $`F`$ of the nonlinear function $`f`$ between two consecutive input samples, divided by the difference of the inputs (Parker and others 2016, Bilbao and others 2017):
 
@@ -226,11 +365,11 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 ```
 
 - MUTOS holds the nonlinear function as a table, and obtains its antiderivative by numerical integration of the table (ADAA-LUT, Gabrielli and Squartini 2025). No analytic antiderivative is needed, so ADAA applies as it is to **any transfer function that a user draws**, which suits principle 5. It also takes less time to compute than analytic ADAA.
-- **It is combined with a low factor of oversampling.** In the comparison of Zheleznov and Bilbao (2024), a cubic kernel of interpolation reduced aliasing about as much as oversampling by 3, for fewer operations.
+- **ADAA enters the bound by the response of its kernel,** by which it convolves in continuous time. The kernel of the first order is a box of one sample. It lowers what lies right above the Nyquist frequency by 3.9 dB only, and the band itself as the mean of two samples does, down to 0 at the Nyquist frequency of the rate that it runs at. ADAA is therefore always combined with oversampling, and the bound taken of both together.
+- In the comparison of Zheleznov and Bilbao (2024), a cubic kernel of interpolation reduced aliasing about as much as oversampling by 3, for fewer operations.
 - Its first order adds a delay of half a sample, which the node reports (NODES §1.1).
-- Where two consecutive inputs are close, the quotient is ill-conditioned. Below a threshold, which is a setting, the value of $`f`$ at their midpoint takes its place.
+- Where two consecutive inputs are close, the quotient is ill-conditioned. Below a threshold, which is a setting, the value of $`f`$ at their midpoint takes its place. For inputs $`\Delta`$ apart, that errs by at most $`\Delta^2/24`$ times the largest $`{\lvert f''\rvert}`$ between them, which counts in the bound.
 - For systems with states of their own, there is an extension (Holters 2019). Linear interpolation is used there, for the sake of stability.
-- For hard clipping, correcting the samples around the points of clipping (polyBLAMP, Esqueda and others 2016) can be chosen as well.
 
 ### 2.5 LTI analysis: the frequency responses of subgraphs
 
@@ -260,8 +399,8 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 ```
 
 - An addition whose result is subnormal is exact, so the bound has no term for underflow; it holds wherever no partial sum overflows. With no input the sum is +0, and with one it is a copy of that input.
-- Over noise, the root mean square of the error is at most $`0.5\,u\sqrt{d}`$ of that of the sum.
-- The tests measure the sum against exact ones by Shewchuk's expansions, within both bounds, on numbers of every size, on pairs that cancel, on 50 000 inputs and on bytes at random (the property that the fuzz target checks). One input far greater than the others errs by as much as the additions that it goes through, which the tests count so for every input: at most $`d`$.
+- Over noise, the root mean square of the error, as a check beside the bound (§1), is at most $`0.5\,u\sqrt{d}`$ of that of the sum.
+- The tests measure the sum against exact ones by Shewchuk's expansions, within the bound and by the check, on numbers of every size, on pairs that cancel, on 50 000 inputs and on bytes at random (the property that the fuzz target checks). One input far greater than the others errs by as much as the additions that it goes through, which the tests count so for every input: at most $`d`$.
 
 ### 2.8 The discrete Fourier transform
 
@@ -279,7 +418,7 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 - **Bluestein's algorithm** takes a length with a prime factor above 7 where a fixed count of operations finds it cheaper (Rabiner, Schafer and Rader 1969). The count is of vectors of 4, whose operations cost the same whether or not all their places hold numbers: a prime from 23 on goes this way, whose butterfly by itself would have one number in each block. With the chirp $`w_m = \mathrm{e}^{-\pi\mathrm{j}\,m^2/n}`$, the transform becomes a convolution, which transforms of the least length $`L \ge 2n - 1`$ that is a multiple of 8 and has no prime factors but 2, 3 and 5 take circularly. Each $`w_m`$ takes its phase from the integer $`m^2 \bmod 2n`$, exactly.
 - **The real transform** of an even length $`n = 2h`$ takes the complex transform of $`z_m = x_{2m} + \mathrm{j}\,x_{2m+1}`$, of length $`h`$, and one pass that separates its even and odd parts; that of an odd length takes the complex transform of the same length.
 - **Twiddles** are computed when the plan is made, in double-double. The angle of $`k/n`$ of a turn is reduced to its octant with integers alone, and its distance from the octant's start or end, at most $`\pi/4`$, goes through the Taylor series of the cosine and the sine; a table of $`n`$ of them comes from about $`2\sqrt{n}`$ such values and their products. Rounded once, each twiddle is the binary64 nearest to its exact value unless that lies within $`2^{-100}`$ of itself of a midpoint, and errs by at most $`\mu = u\,(1 + 2^{-40})`$ of itself, $`u = 2^{-53}`$. libm takes no part, as its accuracy is not specified.
-- **The bound:** each plan bounds its own error. The computed transform $`\hat{y}`$ of $`x`$ lies within $`s\,\lVert x\rVert_2 + f`$ of the exact transform $`y`$ in the 2-norm wherever nothing overflows, $`f`$ bounding what roundings below the normal numbers add. A stage of radix $`R`$ errs by at most $`\eta`$ of its output's norm: its twiddles' products, each within $`2u`$ (Jeannerod et al. 2017), and its butterfly, within $`c(R)\,u`$; the first stage, whose twiddles are 1, by the latter alone. As each stage is $`\sqrt{R}`$ times a unitary map, the stages' errors compound to $`\varepsilon`$ of the transform's norm, $`\sqrt{n}\,\lVert x\rVert_2`$ (Higham 2002, §24.1).
+- **The bound:** each plan bounds its own error. The computed transform $`\hat{y}`$ of $`x`$ lies within $`s\,\lVert x\rVert_2 + f`$ of the exact transform $`y`$ in the 2-norm wherever nothing overflows, $`f`$ bounding what roundings below the normal numbers add. So each of its bins does too, from 0 Hz to the Nyquist frequency. A stage of radix $`R`$ errs by at most $`\eta`$ of its output's norm: its twiddles' products, each within $`2u`$ (Jeannerod et al. 2017), and its butterfly, within $`c(R)\,u`$; the first stage, whose twiddles are 1, by the latter alone. As each stage is $`\sqrt{R}`$ times a unitary map, the stages' errors compound to $`\varepsilon`$ of the transform's norm, $`\sqrt{n}\,\lVert x\rVert_2`$ (Higham 2002, §24.1).
 
 ```math
 \eta = 2u + \mu\,(1 + 2u) + c(R)\,u\,(1 + 2u + \mu\,(1 + 2u)), \qquad \varepsilon = \prod_i (1 + \eta_i) - 1, \qquad s = \varepsilon\,\sqrt{n}
@@ -294,9 +433,10 @@ y[n] = \frac{F(x[n]) - F(x[n-1])}{x[n] - x[n-1]}, \qquad F(x) = \int_{0}^{x} f(u
 
 - **Bluestein's bound** adds the chirp's products and the errors of the transforms of length $`L`$, carried through the convolution. It bounds the transform of $`x_m w_m`$ by $`\lVert x\rVert_1 \le \sqrt{n}\,\lVert x\rVert_2`$, so that it holds for every input, at the price of growing as $`\sqrt{n}`$ against the transform. **The real transform's bound** adds the pass over its even and odd parts to the bound of its complex transform.
 - Examples of $`s/(\sqrt{n}\,u)`$: 22.2 for $`n = 1024`$, 37.5 for 65536, 30.9 for 1000 and 22.4 for the prime 19; through Bluestein's algorithm, 1412 for 1009 and 23624 for 65537.
-- **The root mean square** of the error over noise is at most $`c\,u\sqrt{\log_2\,n}`$ of that of the transform: $`c = 0.8`$ where no prime factor of the length is above 7, 1.3 with one of up to 19, and 1.7 through Bluestein's algorithm.
+- **The root mean square** of the error over noise, as a check beside the bound (§1), is at most $`c\,u\sqrt{\log_2\,n}`$ of that of the transform: $`c = 0.8`$ where no prime factor of the length is above 7, 1.3 with one of up to 19, and 1.7 through Bluestein's algorithm.
 - Running a plan allocates nothing: the caller hands it a scratch buffer, so that one read-only plan can serve several nodes.
 - The tests check the twiddles against mpmath at 300 bits (`scripts/twiddle_references.py`), and the transforms against references in double-double, themselves checked against plain sums: at every length up to 300 and at longer ones, primes that Bluestein's algorithm takes among them, on numbers of every size and on subnormal ones, within the bounds. The kernels of every level are measured so at every length up to 1100 that they serve and at longer ones.
+- **Both ends of the spectrum** are tested by sinusoids whose transforms are geometric series in closed form: right beside 0 Hz and right beside the Nyquist frequency ($`2^{-30}`$ cycles per sample away), between two bins, and of 0, 1, 2, about $`n/2`$ and $`n - 1`$ whole cycles, at lengths up to 65,537. Every bin lies within the bound, and the inverse transform gives a sinusoid back from each of these bins alone.
 
 ### 2.9 Elementary functions
 
@@ -409,16 +549,28 @@ On short slices, vectors of 512 bits may take longer than those of 256. The next
 
 ### 2.11 Resampling by other ratios
 
-- **A rational ratio** is divided into a power of 2, made by halfband stages (§2.1), and a remainder $`L/M`$, made by a polyphase filter of a windowed sinc. The work of the polyphase stage grows with its rate, so it stands at the lowest rate of the chain.
-  - From 44.1 to 96 kHz, for instance, the ratio is $`2 \times 160/147`$: first $`160/147`$, to 48 kHz, and then one halfband stage.
-- **For any other ratio,** the windowed sinc is kept as a table of fine steps, and interpolated between them (Smith).
+- **A rational ratio** is divided into a power of 2 (§2.1) and a remainder $`L/M`$, made by a polyphase filter of a windowed sinc. The work of the polyphase stage grows with its rate, so it stands at the lowest rate of the chain.
+  - It stops everything from the Nyquist frequency of the lower one of the two rates on, so that halfbands serve for the power of 2 (`Plan::within`, §2.1).
+  - From 44.1 to 96 kHz, for instance, the ratio is $`2 \times 160/147`$: first $`160/147`$, to 48 kHz, and then one halfband. The signal has nothing above 22.05 kHz then, and the halfband's transition lies from there to 25.95 kHz.
+- **For any other ratio,** the windowed sinc is kept as a table of fine steps, and interpolated between them (Smith). The error of this interpolation counts in the bound.
+- **What folds, the images and the ripple of the passband are bounded together,** through all stages and up to the Nyquist frequency. The width of the transition band is shown in hertz (DESIGN §6.3).
 - The length of the filter, its window and that window's parameters, its transition band, the step of the table and the interpolation in it can all be set. The phase can be linear or minimum. Coefficients of minimum phase are made from those of linear phase, by the cepstrum.
 - The delays of all stages are summed, and reported as the node's (NODES §1.1).
 
 ### 2.12 Fractional delays
 
-- Linear interpolation, Lagrange interpolation of any order, Thiran's allpass filters and a windowed sinc can be chosen (Laakso and others 1996).
-- Allpass filters have a flat amplitude response, but let transients out when the delay changes fast. Where the delay is modulated, as in a chorus or by the Doppler effect, Lagrange interpolation or the windowed sinc is the default.
+- **A windowed sinc** gives the band-limited signal at the delayed time, which is the exact result (NODES §1.9). Laakso and others (1996) survey such filters.
+- **The bound** is the largest difference between its response and that of the ideal delay by $`\tau`$ samples, $`\mathrm{e}^{-\mathrm{j}\omega\tau}`$, over the whole passband and for every fraction of a sample. The transition band lies right below the Nyquist frequency, and its width is shown in hertz.
+- **Other interpolators are not used** (NODES §1.10). The table has the frequency up to which the error stays 100 dB below the signal at the worst fraction of a sample. From some 32 taps on, the windowed sinc comes nearer to the Nyquist frequency, 0.5 cycles per sample, than any of the others, and how near can be set. 480 taps are 5 ms to either side at 48 kHz.
+
+| Interpolator | Frequency, cycles per sample |
+| --- | --- |
+| Linear | 0.0014 |
+| Lagrange's, of 16, 32 and 64 taps | 0.18, 0.26 and 0.33 |
+| Thiran's allpass filters, of order 4, 8 and 16 | 0.087, 0.17 and 0.25 |
+| Windowed sinc, of 16, 32, 64, 256 and 480 taps | 0.12, 0.32, 0.41, 0.48 and 0.49 |
+
+- **Where the delay moves,** as in a chorus or by the Doppler effect, it stretches or squeezes the signal in time, and what is squeezed can pass the Nyquist frequency. The transition band is then lowered by the largest rate at which the delay shrinks.
 
 ### 2.13 Dynamics
 
@@ -435,7 +587,7 @@ Compressors, limiters, gates and envelope followers are built of these parts, di
 
 - **Loudness** follows ITU-R BS.1770-5: the K-weighting (two second-order sections, §2.3), the weights of the channels and the gating. Its annexes for advanced layouts of loudspeakers and for object-based audio serve spatial audio (DESIGN §2.4).
 - **The measures of EBU R 128 and the loudness range** follow EBU R 128 and EBU Tech 3342.
-- **True peaks** are found by oversampling (§2.1), as annex 2 of BS.1770-5 describes.
+- **True peaks** are found by oversampling (§2.1), as annex 2 of BS.1770-5 describes. At $`n`$ times the rate, a peak of a signal within the band of the base rate is at most $`1/\cos(\pi/2n)`$ times the largest sample (Boche and Wunder 2002): 0.688 dB more at 4 times, and 0.042 dB at 16 times. What the oversampling filter errs by comes on top of that.
 - The test signals of these standards check them.
 
 ### 2.15 Reverberation
@@ -452,8 +604,9 @@ Compressors, limiters, gates and envelope followers are built of these parts, di
 - The number of iterations, the step sizes and the conditions for stopping can be set.
 - **Bit completion** (NODES §2.6) can keep every sample inside its interval, or allow it outside at a penalty. For both, sparsity of the analysis and of the synthesis, and penalties convex and not, have been compared (Záviška and others 2021).
 - **The term that takes the phase into account (PHADQ)** is the $`\ell_1`$ norm of the differences in time between Gabor coefficients whose phases are corrected by the instantaneous frequency (Kovanda and Rajmic 2025).
-  - It did better than sparsity in listening tests and by a perceptual measure (PEMO-Q), and worse by the signal-to-distortion ratio. It takes 60 iterations instead of 500.
-  - It is the default, as completed bits are made to be heard. Real media are to confirm the choice.
+  - In its authors' evaluation, its signal-to-distortion ratio was below that of sparsity, with 60 iterations instead of 500.
+  - The terms are compared by that ratio, on real media, and not by listening tests (DESIGN §6).
+- **How far a solution of a convex problem is from the optimum** is bounded by the duality gap, by which the iterations stop.
 
 ### 2.17 Optimization over sequences: shortest paths
 
@@ -511,7 +664,7 @@ The scene (DESIGN §2.4) is rendered for loudspeakers at any places and for head
 | --- | --- | --- | --- |
 | Objects | Loudspeakers | VBAP (Pulkki 1997), with MDAP (Pulkki 1999) for the spread of a source | DBAP (Lossius and others 2009), which assumes no place of the listener, for installations |
 | Ambisonics | Loudspeakers | AllRAD (Zotter and Frank 2012), which also suits irregular layouts and those that cover a part of the sphere | |
-| Ambisonics | Headphones | MagLS (Schörkhuber and others 2018), which gives up the phase between the ears at high frequencies for the sake of the magnitude | |
+| Ambisonics | Headphones | Least squares of the difference from the head-related transfer functions, which are complex | MagLS (Schörkhuber and others 2018), which above a given frequency gives up the phase between the ears, and takes least squares of the difference of the magnitudes |
 
 - Other methods (EFAP, wave field synthesis) may come later. Before a method is made, it is checked for patents.
 - Head-related transfer functions are read from SOFA files (AES69). MUTOS reads the parts that it needs by itself, in the media reader (DESIGN §11.7), as the library for the container (HDF5) is a large body of C.
@@ -557,10 +710,11 @@ With 24 nodes, what is left out of each of these curves is less than the roundin
 
 #### What is promised
 
-- **The seconds of a beat** err by at most $`2^{-87} + m\,2^{-104}`$ of those that the segments from beat 0 to there take, $`m`$ of them, and by the seconds that $`2^{-98}`$ of a segment's length takes at the beat and at beat 0.
-  - An hour from beat 0, the first part is less than $`10^{-22}`$ seconds. The others are the rounding of the places of the two beats in their segments.
+- **The seconds of a beat** err by at most $`2^{-87} + m\,2^{-104}`$ of those that the segments from beat 0 to there take, $`m`$ of them. An hour from beat 0, that is less than $`10^{-22}`$ seconds.
+  - Where the tempo holds, only the beats between the two count. Such a segment is counted from its beat nearest to beat 0, so that nothing cancels, however far away its points lie.
+  - A segment whose tempo changes counts as a whole. Where the beat or beat 0 lies within one, the seconds that $`2^{-98}`$ of its length takes there are added: the rounding of the place in the segment.
 - **Where a handle lies below 0,** terms of $`y`$ cancel. The seconds are then those of a curve whose four tempi differ from the given ones by at most $`2^{-100}`$ of themselves.
-- **The beat of a second** is one whose seconds lie so close to the given one, but for $`2^{-100}`$ of itself.
+- **The beat of a second** is one whose seconds lie so close to the given one, but for $`2^{-100}`$ of itself, or of the point that its segment begins at, where the tempo changes there and that point lies farther from beat 0.
 - **Tempi lie between** $`2^{-400}`$ **and** $`2^{400}`$ beats a minute. Beyond these, digits of the double-doubles would fall below the normal numbers of binary64.
 - **The time:** on an i7-1360P, a beat takes 0.02 µs to place where the tempo is held, 0.5 µs on a straight line and 1.2 µs on a curve. The beat of a second takes from 2 to 6 µs on the latter two.
 
@@ -583,7 +737,7 @@ These are the laws by which Friberg and Sundberg (1999) described runners who co
 - Beats and seconds are fractions whose numerators and denominators have 63 bits (DESIGN §4). What has no room among them is rounded to the nearest one that has, by its continued fraction (DLMF §1.12): the nearest is the last convergent that has room, or the largest of the fractions on the way to the next one. Which of the two is nearer is told exactly, in integers.
 - **A simple fraction comes back.** The beat that is computed for a second is rounded to the nearest fraction. Every other fraction lies at least $`2^{-63}/q`$ away from one with the denominator $`q`$, which is far more than what the computation errs by. The second on which a simple beat falls therefore leads back to that beat exactly.
 - **Proved:** for all fractions and all double-doubles that there are, nothing of this overflows or panics, by Kani (DESIGN §13.4). A step of the search for the nearest fraction is proved for limits of 8 bits, as solvers take too long with more; the tests go on from there.
-- **The tests** hold the seconds, the beats and the tempi to what is promised here on 55 maps, by the closed form in mpmath, and any fractions, metres and maps to weaker bounds, by another quadrature.
+- **The tests** hold the seconds, the beats and the tempi to what is promised here: on 61 maps by the closed form in mpmath, and on any maps, drawn at random and by fuzzing, by another integration. This takes the integrand's Taylor series, and bounds its own error, what the series leaves out and the roundings, for every curve.
 
 ## 3. Sources
 
@@ -591,7 +745,7 @@ Planning and execution:
 
 - M. Frigo, S. G. Johnson, "The Design and Implementation of FFTW3," *Proceedings of the IEEE*, 93(2), 2005. https://math.mit.edu/~stevenj/papers/FrigoJo05.pdf
 
-Multistage halfband filters:
+Multistage filters:
 
 - R. E. Crochiere, L. R. Rabiner, "Further Considerations in the Design of Decimators and Interpolators," *IEEE Transactions on Acoustics, Speech, and Signal Processing*, ASSP-24(4), 296–311, 1976. https://web.ece.ucsb.edu/Faculty/Rabiner/ece259/Reprints/105_further%20considerations.pdf
 - "Optimizing the Half-band Filters in Multistage Decimation and Interpolation," DSPRelated. https://www.dsprelated.com/showarticle/903/optimizing-the-half-band-filters-in-multistage-decimation-and-interpolation.php
@@ -626,7 +780,7 @@ State variable filters:
 - V. Zavalishin, *The Art of VA Filter Design*, rev. 2.1.2, Native Instruments, 2020. https://web.archive.org/web/20260201221722/https://www.native-instruments.com/fileadmin/ni_media/downloads/pdf/VAFilterDesign_2.1.2.pdf
 - A. Simper, the linear trapezoidal SVF (Cytomic's technical papers), as explained with the implementation of chowdsp_utils. https://ccrma.stanford.edu/~jatin/chowdsp/chowdsp_utils/classchowdsp_1_1StateVariableFilter.html
 
-Antiderivative antialiasing:
+The aliasing of nonlinear functions (with Trefethen 2008, below):
 
 - J. D. Parker, V. Zavalishin, E. Le Bivic, "Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time Convolution," DAFx-2016. https://dafx.de/paper-archive/details/vem_XXF5qBbfiWOH2RVVAA
 - S. Bilbao, F. Esqueda, J. D. Parker, V. Välimäki, "Antiderivative Antialiasing for Memoryless Nonlinearities," *IEEE Signal Processing Letters*, 24(7), 2017. https://aaltodoc.aalto.fi/items/470aab15-1702-4ccf-a148-24e6173079fb
@@ -671,6 +825,7 @@ Resampling by other ratios, and fractional delays:
 
 Dynamics and metering:
 
+- H. Boche, G. Wunder, "Über eine Verallgemeinerung eines Resultats von Riesz über trigonometrische Polynome auf allgemeine bandbegrenzte Funktionen," *ZAMM*, 82(5), 347–351, 2002; and G. Wunder, H. Boche, "Peak Value Estimation of Bandlimited Signals from Their Samples, Noise Enhancement, and a Local Characterization in the Neighborhood of an Extremum," *IEEE Transactions on Signal Processing*, 51(3), 771–780, 2003. https://doi.org/10.1109/TSP.2002.808086
 - D. Giannoulis, M. Massberg, J. D. Reiss, "Digital Dynamic Range Compressor Design—A Tutorial and Analysis," *Journal of the Audio Engineering Society*, 60(6), 399–408, 2012. https://aes2.org/publications/elibrary-page/?id=16354
 - ITU-R BS.1770-5, "Algorithms to measure audio programme loudness and true-peak audio level," 2023. https://www.itu.int/rec/R-REC-BS.1770-5-202311-I
 - EBU R 128, "Loudness normalisation and permitted maximum level of audio signals." https://tech.ebu.ch/publications/r128

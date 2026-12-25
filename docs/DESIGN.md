@@ -28,6 +28,7 @@ This document sets the constraints that the implementation follows. [docs/NODES.
    - The defaults are chosen for the main use, making music. Choices for other uses, such as making films and animation, are offered as well.
    - Structural premises are not settings: that the graph is a DAG (principle 3), that the inside of the graph runs at one rate (§2.3), that the types of edges are checked (§3.1). Changing them would make another program.
    - Atomic saving (§11.5) and the verification of the hashes of media forbid the user nothing, so there is no means to loosen them.
+   - **A method that errs by about as much as the signal itself over a wide part of the band is not offered** (docs/NODES.md §1.10). No bound could tell anything of it, and another method does the same within a bound. Accuracy sets no other limit to this principle.
    - This principle asks the following of the implementation:
      - **Every setting that affects the sound of the output is saved in the project.** Kept in the application's settings alone, it would make one project sound different on different machines or settings. The application's settings serve only as the defaults of new projects and nodes.
      - **Checks refuse only values for which the computation is undefined.** Non-finite values (NaN and infinities) are refused, and so are values with which the computation cannot be made at all, such as a filter of length 0. Extreme values for which it is defined, such as a very long filter, are accepted. Where one of them then makes something fail, as when memory cannot be allocated, MUTOS does not abort: it shows the user an error.
@@ -82,7 +83,9 @@ A typical path is as follows; the nodes can be rearranged freely.
   - The inside of the graph thus runs entirely at one rate, and the scheduler may assume that every node has the same block length.
 - Where a device's rate differs from the project's, the device output node converts just before its output, and the device input node just after its input. What flows in the graph is always at the project's rate.
 - As the rate can change, positions on the timeline must not be stored as numbers of samples (§4).
-- **Independence of the sample rate:** the parameters of MUTOS's own nodes are held in **physical units that do not depend on the sample rate**: seconds for time, hertz for frequency (docs/NODES.md §1.2). When one project is exported at different rates, the differences within the audible band must lie within the tolerance that each node sets. A parameter whose behaviour depends on the rate says so in its documentation.
+- **Independence of the sample rate:** the parameters of MUTOS's own nodes are held in **physical units that do not depend on the sample rate**: seconds for time, hertz for frequency (docs/NODES.md §1.2). A parameter whose behaviour depends on the rate says so in its documentation.
+- **At any rate, accuracy is promised up to the Nyquist frequency** (§6). An export lies within its bounds of the exact result at its rate over the whole band, from 0 Hz to half the rate: up to 384 kHz at 768 kHz.
+  - No tolerance is set for the difference between exports at two rates. Their Nyquist frequencies differ, and so do the exact results themselves. Each is measured against the exact result at its own rate.
   - Changing the rate resamples the media, compiles the schedule again, restarts the plugins (CLAP's `deactivate` and `activate`, for instance) and makes the prerendered outputs again (their keys include the rate, §5.2).
 
 ### 2.4 Spatial audio (later)
@@ -163,7 +166,7 @@ Edges have four types. Edges of different types cannot be connected. Scenes come
   - Signals are summed by mixers, notes are joined by a node of their own, and controls are combined by nodes. Each of these is then seen in the graph (principle 1), and has a place for its settings, such as what becomes of a note that two lanes hold at once.
 - Controls are sequences of breakpoints rather than of samples because third-party plugins can take changes of parameters only as events (CLAP's parameter events, VST3's `IParameterChanges`, AU's scheduled parameters). MUTOS's own nodes expand them into ramps sample by sample as they need.
 - **The type of a control is a value space.** The space decides the dimensions and what interpolation means.
-  - Examples of spaces: a linear scalar; a logarithmic scalar (frequencies and the like move at an uneven speed to the ear unless interpolated in a logarithmic space); decibels; discrete values (enumerations and Booleans, not interpolated but changing in steps); angles (from 359° to 1° through 0°, which interpolating components cannot do); positions in three dimensions; orientations (quaternions, interpolated by spherical linear interpolation).
+  - Examples of spaces: a linear scalar; a logarithmic scalar (pitch goes by the logarithm of the frequency, so that one that moves at an even speed is a straight line there); decibels; discrete values (enumerations and Booleans, not interpolated but changing in steps); angles (from 359° to 1° through 0°, which interpolating components cannot do); positions in three dimensions; orientations (quaternions, interpolated by spherical linear interpolation).
   - A space has a set of permitted interpolations, from which each segment chooses. For positions in three dimensions, for instance, both a straight line and an orbit around the listener are legitimate intentions.
   - Only edges of the same space can be connected. The unit of a number belongs to its space (hertz, seconds, beats, metres and so on), so that a time cannot drive a frequency by mistake, and screens can show it. Spaces are converted by explicit nodes.
   - The shape of a segment is not limited to a straight line: curves (exponentials, powers and so on) can be held too. At the boundary with a third-party plugin, a segment is divided adaptively into a polyline and turned into points, keeping within a bound of the error measured in its space. The bound is a setting (principle 5).
@@ -371,7 +374,7 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
   - **Independence of block length:** rendering in the background is efficient with a block length other than playback's. A node that computed something else at another block length, such as a parameter that moved once a block, would sound different when prerendered (§6.2).
   - **The result computed continuously is the right one:** when the playback position moves, the internal state of each node is usually cleared before computing again (the reset of docs/NODES.md §1.1). The tails of reverbs and the like then sound different from a computation continuous from the start of the song. A prerendered output holds the result computed continuously from the start, so its tails are right even where playback starts in the middle. **As in export, the result computed continuously from the start is the right one.** The user interface shows that the sound just after the playback position moves, where there is no prerendered output, is an approximation.
 - Tests measure the output with prerendering and the output without it against one reference (§13.4).
-- **Parts that contain third-party plugins** have no bound of error (§6.2), so their prerendered output and the computation in real time may differ audibly. A plugin's output can change at every computation in the first place, and a prerendered output is one realization of it.
+- **Parts that contain third-party plugins** have no bound of error (§6.2), so that nothing limits how far their prerendered output and the computation in real time may differ. A plugin's output can change at every computation in the first place, and a prerendered output is one realization of it.
 
 #### Keys and invalidation
 
@@ -383,7 +386,8 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
   - the build of MUTOS, as another build may compute more accurately, or put right what was wrong. The level of the instruction set is not in the key, as every level is held to the same bounds (§6.1).
 - **Invalidation by range of time:** an edit on the timeline does not change the output before the time of the edit, so only what follows the time of the edit is invalidated.
   - Processing with internal state can carry a change at one time into everything after it (a delay with feedback, self-oscillation, the state of a compressor and so on). The length of a tail (docs/NODES.md §1.1) is the time from silence at the input to silence at the output, not the reach of a change. By default, everything from the time of the edit to the end of the project is invalidated.
-  - Where the output made again differs from the old prerendered output over a certain length by no more than their bounds of error allow, and the internal states of MUTOS's own nodes do likewise, the old output may be used from there on. This does not apply to parts that contain plugins, whose internal states cannot be compared.
+  - **The old output may be used again from some time on** where it stays within the bounds promised. The internal states of the computation made again are compared with the old one's snapshot of the same time. The bounds of the nodes' responses tell how much of that difference can reach any later output. Where this and the old output's own error together lie within the bounds, the old output serves from there on.
+    - Nothing bounds that for parts that amplify differences, nor for those that contain plugins, whose internal states cannot be read. They are always made again to the end.
 - **Detecting changes of a plugin's state:** changes of parameters arrive as events, but the internal state of a plugin (samples loaded through its GUI, settings not exposed as parameters) may be invisible.
   - Notifications of a changed state, such as CLAP's `clap_host_state.mark_dirty` and VST3's `IComponentHandler2::setDirty`, invalidate.
   - Operations made while a plugin's GUI is open are taken as possibly changing its state, even without a notification. When the GUI is closed, the state is saved (`getState` and the like) and hashed, and a hash different from before invalidates.
@@ -423,14 +427,21 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
 
 What MUTOS promises of an output is its **accuracy**: how far it may lie from the exact result of the project's settings. Of two outputs, the one nearer to the exact result is the right one, whatever form, machine or version gave the other.
 
+**Accuracy is a matter of numbers alone.**
+
+- **Whether a person can hear an error MUST NOT decide anything about accuracy** (in the sense of RFC 2119): no tolerance, no band for which a promise holds, no default and no choice of a method goes by the audible band, by listening tests or by a model of hearing.
+- **At any sample rate, the promise covers the whole band from 0 Hz to the Nyquist frequency:** at 768 kHz, up to 384 kHz. It holds at extremely low frequencies and right below the Nyquist frequency as it does between.
+- **Only bounds that can be proved count.** They contain the errors of the method (truncation, interpolation, discretization, aliasing) as well as those of rounding (§6.3). A maximum measured at sample points, statistics or a factor from experience takes the place of none.
+- Scales of hearing may still be an **objective** that a user chooses, such as a weighting for automatic equalization or a loudness standard (docs/NODES.md §3.4). They decide what is computed, not how accurately.
+
 ### 6.1 How accuracy is checked
 
 - **Each part promises bounds of its error,** not an order of operations (docs/ALGORITHMS.md). A part (a sum, a filter, a resampler and so on) may have many forms: the portable one, one for each level of instruction set, one for several signals side by side, one for short blocks.
 - **The tests measure each form against a reference itself,** never against another form, as an error that two forms share would pass such a comparison unseen.
 - **The reference** computes the definition anew, exactly or in at least twice the precision of binary64, or comes from mpmath. What it takes from the code that it measures, such as the coefficients of a plan, has tests of its own against mpmath.
-- **Two bounds** follow from an analysis of the rounding errors:
-  - The bound of the worst case, which no input may pass. It holds for any order in which a form may take the operations.
-  - The bound of the error's root mean square over noise, which goes by what independent roundings add up to. The worst case lies far above the usual error, so that a form that loses a few bits stays within the first bound, but not within this one.
+- **The bound is that of the worst case,** from an analysis of the errors. No input may pass it, and it holds for any order in which a form may take the operations. It alone decides whether an output is right.
+- **The root mean square of the error over noise is a check beside the bound, and no promise.** It is compared with what independent roundings add up to. That is a model and proves nothing. But the worst case lies far above the usual error, so that a form that loses a few bits without need stays within the bound, and this check finds it.
+- **Both ends of the band are tested:** signals at 0 Hz, right above it, right below the Nyquist frequency and at it, and filters designed there. Digits cancel there more than anywhere else (§6.3).
 - **Equal results MUST NOT be asked for** (in the sense of RFC 2119) by the design, a test, a baseline or a review: neither of two forms, levels, processors, builds or versions, nor of two runs that divide the work in other ways (§6.2).
   - They are no evidence that a result is right.
   - Whoever asks for them keeps one sequence of rounded operations, though another be faster or more accurate.
@@ -445,10 +456,41 @@ What MUTOS promises of an output is its **accuracy**: how far it may lie from th
 - **The sum of each mixer is taken over a binary tree, not in the order in which threads finish.** The partial sums are scheduled as nodes of the graph, and any thread can compute one as soon as both of its children are ready.
   - The parallelism is the same as summing in the order of completion, and the bound of the error falls from the $`O(N \varepsilon)`$ of sequential addition to $`O(\varepsilon\,\log\,N)`$.
   - Why not the order of completion: there is no atomic addition of f64, so it would need a lock or a CAS, and the cache line of the bus would move between cores N times. What it would save (the additions left after the last input) is about 0.1 % of a block's period.
-- **Where a loop amplifies differences,** as feedback through a nonlinear node can, every rounding grows with time, until no bound of the samples holds. Tests compare the spectra and the statistics of such outputs with the reference's.
+- **Where a loop amplifies differences,** as feedback through a nonlinear node can, every rounding grows with time, until a bound of the output itself says nothing. MUTOS promises **a bound for every single step** there: no step lies farther than that from the exact step from the same state and input. The whole run is then an exact run of a system that is disturbed by no more than so much at each step.
+  - Tests read the state before each step, take one step from there by the reference, and compare.
 - **Making a fault again:** fuzzing records the input, the settings and the order in which the threads took the nodes, and can run them again in that order.
 - **Third-party plugins have no bounds of error.** They may use random numbers and time internally, and what they compute is not known.
 - **The result computed continuously is the right one:** the exact result is that of a computation from the start of the song. The output computed with internal states cleared, just after the playback position moves, is an approximation of it (§5.2).
+
+### 6.3 Exact results, and the errors of a method
+
+Every node defines its exact result by a formula, and its bounds contain every departure from it. docs/NODES.md §1.9 lists them.
+
+- **A computation on samples** (sums, gains, matrices, delays by whole samples, recursions, windows) has the formula of its samples as its exact result. Rounding is its only error.
+- **Processing that is defined in continuous time** (analog filters, distortion, delays by fractions of a sample, oscillators, conversion between rates) has this as its exact result: the processing of the band-limited signal that the samples stand for, of which the part up to the Nyquist frequency is sampled. Discretization, truncation, interpolation and aliasing all count as errors.
+
+#### Aliasing
+
+- What folds into the band is bounded **as a sum, through all stages,** at every frequency from 0 Hz to the Nyquist frequency. The attenuation of each stage's stopband by itself promises nothing of that sum.
+- The bound holds for the coefficients as they are rounded, and between the points at which it is evaluated (docs/ALGORITHMS.md §2.1).
+- Where a rate is converted in several stages, the one beside the lowest rate stops everything from that rate's Nyquist frequency on. A halfband does not serve there, as its response at that frequency is 1/2 or more.
+
+#### The transition band is shown
+
+- A filter of finite length has a band, between what it passes and what it stops, in which its response falls from 1 to 0. MUTOS puts it right below the Nyquist frequency and tells its width in hertz.
+- The length of the filter in seconds alone decides that width. With half a length of $`T`$ seconds and an attenuation of $`A`$ dB, a Kaiser window needs some $`(A - 7.95)/(14.36 \cdot 2T)`$ Hz: about 1 kHz for 150 dB and 5 ms.
+
+#### How coefficients are held
+
+- Rounding a coefficient to binary64 counts as an error too. However exact a design is, its output is not where the rounded coefficients respond otherwise.
+- The poles of a filter with a low cutoff frequency crowd at $`z = 1`$, and those of a high one can crowd at $`z = -1`$. There the sum of its coefficients is as small as the square of the distance, and rounding them loses it. Sections are therefore held by how far $`z`$ is from the nearer of the two points, in twice the precision (docs/ALGORITHMS.md §2.3).
+
+| Cutoff frequency, cycles per sample | Error of the response where five coefficients are rounded to binary64 | As MUTOS holds them |
+| --- | --- | --- |
+| $`10^{-2}`$ | $`10^{-14}`$ to $`10^{-13}`$ | less than a quarter of a rounding |
+| $`10^{-4}`$ | $`10^{-10}`$ to $`10^{-9}`$ | the same |
+| $`10^{-6}`$ | $`10^{-7}`$ to $`10^{-5}`$ | the same |
+| $`10^{-8}`$ | $`10^{-2}`$ to $`10^{-1}`$ | the same |
 
 ## 7. Languages and rules of implementation
 
@@ -471,7 +513,7 @@ What MUTOS promises of an output is its **accuracy**: how far it may lie from th
   - **No intrinsics (`core::arch`).** The portable forms leave optimization to the compiler, and the hand-written forms show exactly the instructions that they execute.
   - The parts in C, C++, C# and Swift (the frontends, the layout checks, the host of AUv3) hold no assembly.
   - **`.S` files** are allowed only where a naked function cannot do (none so far). They would then follow kiral's build.rs.
-  - Each kernel first has a portable form in Rust (its reference). A form in assembly is added only with **a measurement showing the portable form slower**, made with `mutos-tools bench` in the dist profile (§9), and is tested against the reference at each level of instruction set.
+  - Each kernel first has a portable form in Rust. A form in assembly is added only with **a measurement showing the portable form slower**, made with `mutos-tools bench` in the dist profile (§9), and is tested against the reference (§6.1) at each level of instruction set.
   - Assembly pays most in resampling, the FFT and partitioned convolution, and the filters of oversampling. Sums and gains are bound by memory, and the compiler's automatic vectorization usually suffices for them.
 - **Unsafe code:** a call of assembly or of an operating system's function is one operation in one unsafe block, with a comment that says why it is sound. Crates that need no unsafe code forbid it at their roots.
 - **Lints:** those of kiral (`missing_docs`, `clippy::pedantic`, `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block`, `as_conversions` and others denied).
@@ -517,7 +559,7 @@ Two things are kept apart here: the instruction set that the builds assume (the 
 - x86-64-v3 is the baseline of Keptone and ADLplug-Next as well. Every x86-64 machine that runs a DAW in 2026 has it.
 - With FMA in hardware, `f64::mul_add` is one instruction in the portable forms, which makes them fast. Rust does not contract floating-point operations (into FMAs) by itself, so FMAs come from explicit `mul_add` and from the kernels in assembly.
 - A build for x86-64-v4, which assumes AVX-512, is made as well.
-- The kernels of each level are checked against their references. Levels that no runner has (AVX-512 and so on) are tested under Intel SDE (as Keptone's `ci/emulated.sh` does).
+- The kernels of each level are measured against the reference (§6.1). Levels that no runner has (AVX-512 and so on) are tested under Intel SDE (as Keptone's `ci/emulated.sh` does).
 
 Every build for x86-64 changes two tunings of LLVM (`.cargo/config.toml`). Neither affects code for which AVX-512 is not enabled.
 
@@ -537,7 +579,7 @@ A plan is made for one level, and holds its coefficients laid out for the kernel
 
 | Level | Processors | How it takes vectors |
 | --- | --- | --- |
-| `portable` | Only where it is asked for | The reference. Making vectors is left to the compiler |
+| `portable` | Only where it is asked for | Rust alone. Making vectors is left to the compiler |
 | `neon` | AArch64 | 128 bits |
 | `avx2` | x86-64 without AVX-512, except Zen 3 | 256 bits |
 | `avx2-zen3` | AMD's Zen 3 | As `avx2`, but for the first stage of the Fourier transform |
@@ -572,7 +614,7 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 | Work | Zen 5 | Granite Rapids | Emerald Rapids | Zen 4 | Ice Lake | Zen 3 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Level | `avx512` | `avx512-intel` | `avx512-intel` | `avx512-halves` | `avx512vl` | `avx2-zen3` |
-| Windowed halfband, decimating by 2 | 0.54 | 0.58 | 0.53 | 0.96 | 1.00 | 1.00 |
+| Windowed halfband of 159 taps, decimating by 2 | 0.54 | 0.58 | 0.53 | 0.96 | 1.00 | 1.00 |
 | IIR filter, 8 sections, 2 signals | 0.53 | 0.64 | 0.64 | 0.90 | 0.97 | 1.00 |
 | Complex Fourier transform, 1024 numbers | 0.70 | 0.78 | 0.77 | 0.92 | 0.97 | 0.98 |
 | Real Fourier transform, 1024 numbers | 0.62 | 0.73 | 0.72 | 0.92 | 0.96 | 0.99 |
@@ -609,7 +651,7 @@ Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the 
 
 | Time on Ice Lake (`avx2` is 1) | 512 bits (`avx512`) | 256 bits (`avx512vl`) |
 | --- | --- | --- |
-| Windowed halfband, decimating by 2 | 0.83 | 1.00 |
+| Windowed halfband of 159 taps, decimating by 2 | 0.83 | 1.00 |
 | IIR filter, 8 sections, 2 signals | 0.81 | 0.97 |
 | In a chain | 1.05 | 0.97 |
 

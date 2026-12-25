@@ -17,6 +17,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Whether the longest tests go through all of their cases, as they do in release builds. A debug build, whose steps take some
+/// thirty times as long, takes fewer of the same ones: it is to find overflows and broken assertions.
+pub const ALL: bool = !cfg!(debug_assertions);
+
 /// SplitMix64 (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA
 /// 2014): the same numbers from the same seed on every machine, so that a test that fails fails
 /// again.

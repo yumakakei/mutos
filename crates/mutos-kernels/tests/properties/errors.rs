@@ -6,9 +6,14 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! What the errors of a part are measured by: its exact outputs in double-double, and the two bounds that an analysis of the
-//! roundings gives them (docs/DESIGN.md §6.1). Every form of a part, at every level and however its input is divided, is held
-//! to these, and none to what another form gives: an error that two forms shared would pass.
+//! What the errors of a part are measured by: its exact outputs in double-double, and the bound that an analysis of the
+//! roundings gives them for any input and any order of the operations (docs/DESIGN.md §6.1). Every form of a part, at every level
+//! and however its input is divided, is held to that, and none to what another form gives: an error that two forms shared would
+//! pass.
+//!
+//! That bound alone decides whether a form is accurate. Beside it, the errors of long runs over noise are compared with what as
+//! many independent roundings add up to in the root mean square. This is a model and bounds nothing, but it finds what the
+//! bound leaves room for: a form that loses digits without need.
 
 use std::fmt::{Debug, Display};
 
@@ -24,9 +29,9 @@ pub const TINY: f64 = f64::from_bits(1);
 /// not.
 pub const LARGE: f64 = f64::from_bits((1023 + 900) << 52);
 
-/// How many times the root mean square that independent roundings add up to an error's may be: a form may take the
-/// operations in another order than the documentation of its part states, by which the sums that it rounds are of other
-/// sizes, but none may lose half a bit.
+/// How many times the root mean square that independent roundings add up to an error's may be, in the check beside the bound: a form
+/// may take the operations in another order than the documentation of its part states, by which the sums that it rounds are of
+/// other sizes, but none may lose half a bit.
 pub const ROOM: f64 = 1.25;
 
 /// γ(m) = mu/(1 − mu), which bounds the relative error of a product of m factors 1 + δ, |δ| ≤ u.
@@ -52,8 +57,8 @@ pub fn variance(x: f64, least: f64) -> f64 {
 pub trait Number: Copy + std::ops::Add<Output = Self> + std::ops::Sub<Output = Self> {
     /// The number of a binary64, exactly.
     fn of(x: f64) -> Self;
-    /// The product with a binary64.
-    fn times(self, y: f64) -> Self;
+    /// The product.
+    fn times(self, y: Self) -> Self;
     /// The number rounded to binary64.
     fn rounded(self) -> f64;
 }
@@ -77,8 +82,8 @@ impl Number for DoubleDouble {
         Self::from_f64(x)
     }
 
-    fn times(self, y: f64) -> Self {
-        self.mul_f64(y)
+    fn times(self, y: Self) -> Self {
+        self * y
     }
 
     fn rounded(self) -> f64 {
@@ -103,7 +108,8 @@ pub struct Reference {
     pub outputs: Vec<DoubleDouble>,
     /// What no output may err by more than, for any order of the operations; nothing is promised where it is infinite.
     pub worst: f64,
-    /// The root mean square over noise of what the roundings of the part's own order add up to, taken as independent.
+    /// The root mean square over noise of what the roundings of the part's own order add up to, taken as independent: no bound, but
+    /// what the check beside it goes by.
     pub usual: f64,
     /// The run, where some of its states were set to 0: an output may err by the greater one of its own bound and `worst`.
     pub reset: Option<Box<dyn Reset>>,
@@ -158,7 +164,7 @@ impl Reference {
     }
 
     /// Panics unless a whole run over noise errs at most `room` times as much as independent roundings do, in the root mean
-    /// square.
+    /// square: the check for lost digits beside [`Reference::holds`].
     pub fn holds_usually(&self, what: impl Display, room: f64, outputs: &[f64]) {
         let over = self.over_usual(outputs);
         assert!(
@@ -262,16 +268,17 @@ impl Reach {
         reach
     }
 
-    /// Of the response to an error of 1, whose samples `next` gives, with the largest magnitude of what it keeps, over at
-    /// most `length` of them: until all stay below 2⁻⁷⁰ of the largest output for 200 samples, raised by 2 % for what that
-    /// leaves out.
+    /// Of the response to an error of 1, whose samples `next` gives, with the largest magnitude of what it keeps, over
+    /// `length` of them, or until all that it keeps is below 2⁻⁹⁰⁰ of the largest output: of so little no section makes 2⁸⁰⁰ times
+    /// as much again. All is raised by 2⁻²⁰ of itself for that, and by N²u of it for binary64's own roundings here, which in a run
+    /// of N samples add up to half as much of an output at most, where both poles of a section lie at 1.
     pub fn of(length: usize, next: impl FnMut(usize) -> (f64, f64)) -> Self {
         Self::of_size(length, 1.0, next)
     }
 
     /// The same of the response to an error of this size, a power of 2.
     pub fn of_size(length: usize, size: f64, mut next: impl FnMut(usize) -> (f64, f64)) -> Self {
-        let (mut reach, mut largest, mut quiet) = (Self::default(), 0.0_f64, 0);
+        let (mut reach, mut largest) = (Self::default(), 0.0_f64);
         let mut window = Window::default();
         for n in 0..length {
             let (y, kept) = next(n);
@@ -280,9 +287,7 @@ impl Reach {
             window.take(y.abs());
             reach.spread += window.greatest();
             largest = largest.max(y.abs());
-            let settled = y.abs().max(kept) <= largest * 2.0_f64.powi(-70);
-            quiet = if settled && largest > 0.0 { quiet + 1 } else { 0 };
-            if quiet == 200 {
+            if largest > 0.0 && y.abs().max(kept) <= largest * 2.0_f64.powi(-900) {
                 break;
             }
         }
@@ -291,10 +296,12 @@ impl Reach {
             window.take(0.0);
             reach.spread += window.greatest();
         }
+        let samples = f64::from(u32::try_from(length).expect("a length"));
+        let raised = (samples * samples).mul_add(U, 1.0 + 2.0_f64.powi(-20));
         Self {
-            worst: 1.02 * reach.worst,
-            squares: 1.04 * reach.squares,
-            spread: 1.02 * reach.spread,
+            worst: raised * reach.worst,
+            squares: raised * reach.squares,
+            spread: raised * reach.spread,
             per: 1.0 / size,
         }
     }

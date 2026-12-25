@@ -187,6 +187,7 @@ impl Lines {
         let from = tempo(from)?;
         match shape {
             Shape::Hold => Ok(None),
+            Shape::Line { to } if to.total_cmp(&from).is_eq() => Ok(None),
             Shape::Line { to } => Ok(Some(Self::Straight([from, tempo(to)?]))),
             Shape::Curve { handles, to } => {
                 let to = tempo(to)?;

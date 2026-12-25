@@ -212,11 +212,23 @@ impl Filter {
         }
         let mut past = self.past;
         for (state, ends) in self.states.now_mut().zip(&self.ends) {
-            let State([.., y2, y1]) = *state;
-            *state = ends.leave(*state, past);
-            past = [y2, y1];
+            *state = left(ends, *state, &mut past);
         }
         self.by_structure = true;
+    }
+
+    /// The states as the structure of the last plan has them, four a section, from which another plan goes on: each rounded once
+    /// more where the sections run in states of their own.
+    pub fn states(&self) -> impl Iterator<Item = [f64; 4]> + '_ {
+        let mut past = self.past;
+        self.states.now().zip(&self.ends).map(move |(state, ends)| {
+            let State(states) = if self.by_structure {
+                *state
+            } else {
+                left(ends, *state, &mut past)
+            };
+            states
+        })
     }
 
     /// The states made ready for a run with this plan, which is to be of the filter's shape.
@@ -304,6 +316,15 @@ impl Filter {
         ends.extend_from_slice(&self.ends);
         Ok(Self { states, ends, ..*self })
     }
+}
+
+/// A section's state of its structure from that in which it runs, with the last two inputs, whose place its last two outputs
+/// take, as they are the inputs of the section after it.
+fn left(ends: &Ends, state: State, past: &mut [f64; 2]) -> State {
+    let State([.., y2, y1]) = state;
+    let states = ends.leave(state, *past);
+    *past = [y2, y1];
+    states
 }
 
 /// A section's output and its next states, by its structure ([`Filter`]).

@@ -26,10 +26,11 @@
 use std::collections::TryReserveError;
 use std::ops::Range;
 
+use super::Structure;
 use super::signal::{Samples, Signal, State};
 use super::space::{Block, Space};
-use super::{COEFFICIENTS, Structure};
 use crate::arch::{Eights, ROWS};
+use mutos_math::dd::DoubleDouble;
 
 /// The numbers of a vector, or of two.
 type Four = [f64; 4];
@@ -316,11 +317,7 @@ impl Blocks {
     /// # Errors
     ///
     /// Where its memory cannot be had.
-    pub(super) fn new(
-        structure: Structure,
-        sections: &[super::Section],
-        coefficients: &[[f64; COEFFICIENTS]],
-    ) -> Result<Option<Laid>, TryReserveError> {
+    pub(super) fn new(structure: Structure, sections: &[super::Section]) -> Result<Option<Laid>, TryReserveError> {
         let count = sections.len();
         let mut blocks = Self {
             ends: Vec::new(),
@@ -334,13 +331,14 @@ impl Blocks {
         blocks.singles.try_reserve_exact(count)?;
         let mut pairs = Vec::new();
         pairs.try_reserve_exact(count)?;
-        for (section, coefficients) in sections.iter().zip(coefficients) {
-            let Some(space) = Space::new(structure, section, coefficients) else {
+        for section in sections {
+            let Some(space) = Space::new(structure, section) else {
                 return Ok(None);
             };
+            let [_, b1, b2, a1, a2] = section.coefficients().map(DoubleDouble::to_f64);
             blocks.ends.push(Ends {
                 structure,
-                coefficients: [section.b1, section.b2, section.a1, section.a2],
+                coefficients: [b1, b2, a1, a2],
                 to: space.to,
                 back: space.back,
                 units: space.units,

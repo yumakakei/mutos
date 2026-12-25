@@ -297,12 +297,10 @@ fn tempi(input: &mut Input<'_>) {
         Err(MapError::Tempo(point, fault)) => return course::is_faulty(&points[point], fault),
         Err(error) => panic!("{error}"),
     };
-    for point in &points {
-        course::is_sound(point);
-    }
-    for pair in points.windows(2) {
+    let ways = course::are_sound(&points);
+    for (index, pair) in points.windows(2).enumerate() {
         assert!(pair[0].at < pair[1].at);
-        course::takes_its_time(&map, &pair[0], &pair[1]);
+        course::takes_its_time(&map, &points, &ways, index);
     }
     assert_eq!(
         map.seconds_at(Beats::ZERO).0,
@@ -325,14 +323,14 @@ fn tempi(input: &mut Input<'_>) {
     let mut last: Option<(DoubleDouble, f64)> = None;
     for beat in beats {
         let seconds = map.seconds_at(beat).0;
-        let slack = course::slack(&map, &points, beat);
+        let slack = course::slack(&map, &points, &ways, beat);
         let rises = last.is_none_or(|(last, before)| (last - seconds).hi <= slack + before);
         assert!(
             seconds.hi.is_finite() && rises,
             "{beat:?} falls on {seconds:?}, after {last:?}, {slack:e} allowed: {points:?}"
         );
         last = Some((seconds, slack));
-        course::comes_back(&map, &points, beat, slack);
+        course::comes_back(&map, &points, &ways, beat);
     }
     // Every second has a beat; of numbers that are none, and beyond 2⁵⁰⁰, nothing is promised but an end.
     let second = DoubleDouble::from_f64(f64::from_le_bytes(input.take()));

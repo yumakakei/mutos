@@ -9,15 +9,17 @@
 //! From an analog prototype to digital sections (docs/ALGORITHMS.md §2.3): the transformations of
 //! its frequency to a lowpass, a highpass, a bandpass or a bandstop, the bilinear transform with
 //! the band's edges prewarped, and the grouping of the digital poles and zeros into sections by
-//! fixed rules, all in double-double.
+//! fixed rules, all in double-double. A digital root goes with how far it is from z = 1 and from z = −1, which come from the
+//! analog one by themselves, as the difference would lose the digits of a root near either.
 
 use core::cmp::Ordering;
 
 use mutos_math::dd::{Complex, DoubleDouble};
+use mutos_math::eft::two_sum;
 use mutos_math::elementary::cos_sin_2pi_dd;
 
 use super::prototype::Prototype;
-use super::{Error, Section};
+use super::{End, Error, Near, Section};
 
 /// A band, its edges in cycles per sample in (0, 1/2).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -170,6 +172,15 @@ fn prewarp(f: f64) -> DoubleDouble {
     (sine / cosine).scaled(1)
 }
 
+/// The width of a band between the prewarped edges, 2 tan πh − 2 tan πl = 2 sin π(h − l)/(cos πh cos πl), which keeps its digits
+/// however narrow the band is.
+fn width(low: f64, high: f64) -> DoubleDouble {
+    let (hi, lo) = two_sum(high, -low);
+    let sine = cos_sin_2pi_dd(DoubleDouble { hi, lo }.scaled(-1)).1;
+    let cosine = |f: f64| cos_sin_2pi_dd(DoubleDouble::from_f64(0.5 * f)).0;
+    (sine / (cosine(low) * cosine(high))).scaled(1)
+}
+
 /// Whether an edge lies in (0, 1/2).
 fn inside(f: f64) -> bool {
     f > 0.0 && f < 0.5
@@ -181,30 +192,30 @@ fn inside(f: f64) -> bool {
 /// them: a lowpass by s → s/Ω, a highpass by s → Ω/s, a bandpass by s → (s² + Ω₀²)/(Bs) and a
 /// bandstop by s → Bs/(s² + Ω₀²), Ω₀ = √(Ωₗ·Ωₕ) and B = Ωₕ − Ωₗ, each root to its images, the
 /// zeros at infinity to 0 or to ±iΩ₀, and the gain to keep the response. Then z = (2 + s)/(2 − s)
-/// takes every root, the zeros at infinity to −1, and the gain by Re Π(2 − zᵢ)/Π(2 − pᵢ).
+/// takes every root, z − 1 = 2s/(2 − s) and z + 1 = 4/(2 − s), the zeros at infinity to −1, and the gain by
+/// Re Π(2 − zᵢ)/Π(2 − pᵢ).
 ///
 /// The sections group the roots by fixed rules: a complex pole and its conjugate make a group, and
 /// the real poles, from the nearest the unit circle, pair in turn, an odd one left alone; the zeros
 /// likewise. The pole groups, from the nearest the unit circle, each take the remaining zero group
 /// of their order whose nearest root lies nearest their own. The sections run from the pole group
-/// farthest from the unit circle to the nearest, and the first takes the whole gain. Each
-/// coefficient, a sum or a product of the roots in double-double, is rounded once.
+/// farthest from the unit circle to the nearest, and the first takes the whole gain. Each is held about the end of the band that
+/// its poles lie nearer to, and each coefficient is a sum or a product of what its roots are away from there, in double-double.
 ///
 /// # Errors
 ///
 /// [`Error::Specification`] where the prototype's gain or a root is not finite, a complex root is
 /// listed without its conjugate, or it has more zeros than poles, whose image would have poles on
 /// the unit circle; [`Error::Band`] where an edge does not lie in (0, 1/2), or a bandpass's or a
-/// bandstop's do not rise; [`Error::Order`] where a section rounded to binary64 does not keep its
-/// poles inside the unit circle, or a coefficient is not finite; [`Error::Memory`] where the
+/// bandstop's do not rise; [`Error::Order`] where a section does not keep its
+/// poles inside the unit circle in double-double, or a coefficient is not finite; [`Error::Memory`] where the
 /// sections' memory cannot be had.
 pub fn sections(prototype: &Prototype, band: Band) -> Result<Vec<Section>, Error> {
     check(prototype)?;
     let zeros = Roots::of(&prototype.zeros)?;
     let poles = Roots::of(&prototype.poles)?;
     let excess = poles.count().saturating_sub(zeros.count());
-    let one = DoubleDouble::from_f64(1.0);
-    let (mut zeros, poles, gain) = match band {
+    let (zeros, poles, gain) = match band {
         Band::Lowpass { edge } => {
             if !inside(edge) {
                 return Err(Error::Band);
@@ -233,16 +244,22 @@ pub fn sections(prototype: &Prototype, band: Band) -> Result<Vec<Section>, Error
             if !(inside(low) && inside(high) && low < high) {
                 return Err(Error::Band);
             }
-            let (low, high) = (prewarp(low), prewarp(high));
-            let width = high - low;
-            let centre = Complex::real(low * high);
+            let width = width(low, high);
+            let centre = Complex::real(prewarp(low) * prewarp(high));
+            // The roots of s² − 2hs + Ω₀² = 0: the larger of the two sums h ± √(h² − Ω₀²), and Ω₀² over it, as the smaller one is
+            // the difference of nearly equal numbers where the band is wide.
+            let both = |half: Complex| {
+                let root = (half * half - centre).sqrt();
+                let (sum, difference) = (half + root, half - root);
+                if sum.norm().hi >= difference.norm().hi {
+                    [Some(sum), Some(centre / sum)]
+                } else {
+                    [Some(centre / difference), Some(difference)]
+                }
+            };
             if matches!(band, Band::Bandpass { .. }) {
                 // s² − rBs + Ω₀² = 0.
-                let images = |r: Complex| {
-                    let half = r.scale(width.scaled(-1));
-                    let root = (half * half - centre).sqrt();
-                    [Some(half + root), Some(half - root)]
-                };
+                let images = |r: Complex| both(r.scale(width.scaled(-1)));
                 let mut gain = prototype.gain;
                 for _ in 0..excess {
                     gain = gain * width;
@@ -252,11 +269,7 @@ pub fn sections(prototype: &Prototype, band: Band) -> Result<Vec<Section>, Error
                 (zeros, poles.map(images)?, gain)
             } else {
                 // rs² − Bs + rΩ₀² = 0.
-                let images = |r: Complex| {
-                    let half = Complex::real(width.scaled(-1)) / r;
-                    let root = (half * half - centre).sqrt();
-                    [Some(half + root), Some(half - root)]
-                };
+                let images = |r: Complex| both(Complex::real(width.scaled(-1)) / r);
                 let origin = Complex::real(DoubleDouble::from_f64(0.0));
                 let gain = prototype.gain * zeros.ratio_from(origin, &poles);
                 let mut zeros = zeros.map(images)?;
@@ -269,12 +282,45 @@ pub fn sections(prototype: &Prototype, band: Band) -> Result<Vec<Section>, Error
     // The bilinear transform.
     let two = Complex::real(DoubleDouble::from_f64(2.0));
     let gain = gain * zeros.ratio_from(two, &poles);
-    let to_digital = |r: Complex| [Some((two + r) / (two - r)), None];
     let excess = poles.count().saturating_sub(zeros.count());
-    zeros = zeros.map(to_digital)?;
-    zeros.repeat_real(-one, excess)?;
-    let poles = poles.map(to_digital)?;
-    group(&zeros, &poles, gain)
+    group(&groups(&zeros, excess)?, groups(&poles, 0)?, gain)
+}
+
+/// A digital root: z, z − 1 and z + 1.
+#[derive(Clone, Copy, Debug)]
+struct Digital {
+    z: Complex,
+    from: [Complex; 2],
+}
+
+impl Digital {
+    /// That of the analog root s, z = (2 + s)/(2 − s).
+    fn of(root: Complex) -> Self {
+        let two = Complex::real(DoubleDouble::from_f64(2.0));
+        let below = two - root;
+        let twice = Complex::new(root.re.scaled(1), root.im.scaled(1));
+        Self {
+            z: (two + root) / below,
+            from: [twice / below, Complex::real(DoubleDouble::from_f64(4.0)) / below],
+        }
+    }
+
+    /// That of a zero at infinity, z = −1.
+    fn of_infinity() -> Self {
+        let real = |x: f64| Complex::real(DoubleDouble::from_f64(x));
+        Self {
+            z: real(-1.0),
+            from: [real(-2.0), real(0.0)],
+        }
+    }
+
+    /// z − σ.
+    fn about(&self, end: End) -> Complex {
+        match end {
+            End::Zero => self.from[0],
+            End::Nyquist => self.from[1],
+        }
+    }
 }
 
 /// Checks a prototype: its gain and roots finite, each complex root listed with its conjugate, its
@@ -310,33 +356,38 @@ fn check(prototype: &Prototype) -> Result<(), Error> {
     Ok(())
 }
 
-/// A group of roots: one root, or two, real or a complex pair.
+/// A group of digital roots: one root, or two, real or a complex pair.
 #[derive(Clone, Copy, Debug)]
 enum Group {
     /// One real root.
-    One(DoubleDouble),
+    One(Digital),
     /// Two real roots.
-    Two(DoubleDouble, DoubleDouble),
+    Two(Digital, Digital),
     /// A complex root and its conjugate.
-    Pair(Complex),
+    Pair(Digital),
 }
 
 impl Group {
     /// The group's largest distance from the origin, as binary64.
     fn radius(&self) -> f64 {
-        match *self {
-            Self::One(r) => r.hi.abs(),
-            Self::Two(a, b) => a.hi.abs().max(b.hi.abs()),
-            Self::Pair(z) => z.abs().hi,
+        match self {
+            Self::One(r) => r.z.re.hi.abs(),
+            Self::Two(a, b) => a.z.re.hi.abs().max(b.z.re.hi.abs()),
+            Self::Pair(pair) => pair.z.abs().hi,
         }
     }
 
     /// The group's root that stands for it: the farthest from the origin, of the upper half plane.
     fn root(&self) -> Complex {
-        match *self {
-            Self::One(r) => Complex::real(r),
-            Self::Two(a, b) => Complex::real(if a.hi.abs() >= b.hi.abs() { a } else { b }),
-            Self::Pair(z) => z,
+        match self {
+            Self::One(r) | Self::Pair(r) => r.z,
+            Self::Two(a, b) => {
+                if a.z.re.hi.abs() >= b.z.re.hi.abs() {
+                    a.z
+                } else {
+                    b.z
+                }
+            }
         }
     }
 
@@ -345,28 +396,36 @@ impl Group {
         matches!(self, Self::One(_))
     }
 
-    /// The coefficients of Π(1 − rᵢz⁻¹): 1, −Σrᵢ and Πrᵢ.
-    fn polynomial(&self) -> [DoubleDouble; 3] {
-        let one = DoubleDouble::from_f64(1.0);
-        let zero = DoubleDouble::from_f64(0.0);
-        match *self {
-            Self::One(r) => [one, -r, zero],
-            Self::Two(a, b) => [one, -(a + b), a * b],
-            Self::Pair(z) => [one, -z.re.scaled(1), z.norm()],
+    /// The coefficients of Π(w − wᵢ) of w = z − σ, below the first, which is 1: −Σwᵢ and Πwᵢ, or −w₁ and 0 of one root.
+    fn polynomial(&self, end: End) -> [DoubleDouble; 2] {
+        match self {
+            Self::One(r) => [-r.about(end).re, DoubleDouble::from_f64(0.0)],
+            Self::Two(a, b) => {
+                let (a, b) = (a.about(end).re, b.about(end).re);
+                [-(a + b), a * b]
+            }
+            Self::Pair(pair) => {
+                let w = pair.about(end);
+                [-w.re.scaled(1), w.norm()]
+            }
         }
     }
 }
 
-/// The groups of roots: each complex pair, and the real roots from the farthest from the origin
-/// paired in turn, an odd one left alone.
-fn groups(roots: &Roots) -> Result<Vec<Group>, Error> {
-    let mut reals = Vec::new();
-    reals.try_reserve_exact(roots.reals.len())?;
-    reals.extend_from_slice(&roots.reals);
-    reals.sort_by(|a, b| b.hi.abs().total_cmp(&a.hi.abs()).then(b.hi.total_cmp(&a.hi)));
+/// The groups of the digital roots of these analog ones and of so many at infinity: each complex pair, and the real roots from the
+/// farthest from the origin paired in turn, an odd one left alone.
+fn groups(roots: &Roots, at_infinity: usize) -> Result<Vec<Group>, Error> {
+    let mut reals: Vec<Digital> = Vec::new();
+    reals.try_reserve_exact(roots.reals.len() + at_infinity)?;
+    reals.extend(roots.reals.iter().map(|&r| Digital::of(Complex::real(r))));
+    reals.extend(core::iter::repeat_n(Digital::of_infinity(), at_infinity));
+    reals.sort_by(|a, b| {
+        let (a, b) = (a.z.re.hi, b.z.re.hi);
+        b.abs().total_cmp(&a.abs()).then(b.total_cmp(&a))
+    });
     let mut out = Vec::new();
     out.try_reserve_exact(roots.uppers.len() + reals.len().div_ceil(2))?;
-    out.extend(roots.uppers.iter().map(|&z| Group::Pair(z)));
+    out.extend(roots.uppers.iter().map(|&r| Group::Pair(Digital::of(r))));
     for pair in reals.chunks(2) {
         out.push(match *pair {
             [a, b] => Group::Two(a, b),
@@ -525,13 +584,11 @@ impl Nearest {
     }
 }
 
-/// The sections of these digital zeros and poles and gain, by the rules of [`sections`].
-fn group(zeros: &Roots, poles: &Roots, gain: DoubleDouble) -> Result<Vec<Section>, Error> {
-    let mut pole_groups = groups(poles)?;
+/// The sections of these groups of digital zeros and poles and gain, by the rules of [`sections`].
+fn group(zero_groups: &[Group], mut pole_groups: Vec<Group>, gain: DoubleDouble) -> Result<Vec<Section>, Error> {
     pole_groups.sort_by(|a, b| b.radius().total_cmp(&a.radius()));
-    let zero_groups = groups(zeros)?;
-    let mut singles = Nearest::new(&zero_groups, true)?;
-    let mut others = Nearest::new(&zero_groups, false)?;
+    let mut singles = Nearest::new(zero_groups, true)?;
+    let mut others = Nearest::new(zero_groups, false)?;
     let mut pairs = Vec::new();
     pairs.try_reserve_exact(pole_groups.len())?;
     for pole in pole_groups {
@@ -544,29 +601,35 @@ fn group(zeros: &Roots, poles: &Roots, gain: DoubleDouble) -> Result<Vec<Section
     let mut out = Vec::new();
     out.try_reserve_exact(pairs.len())?;
     for (index, (pole, zero)) in pairs.iter().enumerate() {
-        let [_, a1, a2] = pole.polynomial();
-        let mut numerator = zero.map_or(
-            [
-                DoubleDouble::from_f64(1.0),
-                DoubleDouble::from_f64(0.0),
-                DoubleDouble::from_f64(0.0),
-            ],
-            |z| z.polynomial(),
+        let end = if pole.root().re.hi < 0.0 {
+            End::Nyquist
+        } else {
+            End::Zero
+        };
+        let (nothing, one) = (DoubleDouble::from_f64(0.0), DoubleDouble::from_f64(1.0));
+        let sigma = DoubleDouble::from_f64(end.sigma());
+        let [first, second] = zero.map_or_else(
+            // No zero, or two, at z = 0, w = −σ.
+            || {
+                if pole.single() {
+                    [sigma, nothing]
+                } else {
+                    [sigma.scaled(1), one]
+                }
+            },
+            |zero| zero.polynomial(end),
         );
+        let mut numerator = [one, first, second];
         if index == 0 {
             numerator = numerator.map(|c| c * gain);
         }
-        let section = Section {
-            b0: numerator[0].to_f64() + 0.0,
-            b1: numerator[1].to_f64() + 0.0,
-            b2: numerator[2].to_f64() + 0.0,
-            a1: a1.to_f64() + 0.0,
-            a2: a2.to_f64() + 0.0,
-        };
-        let finite = [section.b0, section.b1, section.b2, section.a1, section.a2]
-            .iter()
-            .all(|c| c.is_finite());
-        if !finite || !section.is_stable() {
+        let section = Section::near(Near {
+            end,
+            first_order: pole.single(),
+            numerator,
+            denominator: pole.polynomial(end),
+        });
+        if !section.is_finite() || !section.is_stable() {
             return Err(Error::Order);
         }
         out.push(section);
@@ -576,7 +639,7 @@ fn group(zeros: &Roots, poles: &Roots, gain: DoubleDouble) -> Result<Vec<Section
 
 #[cfg(test)]
 mod tests {
-    use super::{Group, Nearest};
+    use super::{Digital, Group, Nearest};
     use mutos_math::dd::{Complex, DoubleDouble};
 
     /// The search of every group for every pole that `Nearest` stands for: the nearest of the class,
@@ -615,6 +678,7 @@ mod tests {
         for round in 0..400 {
             // Small whole coordinates, so that copies and equal distances abound, or fine ones.
             let scale = if round % 2 == 0 { 1.0 } else { 1e-3 };
+            let at = |z: Complex| Digital { z, from: [z; 2] };
             let coordinate = |value: u64, n: u64| {
                 let whole = i32::try_from(value).expect("small") - i32::try_from(n / 2).expect("small");
                 DoubleDouble::from_f64(f64::from(whole) * scale)
@@ -624,9 +688,12 @@ mod tests {
             for list in [&mut groups, &mut targets] {
                 for _ in 0..(round % 37) {
                     list.push(match next(3) {
-                        0 => Group::One(coordinate(next(7), 7)),
-                        1 => Group::Two(coordinate(next(7), 7), coordinate(next(7), 7)),
-                        _ => Group::Pair(Complex::new(coordinate(next(7), 7), coordinate(next(5), 5).abs())),
+                        0 => Group::One(at(Complex::real(coordinate(next(7), 7)))),
+                        1 => {
+                            let [a, b] = [next(7), next(7)].map(|value| at(Complex::real(coordinate(value, 7))));
+                            Group::Two(a, b)
+                        }
+                        _ => Group::Pair(at(Complex::new(coordinate(next(7), 7), coordinate(next(5), 5).abs()))),
                     });
                 }
             }

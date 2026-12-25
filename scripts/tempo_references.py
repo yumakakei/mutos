@@ -11,12 +11,12 @@
     python3 scripts/tempo_references.py
 
 Tempo maps, those that music has and those at the edges of what is allowed (tempi from 2^-400 to 2^400, curves that all
-but stop, that stand upright at a point, whose handles lie below 0, segments of 2^-40 beats and of 2^60), each with
-beats, the exact seconds on which they fall and the exact tempo there, by mpmath from the exact binary64 numbers and
-fractions. With x(t) the part of a segment that has passed and y(t) the tempo there, the time is the integral of
-x'(t)/y(t). Here it is taken in closed form, which the map does not use: by partial fractions, as the sum over the roots
-r of y of x'(r)/y'(r) (log(t - r) - log(-r)), with thousands of bits, as the terms cancel. For the curves of music it is
-taken by tanh-sinh quadrature as well, and the script fails where the two differ.
+but stop, that stand upright at a point, whose handles lie below 0, segments of 2^-40 beats and of 2^60, and points that
+lie as far from beat 0), each with beats, the exact seconds on which they fall and the exact tempo there, by mpmath from
+the exact binary64 numbers and fractions. With x(t) the part of a segment that has passed and y(t) the tempo there, the
+time is the integral of x'(t)/y(t). Here it is taken in closed form, which the map does not use: by partial fractions,
+as the sum over the roots r of y of x'(r)/y'(r) (log(t - r) - log(-r)), with thousands of bits, as the terms cancel. For
+the curves of music it is taken by tanh-sinh quadrature as well, and the script fails where the two differ.
 
 It writes crates/mutos-timeline/tests/data/tempo.txt: for each map its points, each with the beat as a fraction, the
 tempo and the shape, then the beats asked for, each with the seconds and the tempo as double-doubles, and how much the
@@ -209,11 +209,31 @@ class Map:
         t = self.segments[k].parameter(part)
         return k, t, 60 * self.lengths[k] * self.segments[k].minutes(t)
 
+    def held(self, stretch: int) -> bool:
+        """Whether the tempo stays as it is before the first point, stretch 0, or from the point with this number on."""
+        segment = self.segments[stretch - 1]
+        return stretch in (0, len(self.at)) or (segment.straight and segment.y[0] == segment.y[3])
+
     def slack(self, k: int, t: mpf) -> mpf:
         """The seconds that the part of a segment's length by which a place in it may err takes at t."""
-        segment = self.segments[k]
-        held = segment.straight and segment.y[0] == segment.y[3]
-        return mpf(0) if held or t == 0 else LENGTH * self.lengths[k] * 60 / segment.tempo(t)
+        held = self.held(k + 1) or t == 0
+        return mpf(0) if held else LENGTH * self.lengths[k] * 60 / self.segments[k].tempo(t)
+
+    def spent(self, beat: mpf) -> mpf:
+        """The seconds that come into those of a beat: of a tempo that holds, those from it to beat 0."""
+        low, high = min(beat, mpf(0)), max(beat, mpf(0))
+        first, last = (sum(at <= place for at in self.at) for place in (low, high))
+        total = mpf(0)
+        for stretch in range(first, last + 1):
+            begins = self.at[stretch - 1] if stretch else low
+            ends = self.at[stretch] if stretch < len(self.at) else high
+            if self.held(stretch):
+                total += 60 * (min(high, ends) - max(low, begins)) / self.segments[max(stretch - 1, 0)].y[0]
+                continue
+            # Where it changes, those from the segment's beginning to either, and all of them if the other lies beyond.
+            reached = [abs(self.place(place)[2]) for place in (low, high) if begins <= place < ends]
+            total += max(reached, default=mpf(0)) + (self.whole[stretch - 1] if stretch < last else 0)
+        return total
 
     def line(self, at: Fraction) -> str:
         """The line of a beat."""
@@ -224,9 +244,8 @@ class Map:
         segment, length = self.segments[k], self.lengths[k]
         tempo = segment.tempo(t)
         # The bounds of the documentation, as far as the times go that come into this beat's.
-        spent = between + max(abs(before), abs(after)) if k == origin else between + abs(before) + abs(after)
-        slack = self.slack(k, t)
-        error = (SECONDS + SEGMENT * (abs(k - origin) + 1)) * spent + slack + self.slack(origin, start)
+        slack, stretch, zero = self.slack(k, t), *(sum(at <= place for at in self.at) for place in (beat, 0))
+        error = (SECONDS + SEGMENT * (abs(stretch - zero) + 1)) * self.spent(beat) + slack + self.slack(origin, start)
         for j in range(min(origin, k), max(origin, k) + 1):
             reached = [s for i, s in ((origin, start), (k, t)) if i == j]
             for s in [*reached, *([mpf(1)] if j < max(origin, k) else [])]:
@@ -238,7 +257,8 @@ class Map:
         tempo_error = max(abs(y - tempo) for y in near) + VALUES * size + mpf(2) ** -53 * tempo
         # The seconds of a point, a little less, are those of a beat before it, at the tempo that ends there.
         faster = max(tempo, self.segments[k - 1].y[3]) if k and beat == self.at[k] else tempo
-        beat_error = 2 * error * faster / 60 + 2 * LENGTH * (0 if segment.straight and slack == 0 else length)
+        exact = self.held(stretch) or (segment.straight and slack == 0)
+        beat_error = 2 * error * faster / 60 + 2 * LENGTH * (0 if exact else length)
         beat_error += BEAT * abs(beat)
         errors = " ".join(word(float(e)) for e in (error, tempo_error, beat_error))
         return f"beat {at.numerator}/{at.denominator} {words(seconds)} {words(tempo)} {errors}\n"
@@ -320,6 +340,15 @@ def of_the_edges() -> Iterator[list[Point]]:
         (f(-(1 << 49)), 90.0, curve(0.5, 9.0, 0.6, 7.0, 80.0)),
         (f(-5, 7), 80.0, ()),
     ]
+    # Tempi that hold around beat 0, or near it, from or up to points as far away as fractions go.
+    far = f(1 << 62)
+    yield [(far, 100.0, (40.0,)), (far + 5, 90.0, ())]
+    yield [(-far, 90.0, curve(0.1, 30.0, 0.7, 400.0, 90.0)), (5 - far, 100.0, ())]
+    yield [(-far, 110.0, ()), (far, 70.0, (90.0,)), (far + 9, 90.0, ())]
+    yield [(-far, 110.0, ()), (f(-1, 7), 70.0, (90.0,)), (f(3), 90.0, ()), (far, 60.0, ())]
+    yield [(-far, 110.0, (110.0,)), (f(1, 9), 110.0, (90.0,)), (f(3), 90.0, ())]
+    # Slow ones that hold far from beat 0 on both sides of it, and a fast one between.
+    yield [(-far, 1.1e-6, ()), (-far / 2, 0.9e6, ()), (far / 2, 1.3e-6, ())]
     for spread in (1.0, 3.0, 30.0):
         for _ in range(8):
             ends = sorted((draw(0, 1), draw(0, 1)), reverse=next(DRAWS) % 2 == 0)
@@ -332,6 +361,7 @@ def beats(points: list[Point]) -> Iterator[Fraction]:
     parts = [Fraction(1, 2), Fraction(1, 3), Fraction(1, 1000), Fraction(999, 1000), Fraction(1, 1 << 30)]
     parts += [1 - Fraction(1, 1 << 30), Fraction(next(DRAWS) % 100_003, 100_003)]
     yield from (Fraction(0), points[0][0] - Fraction(5, 3), points[-1][0] + Fraction(22, 7))
+    yield from (Fraction(-1, 3), Fraction(1, 1 << 40))
     few = len(points) > len(parts)
     for k, (at, _, _) in enumerate(points):
         yield at

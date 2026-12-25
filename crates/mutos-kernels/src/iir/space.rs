@@ -23,7 +23,7 @@
 //! adds up to more than all roundings where that is long. So what the rounding leaves out is added too, computed from
 //! the states a block or a few steps before, by which nothing waits for it.
 
-use super::{COEFFICIENTS, Section, Structure};
+use super::{End, Section, Structure};
 use crate::arch::ROWS;
 use mutos_math::dd::DoubleDouble;
 
@@ -79,7 +79,7 @@ pub struct Space {
 }
 
 impl Space {
-    /// The section in the structure that realizes it by these coefficients, which are taken as exact; `None` where its
+    /// The section in the structure, in the coefficients by which this realizes it, in double-double; `None` where its
     /// poles do not lie inside the unit circle, where a coefficient is so large or so small that the products would not
     /// be exact enough, or where its output is 0 whatever comes in, to which any state, however small, would add: such
     /// a section runs a sample at a time.
@@ -87,18 +87,22 @@ impl Space {
         clippy::many_single_char_names,
         reason = "the names that docs/ALGORITHMS.md gives the structures' coefficients and the matrices"
     )]
-    pub fn new(structure: Structure, section: &Section, coefficients: &[f64; COEFFICIENTS]) -> Option<Self> {
-        let fits = |x: &f64| *x == 0.0 || (SMALL..=LARGE).contains(&x.abs());
-        let given = [section.b0, section.b1, section.b2, section.a1, section.a2];
-        if !(section.is_stable() && given.iter().chain(coefficients).all(fits)) {
+    pub fn new(structure: Structure, section: &Section) -> Option<Self> {
+        let fits = |x: &DoubleDouble| x.hi == 0.0 || (SMALL..=LARGE).contains(&x.hi.abs());
+        if !section.is_stable() {
+            return None;
+        }
+        let (near, coefficients) = (section.about(), structure.realize(section));
+        let held = near.numerator.iter().chain(&near.denominator);
+        if !section.coefficients().iter().chain(held).chain(&coefficients).all(fits) {
             return None;
         }
         let (zero, one) = (number(0.0), number(1.0));
         let space = if structure == Structure::StateVariable {
-            if coefficients[..3] == [0.0; 3] {
+            let [b0, n1, n2, h, q, p, d] = coefficients;
+            if [b0, n1, n2].iter().all(|c| c.hi == 0.0) {
                 return None;
             }
-            let [b0, n1, n2, h, q, p, d] = coefficients.map(number);
             // v = x − s₂: s₁ ← (1 − d)s₁ − hs₂ + hx and s₂ ← qs₁ + (1 − p)s₂ + px.
             let (a, b) = ([[one - d, -h], [q, one - p]], [h, p]);
             // Turned so that the first state lies along the output, and then each state scaled, the first by the
@@ -127,17 +131,24 @@ impl Space {
                 units: [unit, unit * across_unit],
             }
         } else {
-            let [b0, c1, c2, a1, a2] = given.map(number);
-            let (e1, e2) = if structure == Structure::DirectI {
-                (c1 - a1 * b0, c2 - a2 * b0)
+            // c = −a₁/2 = σ − α₁/2, c² − a₂ = α₁²/4 − α₂ and ce₁ + e₂ = ε − α₁e₁/2; or of the first order, c = (σ − α₁)/2,
+            // c² and ce₁.
+            let sigma = number(match near.end {
+                End::Zero => 1.0,
+                End::Nyquist => -1.0,
+            });
+            let ([a1, a2], (rest, [e1, _])) = (near.denominator, section.less_through(&near));
+            let half = a1.scaled(-1);
+            let (middle, below, second) = if near.first_order {
+                let middle = (sigma - a1).scaled(-1);
+                (middle, middle * middle, middle * e1)
             } else {
-                (number(coefficients[1]), number(coefficients[2]))
+                (sigma - half, half * half - a2, rest - half * e1)
             };
-            let middle = -a1.scaled(-1);
             Self {
-                a: [[middle, one], [middle * middle - a2, middle]],
-                b: [e1, middle * e1 + e2],
-                through: b0.to_f64(),
+                a: [[middle, one], [below, middle]],
+                b: [e1, second],
+                through: near.numerator[0].to_f64(),
                 to: [[1.0, 0.0], [middle.to_f64(), 1.0]],
                 back: [[1.0, 0.0], [-middle.to_f64(), 1.0]],
                 units: [1.0; 2],
@@ -219,39 +230,28 @@ pub struct Block<const M: usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iir::COEFFICIENTS;
     use crate::iir::design::{Kind, cookbook};
 
-    /// Sections of every kind of poles: complex ones near 1, near −1 and between, real ones, a pair of one value, and
-    /// those of the first order; and one whose output goes by no state.
+    /// u = 2⁻⁵³.
+    const U: f64 = f64::EPSILON / 2.0;
+
+    /// Sections of every kind of poles: complex ones near 1, near −1 and between, as near as filters of any use have them and
+    /// nearer, real ones, a pair of one value, and those of the first order; and one whose output goes by no state.
     fn sections() -> Vec<Section> {
-        let first = Section {
-            b0: 0.3,
-            b1: 0.3,
-            b2: 0.0,
-            a1: -0.4,
-            a2: 0.0,
-        };
-        let flat = Section {
-            b0: 0.75,
-            b1: 0.75 * -1.5,
-            b2: 0.75 * 0.625,
-            a1: -1.5,
-            a2: 0.625,
-        };
-        let twice = Section {
-            b0: 1.0,
-            b1: 0.5,
-            b2: 0.25,
-            a1: -1.0,
-            a2: 0.25,
-        };
+        let first = Section::given([0.3, 0.3, 0.0, -0.4, 0.0]);
+        let flat = Section::given([0.75, 0.75 * -1.5, 0.75 * 0.625, -1.5, 0.625]);
+        let twice = Section::given([1.0, 0.5, 0.25, -1.0, 0.25]);
         let mut sections = vec![first, flat, twice];
         for (kind, frequency, quality) in [
             (Kind::Lowpass, 1e-4, 0.7),
+            (Kind::Lowpass, 1e-9, 0.7),
             (Kind::Highpass, 0.001, 0.3),
+            (Kind::Highpass, 0.5 - 1e-9, 0.7),
             (Kind::Peaking, 0.02, 10.0),
             (Kind::Bandpass, 0.25, 2.0),
             (Kind::LowShelf, 0.3, 100.0),
+            (Kind::LowShelf, 1e-7, 0.5),
             (Kind::Notch, 0.49, 0.5),
         ] {
             sections.push(cookbook(kind, frequency, quality, 6.0).expect("a design"));
@@ -264,15 +264,19 @@ mod tests {
         clippy::many_single_char_names,
         reason = "the names that docs/ALGORITHMS.md gives the structures' coefficients"
     )]
-    fn stepped(structure: Structure, c: &[f64; COEFFICIENTS], [s1, s2]: Pair, x: DoubleDouble) -> (Pair, DoubleDouble) {
-        let c = c.map(number);
+    fn stepped(
+        structure: Structure,
+        c: &[DoubleDouble; COEFFICIENTS],
+        [s1, s2]: Pair,
+        x: DoubleDouble,
+    ) -> (Pair, DoubleDouble) {
         if structure == Structure::StateVariable {
-            let [b0, n1, n2, h, q, p, d] = c;
+            let [b0, n1, n2, h, q, p, d] = *c;
             let v = x - s2;
             ([s1 - d * s1 + h * v, s2 + q * s1 + p * v], b0 * x + n1 * s1 + n2 * s2)
         } else {
             // Direct form I in the transposed form's states.
-            let [b0, b1, b2, a1, a2, ..] = c;
+            let [b0, b1, b2, a1, a2, ..] = *c;
             let y = b0 * x + s1;
             let of = |b: DoubleDouble, a: DoubleDouble| {
                 if structure == Structure::DirectI {
@@ -285,52 +289,69 @@ mod tests {
         }
     }
 
+    /// A sum of products in binary64, with the sum of their magnitudes.
+    fn sum(terms: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
+        terms.fold((0.0, 0.0), |(sum, size), (a, b)| (sum + a * b, size + (a * b).abs()))
+    }
+
     #[test]
     fn a_block_is_its_structure_s_samples_one_after_another() {
         for structure in [Structure::DirectI, Structure::TransposedII, Structure::StateVariable] {
             for section in sections() {
-                let c = structure.coefficients(&section);
-                let space = Space::new(structure, &section, &c).expect("a section that fits");
+                let c = structure.realize(&section);
+                let space = Space::new(structure, &section).expect("a section that fits");
                 let block = space.block::<8>();
                 let x = [0.7, -0.3, 0.9, 0.1, -0.8, 0.5, 0.2, -0.6];
                 let first = structure == Structure::StateVariable && section.is_first_order();
                 let begin = [0.4, if first { 0.0 } else { -0.55 }];
-                let z = space.to.map(|[one, two]| one * begin[0] + two * begin[1]);
+                // What a sum over the states goes by goes through the rounding of `to`, its products and its sum before.
+                let z = space.to.map(|row| sum(row.into_iter().zip(begin)));
                 let (mut states, mut outputs) = (begin.map(number), Vec::new());
                 for x in x {
                     let (next, y) = stepped(structure, &c, states, number(x));
                     states = next;
-                    outputs.push(y.to_f64());
+                    outputs.push(y);
                 }
+                let near = |what: &str, got: f64, want: DoubleDouble, roundings: f64, size: f64| {
+                    let (error, bound) = ((number(got) - want).hi.abs(), 1.01 * roundings * U * size);
+                    assert!(
+                        error <= bound,
+                        "{structure:?} of {section:?}: {what} is {got}, {error:e} off, beyond {bound:e}"
+                    );
+                };
                 for (j, want) in outputs.into_iter().enumerate() {
-                    let [one, two] = block.outputs[j];
-                    let past: f64 = (0..=j).map(|i| block.response[j - i] * x[i]).sum();
-                    let got = one * z[0] + two * z[1] + past;
-                    assert!(
-                        (got - want).abs() < 1e-14 * want.abs().max(1.0),
-                        "{structure:?} of {section:?}: output {j} is {got}, for {want}"
-                    );
+                    // Each term goes through the rounding of its number, its product and j + 2 sums at most.
+                    let past = || (0..=j).map(|i| (block.response[j - i], x[i]));
+                    let row = block.outputs[j];
+                    let (got, _) = sum(row.into_iter().zip(z.map(|(z, _)| z)).chain(past()));
+                    let (_, size) = sum(row.into_iter().zip(z.map(|(_, size)| size)).chain(past()));
+                    let roundings = f64::from(u32::try_from(j).expect("a place")) + 8.0;
+                    near(&format!("output {j}"), got, want, roundings, size);
                 }
-                let next: [f64; 2] = core::array::from_fn(|r| {
-                    let inputs: f64 = block.inputs.iter().zip(x).map(|(moved, x)| moved[r] * x).sum();
-                    inputs + block.states[r][0] * z[0] + block.states[r][1] * z[1]
+                let next = [0, 1].map(|row| {
+                    let inputs = || block.inputs.iter().map(|moved| moved[row]).zip(x);
+                    let (got, _) = sum(block.states[row].into_iter().zip(z.map(|(z, _)| z)).chain(inputs()));
+                    let (_, size) = sum(block.states[row]
+                        .into_iter()
+                        .zip(z.map(|(_, size)| size))
+                        .chain(inputs()));
+                    (got, size)
                 });
-                let made = space.back.map(|[one, two]| one * next[0] + two * next[1]);
-                for (got, want) in made.into_iter().zip(states.map(DoubleDouble::to_f64)) {
-                    assert!(
-                        (got - want).abs() < 1e-14 * want.abs().max(1.0),
-                        "{structure:?} of {section:?}: a state of {got}, for {want}"
-                    );
+                for (row, want) in space.back.into_iter().zip(states) {
+                    let (got, _) = sum(row.into_iter().zip(next.map(|(z, _)| z)));
+                    let (_, size) = sum(row.into_iter().zip(next.map(|(_, size)| size)));
+                    near("a state", got, want, 20.0, size);
                 }
             }
         }
     }
 
     /// Whether this is the number rounded once: no farther from it than half a unit of its last place, but for what
-    /// double-double errs by.
-    fn is_rounded(rounded: f64, exact: DoubleDouble) -> bool {
+    /// double-double errs by on the way there: in eight steps, each of a few operations within 11u² of terms that no
+    /// more than double from one to the next, by 2¹⁴u² of the largest number.
+    fn is_rounded(rounded: f64, exact: DoubleDouble, largest: f64) -> bool {
         let unit = f64::from_bits(rounded.to_bits() & (0x7FF << 52)) * f64::EPSILON;
-        (exact - number(rounded)).hi.abs() <= 0.500_001 * unit
+        (exact - number(rounded)).hi.abs() <= 0.5 * unit + 2.0_f64.powi(14 - 106) * largest
     }
 
     #[test]
@@ -339,41 +360,48 @@ mod tests {
         // some samples on, taken sample by sample.
         for structure in [Structure::DirectI, Structure::TransposedII, Structure::StateVariable] {
             for section in sections() {
-                let coefficients = structure.coefficients(&section);
-                let space = Space::new(structure, &section, &coefficients).expect("a section that fits");
+                let space = Space::new(structure, &section).expect("a section that fits");
                 let block = space.block::<8>();
                 let what = format!("{structure:?} of {section:?}");
                 for state in 0..2 {
                     let mut z = [0, 1].map(|row| number(if row == state { 1.0 } else { 0.0 }));
                     for (j, output) in block.outputs.iter().enumerate() {
-                        assert!(is_rounded(output[state], z[0]), "{what}: state {state} in output {j}");
+                        assert!(
+                            is_rounded(output[state], z[0], 1.0),
+                            "{what}: state {state} in output {j}"
+                        );
                         z = applied(&space.a, z);
                     }
                     for (row, left) in z.into_iter().enumerate() {
                         let taken = block.states[row][state];
-                        assert!(is_rounded(taken, left), "{what}: state {state} in state {row}");
+                        assert!(is_rounded(taken, left, 1.0), "{what}: state {state} in state {row}");
                         let left = left - number(taken);
-                        assert!(is_rounded(block.left[row][state], left), "{what}: what that leaves out");
+                        assert!(
+                            is_rounded(block.left[row][state], left, 1.0),
+                            "{what}: what that leaves out"
+                        );
                     }
                 }
                 // Of an input, the states after it, and from them the outputs, or the states at the end of the block.
-                assert_eq!(block.response[0].to_bits(), section.b0.to_bits(), "{what}: b0");
+                let own = section.coefficients()[0].to_f64();
+                assert_eq!(block.response[0].to_bits(), own.to_bits(), "{what}: b0");
                 let mut z = space.b;
+                let largest = z.iter().fold(0.0_f64, |most, z| most.max(z.hi.abs()));
                 for (later, &response) in block.response[1..].iter().enumerate() {
                     let entered = block.inputs[7 - later];
                     assert!(
-                        (0..2).all(|row| is_rounded(entered[row], z[row])),
+                        (0..2).all(|row| is_rounded(entered[row], z[row], largest)),
                         "{what}: an input {later} before the end"
                     );
                     assert!(
-                        is_rounded(response, z[0]),
+                        is_rounded(response, z[0], largest),
                         "{what}: an input {} before an output",
                         later + 1
                     );
                     z = applied(&space.a, z);
                 }
                 assert!(
-                    (0..2).all(|row| is_rounded(block.inputs[0][row], z[row])),
+                    (0..2).all(|row| is_rounded(block.inputs[0][row], z[row], largest)),
                     "{what}: the first input"
                 );
             }
@@ -383,23 +411,27 @@ mod tests {
     #[test]
     fn what_the_rounding_leaves_out_is_made_up_for() {
         // Free runs over 512 blocks of sections that ring for longer: the matrix with what it leaves out has the exact
-        // one's states within some units of the last place, where the matrix alone is as many times as far from them.
-        for (frequency, quality) in [(0.003, 100.0), (0.2, 100.0), (0.3, 300.0)] {
+        // one's states but for numbers of the second order. In each step the parts that are rounded again, the products and
+        // the sums of double-doubles leave 40u² of the states at most, which the later steps make no larger than the powers
+        // of the matrix do. The matrix alone is as many times as far from them as it is rounded to fewer digits.
+        for (frequency, quality) in [(0.003, 100.0), (0.2, 100.0), (0.3, 300.0), (1e-6, 0.7)] {
             let section = cookbook(Kind::Bandpass, frequency, quality, 0.0).expect("a design");
-            let structure = Structure::StateVariable;
-            let space =
-                Space::new(structure, &section, &structure.coefficients(&section)).expect("a section that fits");
+            let space = Space::new(Structure::StateVariable, &section).expect("a section that fits");
             let block = space.block::<2>();
             let group = space.left_by::<2>(4);
             let begin = [number(1.0), number(0.5)];
             let (mut exact, mut late, mut grouped, mut alone) = (begin, begin, begin, begin);
             let (mut before, mut from) = (None::<Pair>, begin);
-            let (states, whole) = (exactly(&block.states), {
-                let square = times(&space.a, &space.a);
-                move |z: Pair| applied(&square, z)
-            });
+            let square = times(&space.a, &space.a);
+            let (states, whole) = (exactly(&block.states), move |z: Pair| applied(&square, z));
             let plus = |[a, b]: Pair, [c, d]: Pair| [a + c, b + d];
+            let mut power = exactly(&[[1.0, 0.0], [0.0, 1.0]]);
+            let mut growth = 1.0_f64;
             for step in 0..512 {
+                power = times(&square, &power);
+                growth = power
+                    .iter()
+                    .fold(growth, |most, [a, b]| most.max(a.hi.abs() + b.hi.abs()));
                 exact = whole(exact);
                 let low = before.map_or_else(
                     || applied(&exactly(&block.left), late),
@@ -416,12 +448,13 @@ mod tests {
                 }
                 alone = applied(&states, alone);
             }
-            let off = |z: Pair| (z[0] - exact[0]).to_f64().abs() + (z[1] - exact[1]).to_f64().abs();
-            let size = exact[0].to_f64().abs() + exact[1].to_f64().abs();
+            let off = |z: Pair| (z[0] - exact[0]).hi.abs() + (z[1] - exact[1]).hi.abs();
+            // The states are never larger than the growth makes of those at the beginning.
+            let bound = 512.0 * 40.0 * U * U * 2.0 * growth * growth * 1.5;
             for (name, made) in [("late", late), ("in groups", grouped)] {
                 assert!(
-                    off(made) < 1e-28 * size && off(made) < 1e-6 * off(alone),
-                    "{name}, {frequency} and Q {quality}: {:e} off, the matrix alone {:e}, of {size:e}",
+                    off(made) <= bound && off(made) < off(alone) / 1000.0,
+                    "{name}, {frequency} and Q {quality}: {:e} off, beyond {bound:e}, or the matrix alone {:e}",
                     off(made),
                     off(alone)
                 );
@@ -431,12 +464,22 @@ mod tests {
 
     #[test]
     fn a_section_that_does_not_fit_runs_a_sample_at_a_time() {
-        let stable = cookbook(Kind::Lowpass, 0.1, 1.0, 0.0).expect("a design");
         let structure = Structure::TransposedII;
-        let fits = |section: Section| Space::new(structure, &section, &structure.coefficients(&section)).is_some();
-        assert!(fits(stable));
-        assert!(!fits(Section { a2: 1.0, ..stable }), "poles on the unit circle");
-        assert!(!fits(Section { b1: 1e-200, ..stable }), "a coefficient too small");
-        assert!(!fits(Section { b1: 1e200, ..stable }), "and one too large");
+        let stable = [0.1, 0.2, 0.1, -0.9, 0.5];
+        let fits = |section: Section| Space::new(structure, &section).is_some();
+        let but = |place: usize, c: f64| {
+            let mut coefficients = stable;
+            coefficients[place] = c;
+            Section::given(coefficients)
+        };
+        assert!(fits(Section::given(stable)));
+        assert!(fits(cookbook(Kind::Lowpass, 0.1, 1.0, 0.0).expect("a design")));
+        assert!(!fits(but(4, 1.0)), "poles on the unit circle");
+        assert!(!fits(but(1, 1e-200)), "a coefficient too small");
+        assert!(!fits(but(1, 1e200)), "a coefficient too large");
+        // Where nothing comes out, any state would add to it.
+        let nothing = Section::given([0.0, 0.0, 0.0, -0.9, 0.5]);
+        assert!(Space::new(Structure::StateVariable, &nothing).is_none());
+        assert!(fits(nothing), "the direct forms' states are then 0");
     }
 }

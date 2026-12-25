@@ -16,7 +16,7 @@
 //! after it.
 
 use mutos_kernels::halfband::{
-    ATTESTED, Decimator, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, kaiser,
+    ATTESTED, Decimator, Error, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, kaiser,
 };
 use mutos_kernels::level::Level;
 use mutos_math::dd::DoubleDouble;
@@ -41,16 +41,40 @@ pub const RISE_ABOVE: f64 = 30.0;
 /// twice the 4 dB that it rose at most.
 pub const RISE_BELOW: f64 = 8.0;
 
-/// Whether a windowed stage of these is left out for its length. A design raises its attenuation a
+/// Whether an edge or a windowed stage of these is left out for its length. A design raises its attenuation a
 /// decibel at a time until its bound holds, and the length that Kaiser's estimate gives an
 /// attenuation below 7.95 dB is 3 taps whatever the transition, so that the length for the
 /// attenuation asked says little there: a stage of 5.86 dB whose transition is 4.5·10⁻¹³ of the
 /// higher rate starts from 3 taps, and at 8.86 dB its design asks for 557 GB of them. The length
 /// taken here is the estimate's at [`RISE_BELOW`] or [`RISE_ABOVE`] decibels more.
-pub fn long(passband: f64, attenuation: f64) -> bool {
+pub fn long(kind: Kind, passband: f64, attenuation: f64) -> bool {
     let attenuation = attenuation.min(ATTESTED);
     let raised = attenuation + if attenuation < 50.0 { RISE_BELOW } else { RISE_ABOVE };
-    kaiser::half_length(raised, 0.5 - 2.0 * passband).is_none_or(|half| half > LONGEST)
+    transition(kind, passband)
+        .is_some_and(|transition| kaiser::half_length(raised, transition).is_none_or(|half| half > LONGEST))
+}
+
+/// How many cycles per sample a stage under a Kaiser window has to go from its passband over to its stopband.
+pub fn transition(kind: Kind, passband: f64) -> Option<f64> {
+    match kind {
+        Kind::Edge => Some(0.25 - passband),
+        Kind::Windowed => Some(0.5 - 2.0 * passband),
+        Kind::Elliptic => None,
+    }
+}
+
+/// The widest band, in cycles per sample of the base rate, onto which stages of these specifications stop all that folds: the
+/// whole one, up to 1/2, but no more than each halfband passes of it.
+#[must_use]
+pub fn widest(specifications: &[Specification]) -> f64 {
+    let mut scale = 1.0;
+    specifications.iter().fold(0.5_f64, |band, specification| {
+        scale *= 2.0;
+        match specification.kind {
+            Kind::Edge => band,
+            Kind::Windowed | Kind::Elliptic => band.min(scale * specification.passband),
+        }
+    })
 }
 
 /// The most sections of an elliptic stage whose bounds the property computes: the responses of a stage of n sections take some
@@ -101,10 +125,12 @@ pub fn halfband_input(flags: u8, stages: &[(u8, u64, u64)], below: f64, seed: u6
 /// threshold of `engine.flush_below` is read or is 2⁻⁵⁰⁰, its bit 3 whether non-finite states are
 /// kept, and its bits 4 to 6 each stage's kind, elliptic where set. Each stage then reads a byte and
 /// two binary64: the byte's bit 0 takes the first as the passband with all its bits, or else maps
-/// its 53 high bits onto [0, 1/4), and its bit 1 the second as the attenuation, or else onto
-/// [0, 400) decibels. Then come the threshold, eight bytes of seed for the divisions of the input,
-/// and the numbers, each eight bytes of any bits. A plan that cannot be made is an error and ends
-/// the property; so does a windowed stage that [`long`] leaves out. Then, for the decimator and for
+/// its 53 high bits onto [0, 1/4), its bit 1 the second as the attenuation, or else onto
+/// [0, 400) decibels, and its bit 2 makes the stage an edge, whatever the first byte says. Then come the
+/// threshold, eight bytes of seed for the divisions of the input,
+/// and the numbers, each eight bytes of any bits. The plan is for the [`widest`] band that its stages allow, and is refused for
+/// the whole one where that is less. A plan that cannot be made is an error and ends
+/// the property; so does a stage that [`long`] leaves out. Then, for the decimator and for
 /// the interpolator alike, at each level of instruction set that the processor has, the outputs lie within their bounds of
 /// the exact ones ([`Reference::holds`]):
 ///
@@ -129,17 +155,14 @@ pub fn halfband(bytes: &[u8]) {
         } else {
             unit(attenuation) * 400.0
         };
-        let kind = if flags >> (4 + level) & 1 == 1 {
+        let kind = if choice & 4 == 4 {
+            Kind::Edge
+        } else if flags >> (4 + level) & 1 == 1 {
             Kind::Elliptic
         } else {
             Kind::Windowed
         };
-        if kind == Kind::Windowed
-            && passband > 0.0
-            && passband < 0.25
-            && attenuation > 0.0
-            && long(passband, attenuation)
-        {
+        if passband > 0.0 && passband < 0.25 && attenuation > 0.0 && long(kind, passband, attenuation) {
             return;
         }
         specifications.push(Specification {
@@ -165,7 +188,14 @@ pub fn halfband(bytes: &[u8]) {
         .iter()
         .map(|chunk| f64::from_le_bytes(*chunk))
         .collect();
-    let Ok(mut plan) = Plan::new(&specifications) else {
+    let band = widest(&specifications);
+    if band > 0.0 && band < 0.5 {
+        assert!(
+            matches!(Plan::new(&specifications), Err(Error::Band)),
+            "a plan for the whole band of stages that stop what folds onto {band} of it alone"
+        );
+    }
+    let Ok(mut plan) = Plan::within(band, &specifications) else {
         return;
     };
     // The numbers, and several signals of them from other places on, some of them negated, so that what the rules concern
@@ -200,6 +230,7 @@ pub fn halfband(bytes: &[u8]) {
 /// What a plan runs, for a message.
 pub fn form(plan: &Plan) -> String {
     let stages = plan.stages().iter().map(|stage| match stage {
+        Stage::Edge(design) => format!("an edge of {} taps", 2 * design.taps.len() - 1),
         Stage::Windowed(design) => format!("a windowed stage of {} taps", 2 * design.taps.len() - 1),
         Stage::Elliptic(design) => format!("an elliptic stage of {} sections", design.coefficients.len()),
     });
@@ -243,6 +274,11 @@ fn beside(plan: &Plan, signals: &[Vec<f64>], flush: Flush, seed: u64, references
             );
         }
     }
+}
+
+/// A count as a number of 32 bits.
+fn count(of: usize) -> u32 {
+    u32::try_from(of).expect("a count")
 }
 
 /// The 53 high bits of a word as a number in [0, 1).
@@ -358,6 +394,49 @@ struct Gain {
     inputs: Reach,
 }
 
+/// Half of the terms of an output of a stage under a Kaiser window, or all: its older inputs' from the oldest on, its newer
+/// ones' from the newest back, and the middle one's. A term is how far its input lies behind the newest one that the output
+/// has reached, and its tap.
+type Half = [Vec<(usize, f64)>; 3];
+
+/// What the outputs of a stage under a Kaiser window are the sums of: of a decimator each one, and of an interpolator the
+/// even ones and the odd ones. An edge's decimator adds the sum of its odd taps and that of its even ones, and its
+/// interpolator gives them in turn; a halfband has no even tap but the middle one, which a decimator takes last, and of
+/// which an interpolator makes a copy of an input.
+fn sums(stage: &Stage, way: Way) -> Vec<Vec<Half>> {
+    let (taps, edge) = match stage {
+        Stage::Edge(design) => (&design.taps, true),
+        Stage::Windowed(design) => (&design.taps, false),
+        Stage::Elliptic(_) => return Vec::new(),
+    };
+    let half = taps.len() - 1;
+    // The terms of the taps at these distances from the middle, the first the furthest, by how far the output's
+    // newest input is from the middle, in samples of the higher rate, where an interpolator has every second one.
+    let of = |furthest: usize, middle: Option<usize>, step: usize, scale: f64, newest: usize| -> Half {
+        let distances = || (1..=furthest).rev().step_by(2);
+        [
+            distances().map(|j| ((newest + j) / step, scale * taps[j])).collect(),
+            distances().map(|j| ((newest - j) / step, scale * taps[j])).collect(),
+            middle.iter().map(|&at| (at / step, scale * taps[0])).collect(),
+        ]
+    };
+    match (way, edge) {
+        (Way::Down, false) => vec![vec![of(half, Some(half), 1, 1.0, half)]],
+        (Way::Down, true) => vec![vec![
+            of(half, None, 1, 1.0, half),
+            of(half - 1, Some(half), 1, 1.0, half),
+        ]],
+        (Way::Up, false) => vec![
+            vec![of(half, None, 2, 2.0, half)],
+            vec![of(0, Some(half - 1), 2, 2.0, 0)],
+        ],
+        (Way::Up, true) => vec![
+            vec![of(half, None, 2, 2.0, half)],
+            vec![of(half - 1, Some(half - 1), 2, 2.0, half - 1)],
+        ],
+    }
+}
+
 /// The gains of a plan's stages one way, in the order in which the stages run, for a run of some length.
 #[derive(Debug)]
 pub struct Gains(Option<Vec<Gain>>);
@@ -383,26 +462,14 @@ impl Gains {
                 Way::Up => 2 * length,
             };
             match &plan.stages()[place] {
-                Stage::Windowed(design) => {
-                    let odd = || design.taps.iter().skip(1).step_by(2);
-                    let (sum, squares) = (
-                        2.0 * odd().map(|h| h.abs()).sum::<f64>(),
-                        2.0 * odd().map(|h| h * h).sum::<f64>(),
-                    );
-                    let middle = design.taps[0];
-                    let inputs = match way {
-                        Way::Down => Reach {
-                            worst: sum + middle.abs(),
-                            squares: middle.mul_add(middle, squares),
-                            ..Reach::default()
-                        },
-                        // One output of twice the taps, and one that is an input.
-                        Way::Up => Reach {
-                            worst: (2.0 * sum).max(1.0),
-                            squares: f64::midpoint(4.0 * squares, 1.0),
-                            ..Reach::default()
-                        },
-                    };
+                stage @ (Stage::Edge(_) | Stage::Windowed(_)) => {
+                    let outputs = sums(stage, way);
+                    let mut inputs = Reach::default();
+                    for output in &outputs {
+                        let taps = || output.iter().flatten().flatten().map(|&(_, tap)| tap);
+                        inputs.worst = taps().map(f64::abs).sum::<f64>().max(inputs.worst);
+                        inputs.squares += taps().map(|tap| tap * tap).sum::<f64>() / f64::from(count(outputs.len()));
+                    }
                     Some(Gain {
                         sections: Vec::new(),
                         inputs,
@@ -437,6 +504,13 @@ impl Gains {
             }
         };
         Self(places(plan, way).into_iter().map(of).collect())
+    }
+
+    /// How many times as much an error of each input, of one size at most, makes of an output at most, where it is known.
+    #[must_use]
+    pub fn of_inputs(&self) -> f64 {
+        let each = self.0.iter().flatten().map(|gain| gain.inputs.worst);
+        self.0.as_ref().map_or(f64::INFINITY, |_| each.product())
     }
 }
 
@@ -524,7 +598,12 @@ pub fn reference(plan: &Plan, way: Way, gains: &Gains, input: &[f64], flush: Flu
         way,
         flush,
         least: TINY * scale,
-        below: if flush.below > 0.0 { flush.below * scale } else { 0.0 },
+        // A state that it sets to 0 is a number of binary64, however large the threshold.
+        below: if flush.below > 0.0 {
+            (flush.below * scale).min(f64::MAX)
+        } else {
+            0.0
+        },
         signal: input.iter().map(|&x| DoubleDouble::from_f64(x * scale)).collect(),
         worst: 0.0,
         squares: 0.0,
@@ -535,7 +614,9 @@ pub fn reference(plan: &Plan, way: Way, gains: &Gains, input: &[f64], flush: Flu
         run.worst *= gain.inputs.worst;
         run.squares *= gain.inputs.squares;
         match &plan.stages()[place] {
-            Stage::Windowed(design) => run.windowed(&design.taps),
+            stage @ (Stage::Edge(design) | Stage::Windowed(design)) => {
+                run.windowed(design.taps.len() - 1, sums(stage, way));
+            }
             Stage::Elliptic(design) => run.elliptic(&design.coefficients, gain),
         }
     }
@@ -575,7 +656,8 @@ struct Exact {
 #[derive(Debug)]
 enum Passage {
     Windowed {
-        taps: Vec<f64>,
+        /// The terms of an output, or of the even ones and of the odd ones.
+        sums: Vec<Vec<Half>>,
         errors: Vec<f64>,
     },
     Elliptic {
@@ -614,28 +696,14 @@ impl Reset for Passages {
                 }
             ];
             match stage {
-                Passage::Windowed { taps, errors } => {
-                    let half = taps.len() - 1;
-                    let odd = || (1..=half).step_by(2);
-                    // How far back from the newest input an output has reached each input of its sum, and by which tap.
-                    let terms: Vec<(usize, f64)> = match self.way {
-                        Way::Down => odd()
-                            .flat_map(|j| [(half + j, taps[j]), (half - j, taps[j])])
-                            .chain([(half, taps[0])])
-                            .collect(),
-                        Way::Up => odd()
-                            .flat_map(|j| [(half + j, 2.0 * taps[j]), (half - j, 2.0 * taps[j])])
-                            .map(|(back, tap)| (back / 2, tap))
-                            .collect(),
-                    };
+                Passage::Windowed { sums, errors } => {
                     for (place, &weight) in weights.iter().enumerate().filter(|(_, weight)| **weight != 0.0) {
-                        let (newest, terms) = match self.way {
-                            Way::Down => (2 * place, &terms[..]),
-                            Way::Up if place % 2 == 0 => (place / 2, &terms[..]),
-                            Way::Up => (place / 2, &[((half - 1) / 2, 1.0)][..]),
+                        let newest = match self.way {
+                            Way::Down => 2 * place,
+                            Way::Up => place / 2,
                         };
                         worst = errors[place].mul_add(weight.abs(), worst);
-                        for &(back, tap) in terms {
+                        for &(back, tap) in sums[place % sums.len()].iter().flatten().flatten() {
                             if let Some(input) = newest.checked_sub(back) {
                                 inputs[input] += tap * weight;
                             }
@@ -701,67 +769,70 @@ impl Reset for Passages {
 }
 
 impl Exact {
-    /// The sums of a windowed stage: yₖ = Σⱼ h_|j|x₂ₖ₋d₊ⱼ over the odd j from −d to d, and h₀x₂ₖ₋d, at each even input; or
-    /// y₂ₖ = 2Σⱼ h_|j|xₖ₋₍d₋ⱼ₎/₂, and y₂ₖ₊₁ = xₖ₋₍d₋₁₎/₂.
-    fn windowed(&mut self, taps: &[f64]) {
-        let half = taps.len() - 1;
-        let zero = DoubleDouble::from_f64(0.0);
+    /// The outputs of a stage under a Kaiser window of 2d + 1 taps, d = `half`: the sums of [`sums`], yₖ = Σⱼ h_|j|x₂ₖ₋d₊ⱼ over
+    /// the j from −d to d at each even input, or yₙ = 2Σⱼ h_|j|x₍ₙ₋d₊ⱼ₎/₂ over the j of which n − d + j is even.
+    fn windowed(&mut self, half: usize, sums: Vec<Vec<Half>>) {
         let input = std::mem::take(&mut self.signal);
-        // x[i − back], 0 before the first.
-        let at = |i: usize, back: usize| i.checked_sub(back).map_or(zero, |i| input[i]);
-        // The older inputs from the oldest on and the newer ones from the newest back, half of them each, by their distances from
-        // the middle.
-        let odd = || (1..=half).rev().step_by(2);
-        let (mut most, mut variances, mut count) = (0.0_f64, 0.0_f64, 0.0_f64);
-        let roundings = u32::try_from(half + 2).expect("a count of taps");
+        let zero = DoubleDouble::from_f64(0.0);
+        let (mut most, mut variances) = (0.0_f64, 0.0_f64);
+        let roundings = count(half + 2);
         let error = |terms: f64| gamma(roundings).mul_add(terms, f64::from(roundings) * self.least);
         let mut errors = Vec::new();
-        // The sums of the two, each rounded as it grows, and theirs, and the magnitudes of all terms.
-        let mut both = |by: f64, older: &dyn Fn(usize) -> DoubleDouble, newer: &dyn Fn(usize) -> DoubleDouble| {
-            let (mut sums, mut terms) = ([zero; 2], 0.0);
-            for distance in odd() {
-                let tap = by * taps[distance];
-                for (sum, x) in sums.iter_mut().zip([older(distance), newer(distance)]) {
-                    *sum = *sum + x.mul_f64(tap);
-                    terms += (tap * x.hi).abs();
+        let outputs = match self.way {
+            Way::Down => input.len().div_ceil(2),
+            Way::Up => 2 * input.len(),
+        };
+        for place in 0..outputs {
+            let newest = match self.way {
+                Way::Down => 2 * place,
+                Way::Up => place / 2,
+            };
+            let halves = &sums[place % sums.len()];
+            // A sum of no more than one term by a tap of 1 is a copy.
+            let copies = matches!(&halves[..], [[older, newer, middle]]
+                if older.is_empty() && newer.is_empty() && matches!(middle[..], [(_, 1.0)]));
+            let (mut y, mut terms) = (zero, 0.0);
+            for (index, [older, newer, middle]) in halves.iter().enumerate() {
+                // The two sums from both ends, each rounded as it grows, and theirs, and with the middle.
+                let mut both = [zero; 2];
+                for (sum, taken) in both.iter_mut().zip([older, newer]) {
+                    for &(back, tap) in taken {
+                        let x = newest.checked_sub(back).map_or(zero, |at| input[at]);
+                        *sum = *sum + x.mul_f64(tap);
+                        terms += (tap * x.hi).abs();
+                        variances += variance(sum.hi, self.least);
+                    }
+                }
+                let mut sum = both[0] + both[1];
+                if !older.is_empty() {
                     variances += variance(sum.hi, self.least);
                 }
-            }
-            let sum = sums[0] + sums[1];
-            variances += variance(sum.hi, self.least);
-            (sum, terms)
-        };
-        match self.way {
-            Way::Down => {
-                for i in (0..input.len()).step_by(2) {
-                    let (sum, terms) = both(1.0, &|j| at(i, half + j), &|j| at(i, half - j));
-                    let middle = at(i, half).mul_f64(taps[0]);
-                    self.signal.push(sum + middle);
-                    let terms = counted(terms + middle.hi.abs());
-                    errors.push(error(terms));
-                    most = most.max(terms);
-                    count += 1.0;
+                for &(back, tap) in middle {
+                    let x = newest.checked_sub(back).map_or(zero, |at| input[at]);
+                    sum = sum + x.mul_f64(tap);
+                    terms += (tap * x.hi).abs();
+                    if !copies {
+                        variances += variance(sum.hi, self.least);
+                    }
                 }
-                variances += self.signal.iter().map(|y| variance(y.hi, self.least)).sum::<f64>();
-            }
-            Way::Up => {
-                for k in 0..input.len() {
-                    let (sum, terms) = both(2.0, &|j| at(k, usize::midpoint(half, j)), &|j| at(k, (half - j) / 2));
-                    self.signal.extend([sum, at(k, (half - 1) / 2)]);
-                    let terms = counted(terms);
-                    errors.extend([error(terms), 0.0]);
-                    most = most.max(terms);
-                    count += 2.0;
+                y = y + sum;
+                if index > 0 {
+                    variances += variance(y.hi, self.least);
                 }
+            }
+            self.signal.push(y);
+            if copies {
+                errors.push(0.0);
+            } else {
+                let terms = counted(terms);
+                errors.push(error(terms));
+                most = most.max(terms);
             }
         }
         self.worst += error(most);
-        self.squares += variances / count.max(1.0);
+        self.squares += variances / f64::from(count(outputs)).max(1.0);
         if let Some(passages) = &mut self.passages {
-            passages.push(Passage::Windowed {
-                taps: taps.to_vec(),
-                errors,
-            });
+            passages.push(Passage::Windowed { sums, errors });
         }
     }
 
@@ -824,7 +895,12 @@ impl Exact {
             }
             Way::Up => {
                 self.signal = first.iter().zip(second).flat_map(|(&a, &b)| [a, b]).collect();
-                self.worst += worst[0].max(worst[1]);
+                // A bound that is no number bounds nothing.
+                self.worst += if worst.iter().any(|worst| worst.is_nan()) {
+                    f64::INFINITY
+                } else {
+                    worst[0].max(worst[1])
+                };
                 self.squares += f64::midpoint(squares[0], squares[1]);
             }
         }

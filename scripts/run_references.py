@@ -6,7 +6,7 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 
-"""Write the references of the running filters: outputs of noise through the IIR filters and the halfband stages.
+"""Write the references of the running filters: outputs of noise through the IIR filters and the resampling stages.
 
     python3 scripts/run_references.py
 
@@ -16,15 +16,20 @@ alone, at 60 digits, so that a mistake which the crate and those references shar
 
 - of a cascade of second-order sections, given by the binary64 b0, b1, b2, a1 and a2 of each, from
   y_n = b0 x_n + b1 x_(n-1) + b2 x_(n-2) - a1 y_(n-1) - a2 y_(n-2), whatever structure a plan takes;
-- of a halfband stage of a passband and an attenuation, from its transfer function at the higher rate, with no
+- of a cascade of the cookbook's designs, the same with the exact coefficients of their formulas: right beside 0 Hz and
+  right beside the Nyquist frequency, and over as long as a low cutoff frequency takes to show;
+- of a stage of a passband and an attenuation, from its transfer function at the higher rate, with no
   polyphase form: the whole input through H(z), of which a decimator keeps every second output; or the input with zeros
-  between, through 2 H(z). An elliptic stage's H is (A0(z^2) + z^-1 A1(z^2))/2 of the design's exact coefficients, and a
-  Kaiser-windowed one's the sum of its exact taps.
+  between, through 2 H(z). An elliptic halfband's H is (A0(z^2) + z^-1 A1(z^2))/2 of the design's exact coefficients,
+  and a Kaiser-windowed one's and an edge's the sum of its exact taps.
 
 It writes crates/mutos-kernels/tests/data/runs.txt, every binary64 in hexadecimal and every integer in decimal:
-  filter seed count (b0 b1 b2 a1 a2)...         a cascade, and its input: count numbers of [-1, 1) by SplitMix64
-  elliptic seed count passband attenuation      a stage
-  windowed seed count passband attenuation d    a stage of 2d + 1 taps
+  filter seed count step (b0 b1 b2 a1 a2)...    a cascade, and its input: count numbers of [-1, 1) by SplitMix64; one
+                                                output in step is written, from the first on
+  designs seed count step (kind f0 Q gain)...   a cascade of the cookbook's designs
+  elliptic seed count step passband attenuation      a stage
+  windowed seed count step passband attenuation d    a stage of 2d + 1 taps
+  edge seed count step passband attenuation d        the same of an edge
   out n value                                   the output n of the filter before, as a double-double (high, low)
   down n value                                  that of the stage before as a decimator
   up n value                                    and as an interpolator
@@ -52,7 +57,6 @@ HEADER = """\
 """
 
 COUNT = 600
-# One output in so many is written.
 STEP = 7
 
 CASCADES = [
@@ -66,9 +70,19 @@ CASCADES = [
     [("highpass", 0.0007, 0.7, 0.0), ("lowpass", 0.001, 8.0, 0.0)],
     [("bandpass", 0.05, 30.0, 0.0)],
 ]
-STAGES = [("elliptic", 0.225, 120.0), ("elliptic", 0.1125, 120.0), ("elliptic", 0.1, 60.0)]
-# Of Kaiser-windowed stages, the half length and the window's attenuation that the design rises to.
-WINDOWED = [(0.2, 100.0, 33, 100.0), (0.1, 60.0, 7, 62.0), (0.225, 120.0, 79, 121.0)]
+# The cookbook's designs, how many samples they run over, and of how many outputs one is written.
+DESIGNS = [
+    ([("lowpass", 1e-6, 0.7071067811865476, 0.0), ("peaking", 1e-6, 4.0, 12.0)], COUNT, STEP),
+    ([("highpass", 1e-9, 0.7071067811865476, 0.0)], COUNT, STEP),
+    ([("lowpass", 0.5 - 1e-6, 0.7071067811865476, 0.0), ("highshelf", 0.4999, 0.5, -12.0)], COUNT, STEP),
+    ([("notch", 0.5 - 1e-9, 0.1, 0.0)], COUNT, STEP),
+    ([("lowpass", 1e-5, 0.7071067811865476, 0.0)], 200000, 9973),
+    ([("lowshelf", 2e-5, 2.0, 12.0), ("highpass", 1e-5, 0.7071067811865476, 0.0)], 100000, 4999),
+]
+STAGES = [("elliptic", 0.23, 120.0), ("elliptic", 0.125, 120.0), ("elliptic", 0.1, 60.0)]
+# Of Kaiser-windowed stages and of edges, the half length and the window's attenuation that the design rises to.
+WINDOWED = [(0.2, 100.0, 33, 100.0), (0.1, 60.0, 7, 62.0), (0.23, 120.0, 99, 121.0)]
+EDGES = [(0.1, 60.0, 13, 62.0), (0.23, 60.0, 93, 61.0)]
 
 
 def noise(seed: int, count: int) -> list[mpmath.mpf]:
@@ -107,30 +121,51 @@ def windowed(d: int, attenuation: float, x: list[mpmath.mpf]) -> list[mpmath.mpf
     return section(taps, [], x)
 
 
+def edge(p: float, d: int, attenuation: float, x: list[mpmath.mpf]) -> list[mpmath.mpf]:
+    """x through H of the edge of 2d + 1 taps that passes [0, p]."""
+    beta = halfbands.kaiser_beta(attenuation)
+    taps = [halfbands.edge_tap(d, abs(k - d), halfbands.cutoff(p), beta) for k in range(2 * d + 1)]
+    return section(taps, [], x)
+
+
 def main() -> None:
     """Write the references."""
     lines = []
     seed = 0x72756E73
 
-    def write(kind: str, outputs: list[mpmath.mpf]) -> None:
-        lines.extend(f"{kind} {n} {iir.pair(outputs[n])}" for n in range(0, len(outputs), STEP))
+    def write(kind: str, outputs: list[mpmath.mpf], step: int = STEP) -> None:
+        lines.extend(f"{kind} {n} {iir.pair(outputs[n])}" for n in range(0, len(outputs), step))
 
     for cascade in CASCADES:
         seed += 1
         given = [c if isinstance(c, list) else [iir.rounded(v) for v in iir.cookbook(*c)] for c in cascade]
-        lines.append(f"filter {seed} {COUNT} " + " ".join(iir.bits(v + 0.0) for c in given for v in c))
+        lines.append(f"filter {seed} {COUNT} {STEP} " + " ".join(iir.bits(v + 0.0) for c in given for v in c))
         y = noise(seed, COUNT)
         for c in given:
             exact = [mpmath.mpf(v) for v in c]
             y = section(exact[:3], exact[3:], y)
         write("out", y)
-    for kind, p, attenuation, *design in STAGES + [("windowed", *stage) for stage in WINDOWED]:
+    for cascade, count, step in DESIGNS:
+        seed += 1
+        name = " ".join(f"{kind} {iir.bits(f0)} {iir.bits(q)} {iir.bits(gain)}" for kind, f0, q, gain in cascade)
+        lines.append(f"designs {seed} {count} {step} {name}")
+        y = noise(seed, count)
+        for c in cascade:
+            exact = iir.cookbook(*c)
+            y = section(exact[:3], exact[3:], y)
+        write("out", y, step)
+    finite = [("windowed", *stage) for stage in WINDOWED] + [("edge", *stage) for stage in EDGES]
+    for kind, p, attenuation, *design in STAGES + finite:
         seed += 1
         half = f" {design[0]}" if design else ""
-        lines.append(f"{kind} {seed} {COUNT} {iir.bits(p)} {iir.bits(attenuation)}{half}")
+        lines.append(f"{kind} {seed} {COUNT} {STEP} {iir.bits(p)} {iir.bits(attenuation)}{half}")
         x = noise(seed, COUNT)
         between = [value for number in x for value in (2 * number, mpmath.mpf(0))]
-        through = (lambda x, d=design: windowed(*d, x)) if design else (lambda x, s=(p, attenuation): elliptic(*s, x))
+        through = {
+            "elliptic": lambda x, s=(p, attenuation): elliptic(*s, x),
+            "windowed": lambda x, d=design: windowed(*d, x),
+            "edge": lambda x, d=(p, *design): edge(*d, x),
+        }[kind]
         write("down", through(x)[::2])
         write("up", through(between))
     OUTPUT.write_text(HEADER + "".join(line + "\n" for line in lines), encoding="utf-8")

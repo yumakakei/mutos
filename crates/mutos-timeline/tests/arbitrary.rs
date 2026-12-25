@@ -44,7 +44,7 @@ fn metres_of_any_numbers_keep_their_promises() {
 
 #[test]
 fn tempi_of_any_numbers_keep_their_promises() {
-    draw(2, 3, 2_000);
+    draw(2, 3, 5_000);
 }
 
 #[test]

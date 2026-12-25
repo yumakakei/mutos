@@ -53,6 +53,8 @@ pub struct Design {
     pub order: u64,
     /// The coefficients a₁, …, a_((N−1)/2), each in [0, 1 − u].
     pub coefficients: Vec<f64>,
+    /// Its stopband's [`bound`].
+    pub bound: f64,
 }
 
 /// What a design takes of its passband p.
@@ -180,13 +182,47 @@ pub fn order(passband: f64, attenuation: f64) -> Result<u64, Error> {
     if attenuation < f64::from_bits((1023 - 900) << 52) {
         return Ok(1);
     }
-    let log_q = if passband < SMALL {
+    Ok(order_of(log2_of_passband(passband), attenuation.min(super::ATTESTED)))
+}
+
+/// log₂ q of the nome of a passband p in (0, 1/4), below p = 2⁻¹⁰⁰ as 4 log₂ πp − 4.
+fn log2_of_passband(passband: f64) -> DoubleDouble {
+    if passband < SMALL {
         let angle = PI.mul_f64(passband * f64::from_bits((1023 + 200) << 52));
-        (log2_dd(angle) - DoubleDouble::from_f64(201.0)).scaled(2)
-    } else {
-        log2_of_nome(&selectivity(passband))
-    };
-    Ok(order_of(log_q, attenuation.min(super::ATTESTED)))
+        return (log2_dd(angle) - DoubleDouble::from_f64(201.0)).scaled(2);
+    }
+    log2_of_nome(&selectivity(passband))
+}
+
+/// The bound of the stopband of the filter of these coefficients, which [`coefficients`] gives for p = `passband`: of the
+/// largest magnitude of its response from 1/2 − p to 1/2 cycles per sample, for the coefficients as they are.
+///
+/// With the exact ones, n = (N − 1)/2 of them, the stopband's largest power is k₁/(1 + k₁), which lies below
+/// 4q^(N/2)/(1 + 4q^(N/2)) as [`order`] says. A coefficient that is e off its exact value turns the phase of its section, whose
+/// magnitude stays 1, by at most e times the largest 2/(1 − a²) between the two, as d/da of (a + w)/(1 + aw) has the magnitude
+/// |1 − w²|/|1 + aw|², whose largest value over the unit circle that is. The response, the mean of the two paths, moves by
+/// at most half of what all sections' phases do: by Σ e/((1 − a − e)(1 + a + e)), e = ua + 2⁻⁹⁰. No response is
+/// greater than 1. A power below 2⁻⁹⁰⁰ is taken as that, and the sum is raised by 2⁻⁴⁰ + 2Nu of itself for its own
+/// roundings.
+#[must_use]
+pub fn bound(passband: f64, coefficients: &[f64]) -> Option<f64> {
+    if !(passband > 0.0 && passband < 0.25) {
+        return None;
+    }
+    let order = exact_f64(2 * u64::try_from(coefficients.len()).ok()? + 1);
+    let power = exp2_dd(log2_of_passband(passband).mul_f64(order).scaled(-1) + DoubleDouble::from_f64(2.0));
+    let power = power.to_f64().max(f64::from_bits((1023 - 900) << 52));
+    let moved = coefficients.iter().fold(0.0_f64, |sum, &a| {
+        let error = a.mul_add(f64::EPSILON / 2.0, f64::from_bits((1023 - 90) << 52));
+        let below = 1.0 - a - error;
+        if below > 0.0 {
+            sum + error / (below * (1.0 + a))
+        } else {
+            f64::INFINITY
+        }
+    });
+    let raised = order.mul_add(f64::EPSILON, 1.0 + f64::from_bits((1023 - 40) << 52));
+    Some((((power / (1.0 + power)).sqrt() + moved) * raised).min(1.0))
 }
 
 /// The least odd N at least 2(log₂ ε − 2 − log₂(1 − ε))/log₂ q, for log₂ q = `log_q` below 0.
@@ -419,11 +455,13 @@ fn narrow(value: u128) -> u64 {
 pub fn design(passband: f64, attenuation: f64) -> Result<Design, Error> {
     let order = order(passband, attenuation)?;
     let coefficients = coefficients_of(&selectivity(passband), passband, order)?;
+    let bound = bound(passband, &coefficients).ok_or(Error::Passband)?;
     Ok(Design {
         passband,
         attenuation,
         order,
         coefficients,
+        bound,
     })
 }
 

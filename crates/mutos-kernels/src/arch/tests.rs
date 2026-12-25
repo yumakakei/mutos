@@ -305,16 +305,18 @@ fn the_kernels_of_the_windowed_stages_give_the_sums_of_their_inputs() {
     inputs[STRIDE * 211] = f64::INFINITY;
     let middle = noise(STRIDE * 200);
     for level in Level::available() {
-        // From fewer inputs than a vector has lanes to more than the groups of vectors run ahead of each other.
-        for count in [2, 4, 6, 8, 14, 16, 18, 30, 32, 34, 48, 80] {
+        // From the fewest inputs, fewer than a vector has lanes, to more than the groups of vectors run ahead of each other: even
+        // numbers of them, as a halfband has, and odd ones, as the even taps of an edge.
+        for count in (1..=20).chain([30, 31, 32, 33, 34, 48, 49, 80, 81]) {
             let taps = noise(count);
             let windowed = Windowed::new(level, &taps).expect("its memory");
             let Some(windowed) = windowed else {
-                assert!(
-                    count < 6 || level.name() == "portable",
-                    "{} and {count} inputs",
-                    level.name()
-                );
+                let without = match level.name() {
+                    "portable" => true,
+                    "neon" => count < 4,
+                    _ => count < 6,
+                };
+                assert!(without, "{} and {count} inputs", level.name());
                 continue;
             };
             let in_turn: Vec<f64> = (0..count).map(|age| taps[(count - 1).abs_diff(2 * age)]).collect();

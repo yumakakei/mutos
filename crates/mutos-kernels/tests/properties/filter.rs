@@ -9,9 +9,10 @@
 //! The IIR filters run on any signal (`mutos_kernels::iir`), held to what they promise: outputs within their bounds of the
 //! exact recursion, at every level, for one signal and for several, however the input is divided and across a snapshot.
 //!
-//! The exact recursion is that of the plan's coefficients in double-double, and the bounds are a posteriori: each
-//! output and each state of a section is a sum of terms, which errs by at most γ(m) of the sum of their magnitudes in
-//! whichever order it is taken, m the most roundings that a term goes through, and the error reaches the cascade's
+//! The exact recursion is that of the sections in the plan's structure, by its coefficients in double-double, and the bounds are
+//! a posteriori: each output and each state of a section is a sum of terms, which errs by at most γ(m) of the sum of their
+//! magnitudes in whichever order it is taken, m the most roundings that a term goes through, that of its coefficient among
+//! them, and the error reaches the cascade's
 //! output by a response that the recursion itself gives where it is injected there. The sums are those of the forms in
 //! which the sections run (`forms`), and those of the plan's structure where it runs by these.
 
@@ -81,7 +82,7 @@ fn take(reader: &mut Reader<'_>, sections: &mut Vec<Section>) -> bool {
     match choice & 3 {
         1 => {
             let [b0, b1, b2, a1, a2] = [0; 5].map(|_| f64::from_bits(reader.word()));
-            sections.push(Section { b0, b1, b2, a1, a2 });
+            sections.push(Section::given([b0, b1, b2, a1, a2]));
             true
         }
         2 => {
@@ -306,7 +307,7 @@ pub fn form(plan: &Plan) -> String {
 )]
 fn step<N: Number>(
     structure: Structure,
-    coefficients: &[f64; COEFFICIENTS],
+    coefficients: &[N; COEFFICIENTS],
     states: &mut [N; 4],
     x: N,
     errors: &[f64; PLACES],
@@ -338,12 +339,13 @@ fn step<N: Number>(
 }
 
 /// The most roundings that a term of the sum at each place goes through, in whichever order it is taken and whether or not its
-/// product is rounded by itself: as many as it has terms, the state-variable structure's x − s₂ taken apart.
+/// product is rounded by itself: as many as it has terms, the state-variable structure's x − s₂ taken apart, and one of its
+/// coefficient.
 fn roundings(structure: Structure) -> [u32; PLACES] {
     match structure {
-        Structure::DirectI => [0, 0, 0, 5, 0],
-        Structure::TransposedII => [0, 3, 2, 2, 0],
-        Structure::StateVariable => [0, 4, 4, 3, 0],
+        Structure::DirectI => [0, 0, 0, 6, 0],
+        Structure::TransposedII => [0, 4, 3, 3, 0],
+        Structure::StateVariable => [0, 5, 5, 4, 0],
     }
 }
 
@@ -465,8 +467,7 @@ impl Responses {
         let spaces: Option<Vec<Space>> = plan
             .sections()
             .iter()
-            .zip(plan.coefficients())
-            .map(|(section, coefficients)| Space::new(plan.structure(), section, coefficients))
+            .map(|section| Space::new(plan.structure(), section))
             .collect();
         let running = spaces.map(|spaces| {
             // From an output of the section, or from its states before a sample.
@@ -563,7 +564,12 @@ pub fn from_states(
     let exact = Exact {
         structure,
         least: TINY * scale,
-        below: if flush.below > 0.0 { flush.below * scale } else { 0.0 },
+        // A state that it sets to 0 is a number of binary64, however large the threshold.
+        below: if flush.below > 0.0 {
+            (flush.below * scale).min(f64::MAX)
+        } else {
+            0.0
+        },
         nonfinite: flush.nonfinite,
         keeps: !finite && flush.nonfinite == Nonfinite::Zero,
     };
@@ -574,7 +580,7 @@ pub fn from_states(
     let (mut again, mut over_again) = (0.0_f64, !finite);
     let (mut signal, mut worst, mut squares) = (input, 0.0_f64, 0.0_f64);
     for (index, states) in states.iter_mut().enumerate() {
-        let coefficients = &plan.coefficients()[index];
+        let coefficients = &structure.realize(&plan.sections()[index]);
         let running = responses.running.as_ref().map(|running| &running[index]);
         let begin = running.map_or([0.0; 2], |running| running.space.passage(states, 0.0).map(counted));
         let walk = exact.walk(
@@ -613,7 +619,7 @@ pub fn from_states(
             }
         }
         passages.push(Passage {
-            coefficients: *coefficients,
+            coefficients: plan.coefficients()[index],
             samples: walk.samples,
             space: running.map(|running| running.space.clone()),
             allowed,
@@ -636,6 +642,50 @@ pub fn from_states(
                 scale,
             })
         }),
+    }
+}
+
+/// Panics unless the states of section `index` that a filter leaves after a run, `got`, lie near those of the exact run, `want`,
+/// by the bounds of an output of the cascade up to the section before it and up to it, `outputs`.
+///
+/// Direct form I's states are the last outputs of both themselves. Of another structure's, the next two outputs of the section
+/// tell, where nothing more comes in, and neither errs by more than any other output does, but for what going over from the
+/// states in which the section runs to these rounds.
+///
+/// # Panics
+///
+/// As that says, or if the plan's sections run by its structure.
+pub fn left_near(
+    what: impl std::fmt::Display,
+    (plan, responses): (&Plan, &Responses),
+    index: usize,
+    (got, want): (&[f64; 4], &[DoubleDouble; 4]),
+    [before, own]: [f64; 2],
+) {
+    let differences: [DoubleDouble; 4] = std::array::from_fn(|at| DoubleDouble::from_f64(got[at]) - want[at]);
+    let running = responses
+        .running
+        .as_ref()
+        .expect("sections that run in states of their own");
+    let space = &running[index].space;
+    let (errors, bounds) = if plan.structure() == Structure::DirectI {
+        (
+            differences.map(|difference| difference.hi.abs()).to_vec(),
+            vec![before, before, own, own],
+        )
+    } else {
+        let passage = space.next_two(space.passage(want, 0.0));
+        let next = space.next_two(space.of(&differences)).map(f64::abs);
+        // The second state of the state-variable structure stays 0 in a section of the first order.
+        let first = plan.structure() == Structure::StateVariable && plan.sections()[index].is_first_order();
+        let count = if first { 1 } else { 2 };
+        (next[..count].to_vec(), passage.map(|over| own + over.abs()).to_vec())
+    };
+    for (state, (error, bound)) in errors.iter().zip(bounds).enumerate() {
+        assert!(
+            *error <= bound,
+            "{what}: state {state} of section {index} left {error:e} off, beyond {bound:e}"
+        );
     }
 }
 
@@ -686,7 +736,7 @@ impl Exact {
     /// the same of the outputs, in direct form I, where these are states.
     fn walk(
         &self,
-        coefficients: &[f64; COEFFICIENTS],
+        coefficients: &[DoubleDouble; COEFFICIENTS],
         states: &mut [DoubleDouble; 4],
         signal: &mut Vec<DoubleDouble>,
         reset: &mut [bool],
@@ -702,8 +752,9 @@ impl Exact {
             large: false,
         };
         let mut known = signal.len();
+        let rounded_once = coefficients.map(DoubleDouble::to_f64);
         for (n, value) in signal.iter_mut().enumerate() {
-            let Some((terms, rounded)) = sizes(self.structure, coefficients, states, *value, self.least) else {
+            let Some((terms, rounded)) = sizes(self.structure, &rounded_once, states, *value, self.least) else {
                 known = n;
                 walk.large = true;
                 break;
@@ -769,7 +820,8 @@ pub fn usual(plan: &Plan, responses: &Responses, input: &[f64], samples: usize) 
     let mut signal: Vec<DoubleDouble> = input.iter().map(|&x| DoubleDouble::from_f64(x / size)).collect();
     let least = TINY / size;
     let (mut carried, mut squares) = (vec![0.0; input.len()], 0.0_f64);
-    for (running, coefficients) in running.iter().zip(plan.coefficients()) {
+    for (running, section) in running.iter().zip(plan.sections()) {
+        let coefficients = &plan.structure().realize(section);
         let mut states = [DoubleDouble::from_f64(0.0); 4];
         let inputs: Vec<f64> = signal.iter().map(|x| x.hi).collect();
         let before: Vec<[f64; 2]> = signal

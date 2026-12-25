@@ -24,8 +24,9 @@ use super::Error;
 pub const LARGEST_ORDER: u32 = 1 << 20;
 
 /// The largest order of a Bessel prototype: the roots of the reverse Bessel polynomials grow
-/// ill-conditioned with the order, so that double-double settles them within 2⁻⁶⁴ of themselves
-/// up to order 25 and no closer than 2⁻⁵⁵ at order 30.
+/// ill-conditioned with the order. Double-double settles them within 2^(2N − 112) of themselves at order N, or 2⁻¹⁰⁰ up to
+/// order 6: within 2⁻⁶² at order 25, as every one of these prototypes shows against mpmath's, and no closer than 2⁻⁵⁵ at
+/// order 30.
 pub const LARGEST_BESSEL_ORDER: u32 = 25;
 
 /// An analog prototype, H(s) = k·Π(s − zᵢ)/Π(s − pᵢ).

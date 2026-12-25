@@ -11,32 +11,40 @@
     python3 scripts/iir_references.py
 
 The cookbook's sections (mutos_kernels::iir::design::cookbook): for each kind, the formulas of Bristow-Johnson's Audio
-EQ Cookbook at 60 digits from the exact binary64 frequency f0, quality Q and gain in decibels, w0 = 2 pi f0,
-alpha = sin w0/(2Q), A = 10^(gain/40), each coefficient over a0; at chosen and drawn frequencies from 2^-30 to just
-below 1/2, qualities from 0.05 to 100 and gains from -60 to 60 dB. And the responses of sections
-(mutos_kernels::iir::Section::response): of the cookbook's sections rounded to binary64 and of sections drawn with their
-poles inside the unit circle, their poles near it and near 1 among them, (b0 + b1 z^-1 + b2 z^-2)/(1 + a1 z^-1 +
-a2 z^-2) at z = exp(2 pi i t) for chosen t.
+EQ Cookbook at 100 digits and more from the exact binary64 frequency f0, quality Q and gain in decibels, w0 = 2 pi f0,
+alpha = sin w0/(2Q), A = 10^(gain/40), each coefficient over a0; at chosen and drawn frequencies from 2^-450 to
+1/2 - 2^-40, qualities from 0.05 to 10^12 and gains from -60 to 60 dB. They are written about the end near f0,
+as the crate holds them (mutos_kernels::iir::Near): with w = z - sigma, sigma = 1 below f0 = 1/4 and -1 from there on,
+(beta0 w^2 + beta1 w + beta2)/(w^2 + alpha1 w + alpha2). And the responses of these designs, at 0 and at 1/2, right
+beside both, and at f0 and about it.
+
+The responses of sections of given coefficients (mutos_kernels::iir::Section::response): of the cookbook's sections
+rounded to binary64 and of sections drawn with their poles inside the unit circle, their poles near it and near 1 among
+them, (b0 + b1 z^-1 + b2 z^-2)/(1 + a1 z^-1 + a2 z^-2) at z = exp(2 pi i t) for chosen t.
 
 The analog prototypes (mutos_kernels::iir::prototype): Butterworth's, Chebyshev's of types I and II, Linkwitz and
 Riley's, Bessel's, normalized for its delay and for its magnitude, and the elliptic ones of a ripple and an attenuation,
 of chosen orders, their poles and zeros from their formulas at 60 digits, Bessel's the roots of the reverse Bessel
 polynomial by mpmath's polyroots at 200 digits and its magnitude's cutoff by bisection, and the elliptic ones' through
-mpmath's kfrom and qfrom for the degree equation, its ellipf for the inverse sn and its Jacobian elliptic functions.
-And designs (mutos_kernels::iir::transform::sections): each prototype taken to a lowpass, a highpass, a bandpass or a
-bandstop of prewarped edges and through the bilinear transform at 60 digits, and the response of that exact digital
-filter at chosen t.
+mpmath's kfrom and qfrom for the degree equation, its ellipf for the inverse sn and its Jacobian elliptic functions. The
+magnitude of an elliptic one of order N has its extrema in the passband at omega = cd(iK/N, k), i from 0 to N - 1, 1
+where i is odd and 10^(-Ap/20) where it is even, and also 1 or that at 0; and in the stopband 10^(-As/20) at 1/(k omega)
+of the latter. And designs (mutos_kernels::iir::transform::sections): each prototype taken to a lowpass, a highpass, a
+bandpass or a bandstop of prewarped edges, some right beside 0 or the Nyquist frequency, and through the bilinear
+transform at 60 digits, and the response of that exact digital filter at chosen t, at the edges and about them.
 
 It writes crates/mutos-kernels/tests/data/iir.txt, every binary64 in hexadecimal and every integer in decimal:
-  cookbook kind f0 Q gain b0 b1 b2 a1 a2        each coefficient as a double-double (high, low)
-  response b0 b1 b2 a1 a2 t re im               re and im as double-doubles
+  cookbook kind f0 Q gain beta0 beta1 beta2 alpha1 alpha2   each coefficient as a double-double (high, low)
+  respond cookbook|matched kind f0 Q gain t re im           re and im as double-doubles
+  response b0 b1 b2 a1 a2 t re im
   root family N parameter second pole|zero re im      a root of the upper half plane or a real one
   gain family N parameter second k
+  ripple N Ap As omega size                     of an elliptic prototype, an extremum of its magnitude in either band
   design family N parameter second band low high t re im
-  matched kind f0 Q gain b0 b1 b2 a1 a2         each coefficient as a double-double (high, low)
+  matched kind f0 Q gain beta0 beta1 beta2 alpha1 alpha2
 
 The matched sections (mutos_kernels::iir::design::matched) follow Vicanek's "Matched Second Order Digital Filters"
-(2016), section 4, at 60 digits from the exact binary64 frequency, quality and gain.
+(2016), section 4, as the paper has them, at 100 digits and more from the exact binary64 frequency, quality and gain.
 """
 
 import math
@@ -148,7 +156,42 @@ def cookbook(kind: str, f0: float, q: float, gain: float) -> list[mpmath.mpf]:
     return [zeros[0] / poles[0], zeros[1] / poles[0], zeros[2] / poles[0], poles[1] / poles[0], poles[2] / poles[0]]
 
 
-def response(section: list[float], t: float) -> mpmath.mpc:
+def digits(f0: float, quality: float) -> int:
+    """The digits in which a second-order design is computed: 100, and as many as its formulas lose, some for each that
+    f0 is away from an end of the band by and for each that the quality is above 1 by."""
+    return 100 + math.ceil(-6 * math.log10(min(f0, 0.5 - f0)) + 4 * math.log10(max(quality, 1.0)))
+
+
+def near(coefficients: list[mpmath.mpf], f0: float) -> list[mpmath.mpf]:
+    """beta0, beta1, beta2, alpha1 and alpha2 of these b0, b1, b2, a1 and a2 about the end of the band nearer to f0."""
+    b0, b1, b2, a1, a2 = coefficients
+    sigma = 1 if f0 < 0.25 else -1
+    return [b0, b1 + 2 * sigma * b0, b0 + sigma * b1 + b2, a1 + 2 * sigma, 1 + sigma * a1 + a2]
+
+
+def frequencies_about(f0: float, quality: float, *, all_over: bool) -> list[float]:
+    """0, 1/2 and f0, and between; or right beside both ends too, and near f0 and about it, as far as they lie within
+    the band; and of a narrow design where its resonance has fallen to half of its power."""
+    out = [0.0, 0.5 * f0, f0, 0.5 - 0.5 * (0.5 - f0), 0.5]
+    if quality > 1e3:
+        out += [f0 * (1 - 0.5 / quality), f0 * (1 + 0.5 / quality), f0 * (1 + 5.0 / quality)]
+    if all_over:
+        out += [2.0**-60, 2.0**-40, 0.25, 0.5 - 2.0**-40]
+        out += [f0 * factor for factor in (0.01, 0.99, 1.01, 3.0, 100.0)]
+        out += [0.5 - (0.5 - f0) * factor for factor in (0.01, 3.0)]
+    return sorted({t for t in out if 0.0 <= t <= 0.5})
+
+
+def respond_lines(design: str, name: str, coefficients: list[mpmath.mpf], frequencies: list[float]) -> list[str]:
+    """The lines of a design's responses."""
+    lines = []
+    for t in frequencies:
+        h = response(coefficients, t)
+        lines.append(f"respond {design} {name} {bits(t)} {pair(h.real)} {pair(h.imag)}")
+    return lines
+
+
+def response(section: list, t: float) -> mpmath.mpc:
     """(b0 + b1 z^-1 + b2 z^-2)/(1 + a1 z^-1 + a2 z^-2) at z = exp(2 pi i t)."""
     b0, b1, b2, a1, a2 = (mpmath.mpf(x) for x in section)
     w = mpmath.expjpi(-2 * mpmath.mpf(t))
@@ -172,7 +215,7 @@ def drawn_sections(randoms: Iterator[int]) -> list[list[float]]:
     return out
 
 
-FREQUENCIES = [0.0, 1e-6, 0.001, 0.01, 0.1, 0.2, 0.25, 0.3, 0.45, 0.4999, 0.5, -0.3, 1.75]
+FREQUENCIES = [0.0, 2.0**-60, 2.0**-40, 1e-6, 0.001, 0.01, 0.1, 0.2, 0.25, 0.3, 0.4999, 0.5 - 2.0**-40, 0.5, -0.3, 1.75]
 
 
 def turn(k: int, n: int) -> mpmath.mpc:
@@ -239,6 +282,25 @@ def elliptic(order: int, ripple: float, attenuation: float) -> tuple[list[mpmath
         if order % 2 == 0:
             gain /= mpmath.sqrt(1 + ep * ep)
         return zeros, poles, gain
+
+
+def ripple_lines(order: int, ripple: float, attenuation: float) -> list[str]:
+    """The lines of the extrema of an elliptic prototype's magnitude."""
+    lines = []
+    with mpmath.workdps(800):
+        k1 = mpmath.sqrt(less_one(ripple)) / mpmath.sqrt(less_one(attenuation))
+        k = mpmath.kfrom(q=mpmath.qfrom(k=k1) ** (mpmath.mpf(1) / order))
+        quarter = mpmath.ellipk(k * k)
+        least, stopped = (mpmath.power(10, -mpmath.mpf(a) / 20) for a in (ripple, attenuation))
+        points = []
+        for i in range(order + 1):
+            omega = mpmath.ellipfun("cd", mpmath.mpf(i) / order * quarter, m=k * k) if i < order else mpmath.mpf(0)
+            points.append((omega, mpmath.mpf(1) if i % 2 else least))
+            if i % 2 == 0 and i < order:
+                points.append((1 / (k * omega), stopped))
+        name = f"{order} {bits(ripple)} {bits(attenuation)}"
+        lines += [f"ripple {name} {pair(omega)} {pair(size)}" for omega, size in points]
+    return lines
 
 
 def prototype(
@@ -346,7 +408,8 @@ PROTOTYPES = (
     + [("linkwitz", n, 0.0, 0.0) for n in (2, 4, 8, 24)]
     + [("chebyshev1", n, r, 0.0) for n in (1, 2, 5, 8, 12) for r in (0.01, 1.0, 3.0, 40.0)]
     + [("chebyshev2", n, a, 0.0) for n in (1, 2, 5, 8, 12) for a in (20.0, 60.0, 150.0)]
-    + [("bessel", n, norm, 0.0) for n in (1, 2, 3, 4, 6, 10, 15, 20, 25) for norm in (0.0, 1.0)]
+    # Every one of Bessel's that there is.
+    + [("bessel", n, norm, 0.0) for n in range(1, 26) for norm in (0.0, 1.0)]
     + [("elliptic", n, r, a) for n in (1, 2, 3, 4, 5, 8, 12) for r, a in ((0.1, 40.0), (1.0, 60.0), (0.01, 120.0))]
     # Beyond the usual: an attenuation near the ripple, whose modulus k1 exceeds 1/sqrt(2); one of thousands of
     # decibels, whose k1 lies below 2^-450; Chebyshev's of a ripple below 10^-36 dB and of an attenuation above
@@ -374,15 +437,22 @@ DESIGNS = [
 BANDS = [
     ("lowpass", 0.1, 0.0),
     ("lowpass", 1e-3, 0.0),
-    ("lowpass", 0.45, 0.0),
+    ("lowpass", 1e-7, 0.0),
+    ("lowpass", 0.4999999, 0.0),
     ("highpass", 0.2, 0.0),
-    ("highpass", 0.01, 0.0),
+    ("highpass", 1e-9, 0.0),
+    ("highpass", 0.4999, 0.0),
     ("bandpass", 0.1, 0.15),
-    ("bandpass", 0.01, 0.4),
+    ("bandpass", 1e-6, 0.49),
+    ("bandpass", 1e-6, 1.01e-6),
     ("bandstop", 0.2, 0.3),
+    ("bandstop", 1e-5, 0.499),
+    ("bandpass", 0.1, 0.1 * (1 + 2.0**-27)),
+    ("bandpass", 1e-6, 1e-6 * (1 + 2.0**-27)),
+    ("bandstop", 0.3, 0.3 * (1 + 2.0**-20)),
 ]
 
-DESIGN_FREQUENCIES = [0.0, 1e-4, 0.005, 0.05, 0.1, 0.125, 0.15, 0.2, 0.25, 0.3, 0.4, 0.45, 0.5]
+DESIGN_FREQUENCIES = [0.0, 1e-4, 0.05, 0.125, 0.25, 0.4, 0.5]
 
 
 def square_root(x: mpmath.mpf) -> mpmath.mpf | None:
@@ -457,8 +527,22 @@ MATCHED = [
     (0.1, 3.0, 6.0),
     (0.2, 0.5, -12.0),
     (0.3, 2.0, 18.0),
-    (0.45, 1.0, -6.0),
+    (0.49, 1.0, -6.0),
+    (0.4999999, 30.0, 6.0),
     (1e-4, 10.0, 24.0),
+    (1e-6, 0.7071, 6.0),
+    (1e-6, 0.05, -20.0),
+    (2.0**-30, 2.0, -12.0),
+    (2.0**-40, 0.5, 12.0),
+    (0.2, 0.05, 40.0),
+    (0.3, 0.05, 40.0),
+    (0.2, 1e6, 6.0),
+    (0.3, 1e9, -12.0),
+    (1e-6, 1e11, 24.0),
+    (0.125, 1e11, -3.0),
+    (2.0**-40, 1e9, 3.0),
+    (0.5 - 2.0**-20, 1e11, 6.0),
+    (2.0**-450, 0.7071, 12.0),
 ]
 
 
@@ -470,24 +554,39 @@ def second_order_lines(randoms: Iterator[int]) -> list[str]:
         points = [
             (0.1, 0.7071, 6.0),
             (2.0**-30, 0.5, -12.0),
+            (2.0**-60, 0.7071, 12.0),
+            (1e-6, 100.0, 3.0),
             (0.4999, 10.0, 24.0),
+            (0.5 - 2.0**-40, 0.7071, 12.0),
+            (0.5 - 1e-6, 100.0, -3.0),
             (1e-3, 100.0, -60.0),
             (0.25, 0.05, 60.0),
+            (0.2, 1e6, 6.0),
+            (0.3, 1e9, -12.0),
+            (1e-6, 1e12, 24.0),
+            (0.125, 1e12, -3.0),
+            (0.5 - 2.0**-20, 1e11, 3.0),
+            (2.0**-450, 0.7071, 12.0),
         ]
+        chosen = len(points)
         points += [
             (uniform(randoms, 1e-4, 0.5), uniform(randoms, 0.05, 30.0), uniform(randoms, -60.0, 60.0))
             for _ in range(12)
         ]
-        for f0, q, drawn in points:
+        for index, (f0, q, drawn) in enumerate(points):
             gain = drawn if kind in ("peaking", "lowshelf", "highshelf") else 0.0
-            exact = cookbook(kind, f0, q, gain)
-            lines.append(f"cookbook {kind} {bits(f0)} {bits(q)} {bits(gain)} " + " ".join(pair(c) for c in exact))
+            name = f"{kind} {bits(f0)} {bits(q)} {bits(gain)}"
+            with mpmath.workdps(digits(f0, q)):
+                exact = cookbook(kind, f0, q, gain)
+                lines.append(f"cookbook {name} " + " ".join(pair(c) for c in near(exact, f0)))
+                lines += respond_lines("cookbook", name, exact, frequencies_about(f0, q, all_over=index < chosen))
             designs.append([rounded(c) + 0.0 for c in exact])
-    for section in designs[::3] + drawn_sections(randoms):
+    for section in designs[::5] + drawn_sections(randoms):
         for t in FREQUENCIES:
             # A design of a frequency near 0 may have its poles rounded onto z = 1, where it has no response.
             try:
-                h = response(section, t)
+                with mpmath.workdps(150):
+                    h = response(section, t)
             except ZeroDivisionError:
                 continue
             coefficients = " ".join(bits(c) for c in section)
@@ -507,11 +606,14 @@ def order_lines() -> list[str]:
                     root_line = f"{pair(mpmath.re(root))} {pair(max(mpmath.im(root), 0))}"
                     lines.append(f"root {name} {kind} {root_line}")
         lines.append(f"gain {name} {pair(gain)}")
+        if family == "elliptic" and second <= 120.0:
+            lines += ripple_lines(order, parameter, second)
     for family in DESIGNS:
         for band, low, high in BANDS:
             zeros, poles, gain = digital(family, (band, low, high))
             name = f"{family[0]} {family[1]} {bits(family[2])} {bits(family[3])}"
-            for t in DESIGN_FREQUENCIES:
+            edges = [edge * factor for edge in (low, high) for factor in (0.5, 1.0, 1.5)]
+            for t in DESIGN_FREQUENCIES + [t for t in edges if 0.0 < t < 0.5]:
                 z = mpmath.expjpi(2 * mpmath.mpf(t))
                 h = gain * mpmath.fprod(z - w for w in zeros) / mpmath.fprod(z - p for p in poles)
                 head = f"design {name} {band} {bits(low)} {bits(high)} {bits(t)}"
@@ -524,15 +626,18 @@ def matched_lines(randoms: Iterator[int]) -> list[str]:
     lines = []
     for kind in ("lowpass", "highpass", "bandpass", "peaking"):
         points = MATCHED + [
-            (uniform(randoms, 1e-3, 0.45), uniform(randoms, 0.3, 10.0), uniform(randoms, -24.0, 24.0))
+            (uniform(randoms, 1e-3, 0.499), uniform(randoms, 0.3, 10.0), uniform(randoms, -24.0, 24.0))
             for _ in range(10)
         ]
-        for f0, q_factor, drawn in points:
+        for index, (f0, q_factor, drawn) in enumerate(points):
             gain = drawn if kind == "peaking" else 0.0
-            exact = matched(kind, f0, q_factor, gain)
-            if exact is not None:
-                coefficients = " ".join(pair(c) for c in exact)
-                lines.append(f"matched {kind} {bits(f0)} {bits(q_factor)} {bits(gain)} {coefficients}")
+            with mpmath.workdps(digits(f0, q_factor)):
+                exact = matched(kind, f0, q_factor, gain)
+                if exact is not None:
+                    name = f"{kind} {bits(f0)} {bits(q_factor)} {bits(gain)}"
+                    lines.append(f"matched {name} " + " ".join(pair(c) for c in near(exact, f0)))
+                    frequencies = frequencies_about(f0, q_factor, all_over=index < len(MATCHED))
+                    lines += respond_lines("matched", name, exact, frequencies)
     return lines
 
 

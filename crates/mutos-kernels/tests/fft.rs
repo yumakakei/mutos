@@ -13,7 +13,9 @@
 //! algorithm takes among them, for numbers of every size and near the subnormal ones; the plans'
 //! choices and refusals; that running a plan allocates nothing; and the property that the fuzz
 //! target checks, on bytes at random and on the inputs that once made the fuzzing fail. Every form of a transform is
-//! measured against the reference, at each level of instruction set that the processor has.
+//! measured against the reference, at each level of instruction set that the processor has. Sinusoids of the lowest and of the
+//! highest frequencies that a transform tells apart, of those right beside 0 and right beside the Nyquist frequency, and between
+//! two bins, are held against closed forms of their own.
 
 mod common;
 mod properties;
@@ -26,6 +28,8 @@ use mutos_kernels::fft::turns::{cos_sin_turns, cos_sin_turns_dd, twiddles};
 use mutos_kernels::fft::{Complex, ComplexFft, PlanError, RealFft};
 use mutos_kernels::level::Level;
 use mutos_math::dd::DoubleDouble;
+use mutos_math::elementary::{cos_sin_2pi, cos_sin_2pi_dd};
+use properties::errors::U;
 use properties::{reference, within};
 
 /// The references of the twiddles, as tests/data/twiddles.txt holds them.
@@ -114,16 +118,16 @@ fn the_references_are_their_plain_sums() {
             if n > reference::PLAIN_PRIME && (2..n).all(|d| n % d != 0) {
                 forms.push(reference.by_bluestein(&wide, inverse));
             }
-            for form in forms {
-                let rounded: Vec<Complex> = form
-                    .iter()
-                    .map(|w| Complex::new(w.re.to_f64(), w.im.to_f64()))
-                    .collect();
-                let distance = reference::distance(&rounded, &plain);
-                assert!(
-                    distance <= properties::norm(&x) * 2.0f64.powi(-48),
-                    "length {n}: {distance:e}"
-                );
+            // Each output of the plain sum goes through n + 10 operations at most, each within 8u² of what it is made of, and the
+            // roots, within 2⁻¹⁰⁰ of themselves: it is within (8(n + 10)u² + 2⁻¹⁰⁰)‖x‖₁, and all of them together within n times
+            // as much of the input's 2-norm. The recursion's go through fewer, and those of Bluestein's algorithm through three
+            // transforms of some 3n numbers, which together err no more than 2⁵ times as much for each of n.
+            let count = f64::from(u32::try_from(n).expect("a length"));
+            let each = (8.0 * (count + 10.0)).mul_add(U * U, 2.0_f64.powi(-100));
+            for (form, times) in forms.iter().zip([1.0, 32.0]) {
+                let distance = reference::apart(form, &plain);
+                let bound = 2.0 * times * count * each * properties::norm(&x);
+                assert!(distance <= bound, "length {n}: {distance:e}, beyond {bound:e}");
             }
         }
     }
@@ -282,6 +286,169 @@ fn real_transforms_are_within_their_bounds() {
     });
 }
 
+/// Σⱼ e^(2πidj) over the j from 0 to n − 1, of d turns: e^(πi(n−1)d) sin πnd/sin πd, or n where d is a whole number.
+fn geometric(n: u32, turns: DoubleDouble) -> reference::Wide {
+    let whole = DoubleDouble::from_f64(f64::from(n));
+    let nearest = DoubleDouble::from_f64(turns.hi.round());
+    // sin πd and sin πnd of what d is away from the nearest whole number, by which both change sign or not alike.
+    let rest = turns - nearest;
+    if rest.hi == 0.0 {
+        return reference::Wide {
+            re: whole,
+            im: DoubleDouble::from_f64(0.0),
+        };
+    }
+    let sine = |turns: DoubleDouble| cos_sin_2pi_dd(turns.scaled(-1)).1;
+    let ratio = sine(rest.mul_f64(f64::from(n))) / sine(rest);
+    let (cosine, turned) = cos_sin_2pi_dd(rest.mul_f64(f64::from(n - 1)).scaled(-1));
+    reference::Wide {
+        re: cosine * ratio,
+        im: turned * ratio,
+    }
+}
+
+/// Half of a + b.
+fn mean(a: reference::Wide, b: reference::Wide) -> reference::Wide {
+    let sum = a.add(b);
+    reference::Wide {
+        re: sum.re.scaled(-1),
+        im: sum.im.scaled(-1),
+    }
+}
+
+/// The lengths at which sinusoids are transformed.
+fn lengths_of_sinusoids() -> Vec<u32> {
+    let mut lengths: Vec<u32> = (1..=40)
+        .chain([64, 100, 127, 128, 211, 256, 1000, 1009, 1024, 4093, 4096])
+        .collect();
+    if !cfg!(debug_assertions) {
+        lengths.extend([8191, 16_384, 65_536, 65_537]);
+    }
+    lengths
+}
+
+/// Whole numbers of cycles over a length: none, one and two, those about its half, and all but one.
+fn whole_cycles(length: u64) -> Vec<u64> {
+    let half = length / 2;
+    let mut cycles = vec![0, 1, 2, half.saturating_sub(1), half, half + 1, length - 1];
+    cycles.retain(|&k| k < length);
+    cycles.sort_unstable();
+    cycles.dedup();
+    cycles
+}
+
+#[test]
+fn sinusoids_from_the_lowest_frequency_to_the_highest_transform_as_their_sums_do() {
+    // Of cycles per sample right beside 0, right beside 1/2 and between two bins, which hold so few bits that every phase is
+    // exact, and of whole numbers of cycles over the length, from none and one to those about its half and to all but
+    // one. The transform of e^(2πitj) is a geometric series at each bin, and that of a cosine the mean of two.
+    common::in_parallel(&lengths_of_sinusoids(), |&n| {
+        let length = usize::try_from(n).expect("a length");
+        let near = 2.0_f64.powi(-30);
+        let between = (f64::from(n / 3) + 0.5) / f64::from(n);
+        let between = (between / near).round() * near;
+        let mut tones: Vec<(Vec<Complex>, DoubleDouble)> = [near, 0.5 - near, 0.5 + near, 1.0 - near, between]
+            .into_iter()
+            .map(|t| {
+                let tone = (0..n).map(|j| {
+                    let (cosine, sine) = cos_sin_2pi(t * f64::from(j));
+                    Complex::new(cosine, sine)
+                });
+                (tone.collect(), DoubleDouble::from_f64(t))
+            })
+            .collect();
+        let wide = u64::from(n);
+        tones.extend(whole_cycles(wide).into_iter().map(|k| {
+            let tone = (0..wide).map(|j| {
+                let (cosine, sine) = cos_sin_turns(k * j % wide, wide);
+                Complex::new(cosine, sine)
+            });
+            (tone.collect(), DoubleDouble::ratio(k, wide))
+        }));
+        let at = |k: u32| DoubleDouble::ratio(u64::from(k), wide);
+        // Rounding each number of a tone, by u of itself at most, moves the transform by √n times as much of the 2-norm; and
+        // the geometric series, of an argument within some u² of itself, is within 2⁻⁸⁰n of its value.
+        let count = f64::from(n);
+        let moved = |size: f64| 1.001 * U * count.sqrt() * size + 2.0_f64.powi(-80) * count * count.sqrt();
+        for (tone, t) in &tones {
+            let expected: Vec<reference::Wide> = (0..n).map(|k| geometric(n, *t - at(k))).collect();
+            let opposite: Vec<reference::Wide> = (0..=n / 2).map(|k| geometric(n, -*t - at(k))).collect();
+            let halved: Vec<reference::Wide> = expected.iter().zip(&opposite).map(|(&a, &b)| mean(a, b)).collect();
+            let [cosines, _] = properties::parts(tone);
+            let real = properties::numbers(&cosines, &vec![0.0; length]);
+            for level in Level::available() {
+                let what = format!("{:e} cycles a sample, length {n} by {}", t.hi, level.name());
+                let plan = ComplexFft::new(length).expect("a plan").at(level);
+                let mut scratch = vec![f64::NAN; plan.scratch_length()];
+                let [mut re, mut im] = properties::parts(tone);
+                plan.forward(&mut re, &mut im, &mut scratch);
+                let (bound, size) = (plan.error_bound(), properties::norm(tone));
+                let most = bound.scale * size + bound.floor + moved(size);
+                within(&what, &properties::numbers(&re, &im), &expected, most);
+                let plan = RealFft::new(length).expect("a plan").at(level);
+                let mut scratch = vec![f64::NAN; plan.scratch_length()];
+                let [mut re, mut im] = [vec![f64::NAN; plan.bins()], vec![f64::NAN; plan.bins()]];
+                plan.forward(&cosines, &mut re, &mut im, &mut scratch);
+                let (bound, size) = (plan.error_bound(), properties::norm(&real));
+                let most = bound.scale * size + bound.floor + moved(size);
+                within(&what, &properties::numbers(&re, &im), &halved, most);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_bin_alone_gives_its_sinusoid_back() {
+    // From the bin at 0 to the last one, those about the Nyquist frequency among them, of complex transforms and of real ones.
+    common::in_parallel(&lengths_of_sinusoids(), |&n| {
+        let (length, wide) = (usize::try_from(n).expect("a length"), u64::from(n));
+        for k in whole_cycles(wide) {
+            let index = usize::try_from(k).expect("a bin");
+            let mut bins = vec![Complex::ZERO; length];
+            bins[index] = Complex::new(1.0, 0.0);
+            let tone: Vec<reference::Wide> = (0..wide)
+                .map(|j| {
+                    let (re, im) = cos_sin_turns_dd(k * j % wide, wide);
+                    reference::Wide { re, im }
+                })
+                .collect();
+            // Of a real transform's bins, one below the Nyquist frequency stands for its mirror image too.
+            let own = k == 0 || 2 * k == wide;
+            let real: Vec<reference::Wide> = tone
+                .iter()
+                .map(|w| reference::Wide {
+                    re: if own { w.re } else { w.re.scaled(1) },
+                    im: DoubleDouble::from_f64(0.0),
+                })
+                .collect();
+            for level in Level::available() {
+                let what = format!("bin {k} alone of length {n} by {}", level.name());
+                let plan = ComplexFft::new(length).expect("a plan").at(level);
+                let mut scratch = vec![f64::NAN; plan.scratch_length()];
+                let [mut re, mut im] = properties::parts(&bins);
+                plan.inverse(&mut re, &mut im, &mut scratch);
+                let bound = plan.error_bound();
+                within(&what, &properties::numbers(&re, &im), &tone, bound.scale + bound.floor);
+                if 2 * k > wide {
+                    continue;
+                }
+                let plan = RealFft::new(length).expect("a plan").at(level);
+                let mut scratch = vec![f64::NAN; plan.scratch_length()];
+                let [re, im] = properties::parts(&bins[..plan.bins()]);
+                let mut back = vec![f64::NAN; length];
+                plan.inverse(&re, &im, &mut back, &mut scratch);
+                let bound = plan.inverse_error_bound();
+                within(
+                    &what,
+                    &properties::numbers(&back, &vec![0.0; length]),
+                    &real,
+                    bound.scale + bound.floor,
+                );
+            }
+        }
+    });
+}
+
 /// Numbers with room around them, from the start of a cache line or `beyond` numbers after one, and where they start.
 fn with_room(numbers: &[f64], beyond: usize) -> (usize, Vec<f64>) {
     let mut room = vec![7.0; numbers.len() + 24];
@@ -317,11 +484,12 @@ impl Errors {
 
     fn over(self, n: usize) -> f64 {
         let n = f64::from(u32::try_from(n).expect("a length"));
-        self.error / self.size / (properties::errors::U * n.log2().sqrt())
+        self.error / self.size / (U * n.log2().sqrt())
     }
 }
 
-/// How many times u√(log₂ n) of itself a transform of length n over noise may err by, in the root mean square: less where its
+/// How many times u√(log₂ n) of itself a transform of length n over noise may err by, in the root mean square, in the check for
+/// lost digits beside the bound, which is a model's and no promise: less where its
 /// radices are those that are written out, whose stages round a number a few times, than where one of 11 to 19 takes a plain
 /// sum, and more through the three transforms of Bluestein's algorithm.
 fn most(n: usize, (radices, inner): (&[usize], Option<usize>)) -> f64 {

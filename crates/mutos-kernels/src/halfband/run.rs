@@ -20,7 +20,7 @@ use std::collections::TryReserveError;
 
 use super::kaiser::Design;
 use super::sections::Sections;
-use super::{Plan, Stage};
+use super::{Laid, Plan, Stage};
 use crate::arch;
 use crate::flush::Flush;
 use crate::scratch::{CHUNK, Kept, Room, Scratch};
@@ -103,7 +103,8 @@ enum State {
     /// A windowed stage's last inputs: of a decimator, those of even index, d of them, which the
     /// taps other than the middle one take, and those of odd index, (d + 1)/2, which the middle one
     /// takes; or, where its kernel takes them as they came, 2d of either kind in one line; of an
-    /// interpolator, d inputs, and no line for the others.
+    /// interpolator, d inputs, and no line for the others. Of an edge, whose taps are not 0, the line of the odd ones of a
+    /// decimator's holds d of them too.
     Windowed { taken: Line, middle: Line },
     /// An elliptic stage's sections; and the odd input before a decimator's next even one, which path 1 takes
     /// with that one.
@@ -119,12 +120,11 @@ impl State {
         (sections, pending)
     }
 
-    /// A stage's state at rest, a decimator's (`decimating`) or an interpolator's, with its kernel's
-    /// layout of a windowed stage's taps.
-    fn new(stage: &Stage, kernel: Option<&arch::Windowed>, decimating: bool) -> Result<Self, TryReserveError> {
+    /// A stage's state at rest, a decimator's (`decimating`) or an interpolator's, as its kernels take it.
+    fn new(stage: &Stage, kernels: &Laid, decimating: bool) -> Result<Self, TryReserveError> {
         match stage {
-            Stage::Windowed(design) => {
-                let [taken, middle] = histories(design.taps.len() - 1, kernel, decimating);
+            Stage::Edge(_) | Stage::Windowed(_) => {
+                let [taken, middle] = histories(stage, kernels, decimating);
                 Ok(Self::Windowed {
                     taken: Line::new(taken)?,
                     middle: Line::new(middle)?,
@@ -138,10 +138,10 @@ impl State {
     }
 
     /// Whether this state is one of this stage's, as [`State::new`] makes it.
-    fn fits(&self, stage: &Stage, kernel: Option<&arch::Windowed>, decimating: bool) -> bool {
+    fn fits(&self, stage: &Stage, kernels: &Laid, decimating: bool) -> bool {
         match (self, stage) {
-            (Self::Windowed { taken, middle }, Stage::Windowed(design)) => {
-                [taken.history, middle.history] == histories(design.taps.len() - 1, kernel, decimating)
+            (Self::Windowed { taken, middle }, Stage::Edge(_) | Stage::Windowed(_)) => {
+                [taken.history, middle.history] == histories(stage, kernels, decimating)
             }
             (Self::Elliptic { sections, .. }, Stage::Elliptic(design)) => sections.count() == design.coefficients.len(),
             _ => false,
@@ -204,12 +204,18 @@ impl State {
     }
 }
 
-/// How many inputs the two lines of a windowed stage of d = `half` hold.
-fn histories(half: usize, kernel: Option<&arch::Windowed>, decimating: bool) -> [usize; 2] {
-    match (decimating, kernel) {
-        (false, _) => [half, 0],
-        (true, Some(_)) if arch::Windowed::STRIDE == 2 => [2 * half, 0],
-        (true, _) => [half, half.div_ceil(2)],
+/// How many inputs the two lines of an edge or a windowed stage hold, d the half of its taps but one, and of any other stage
+/// none.
+fn histories(stage: &Stage, kernels: &Laid, decimating: bool) -> [usize; 2] {
+    let (half, others) = match stage {
+        Stage::Edge(design) => (design.taps.len() - 1, design.taps.len() - 1),
+        Stage::Windowed(design) => (design.taps.len() - 1, design.taps.len() / 2),
+        Stage::Elliptic(_) => return [0; 2],
+    };
+    match kernels {
+        _ if !decimating => [half, 0],
+        Laid::Edge(_) | Laid::Windowed(_) if arch::Windowed::STRIDE == 2 => [2 * half, 0],
+        _ => [half, others],
     }
 }
 
@@ -314,7 +320,7 @@ impl Decimator {
         let mut states = Vec::new();
         states.try_reserve_exact(plan.stages.len())?;
         for (stage, kernels) in plan.stages.iter().zip(&plan.kernels) {
-            states.push(State::new(stage, kernels.windowed(), true)?);
+            states.push(State::new(stage, kernels, true)?);
         }
         let mut odd = Vec::new();
         odd.try_reserve_exact(plan.stages.len())?;
@@ -577,6 +583,12 @@ fn decimate<const W: usize, const N: usize, const H: usize, const R: usize>(
             };
             let kernels = &plan.kernels[place];
             match &plan.stages[place] {
+                Stage::Edge(design) => {
+                    for signal in &mut signals {
+                        let (state, _, inputs, outputs) = signal.stage(at);
+                        decimate_edge(design, kernels.edge(), state, begins_odd, inputs, outputs.numbers());
+                    }
+                }
                 Stage::Windowed(design) => {
                     for signal in &mut signals {
                         let (state, _, inputs, outputs) = signal.stage(at);
@@ -604,6 +616,64 @@ fn decimate<const W: usize, const N: usize, const H: usize, const R: usize>(
         written += count;
     }
     written
+}
+
+/// The inputs through an edge of a decimator, the first of them an odd one or not, into its outputs, one for each even
+/// input. The odd taps take the even inputs and the even taps, the middle one among them, the odd inputs, each in a sum of
+/// their own, which grow towards their middle as those of the other windowed stages do.
+fn decimate_edge(
+    design: &Design,
+    kernels: Option<&[arch::Windowed; 2]>,
+    state: &mut State,
+    odd: bool,
+    inputs: &[f64],
+    outputs: &mut [f64],
+) {
+    let State::Windowed { taken, middle } = state else {
+        unreachable!("a state of its stage");
+    };
+    let half = design.taps.len() - 1;
+    // The first even input's place, and the first odd one's.
+    let (even_from, odd_from) = (usize::from(odd), usize::from(!odd));
+    let mut memory = Scratch::<HALF>::new();
+    let sums = memory.zeros(outputs.len());
+    match kernels {
+        Some([of_odd, of_even]) if arch::Windowed::STRIDE == 2 => {
+            let count = taken.append(inputs);
+            let line = &taken.samples[even_from..];
+            of_odd.down(line, &line[half..], Room::over(outputs));
+            of_even.down(&line[1..], &line[half..], Room::over(sums));
+            taken.advance(count);
+        }
+        kernels => {
+            let count = taken.append_every_second(inputs, even_from);
+            let others = middle.append_every_second(inputs, odd_from);
+            let line = &middle.samples[even_from..];
+            if let Some([of_odd, of_even]) = kernels {
+                of_odd.down(&taken.samples, &taken.samples[half..], Room::over(outputs));
+                of_even.down(line, &line[half - 1..], Room::over(sums));
+            } else {
+                pairs(&design.taps, 1.0, &taken.samples, outputs);
+                every_second(&design.taps, 1.0, line, sums);
+            }
+            taken.advance(count);
+            middle.advance(others);
+        }
+    }
+    for (y, sum) in outputs.iter_mut().zip(&*sums) {
+        *y += sum;
+    }
+}
+
+/// The sums of an edge's even taps, h₀ in the middle among them, over a line that begins with the oldest input that the first
+/// of them takes.
+fn every_second(taps: &[f64], scale: f64, line: &[f64], out: &mut [f64]) {
+    let taps = &taps[..taps.len() - 1];
+    pairs(taps, scale, line, out);
+    let middle = scale * taps[0];
+    for (sum, input) in out.iter_mut().zip(&line[taps.len() / 2..]) {
+        *sum = middle.mul_add(*input, *sum);
+    }
 }
 
 /// The inputs through one windowed stage of a decimator, the first of them an odd one or not, into its outputs, one for
@@ -724,8 +794,7 @@ impl Interpolator {
 /// Whether these states are those of this plan's stages, a decimator's or an interpolator's.
 fn fit(states: &[State], plan: &Plan, decimating: bool) -> bool {
     let mut each = states.iter().zip(plan.stages.iter().zip(&plan.kernels));
-    states.len() == plan.stages.len()
-        && each.all(|(state, (stage, kernels))| state.fits(stage, kernels.windowed(), decimating))
+    states.len() == plan.stages.len() && each.all(|(state, (stage, kernels))| state.fits(stage, kernels, decimating))
 }
 
 /// The state of an interpolator for one channel: each stage's state.
@@ -751,7 +820,7 @@ impl Interpolator {
         let mut states = Vec::new();
         states.try_reserve_exact(plan.stages.len())?;
         for (stage, kernels) in plan.stages.iter().zip(&plan.kernels) {
-            states.push(State::new(stage, kernels.windowed(), false)?);
+            states.push(State::new(stage, kernels, false)?);
         }
         Ok(Self { states, resets: 0 })
     }
@@ -929,6 +998,12 @@ fn interpolate<const W: usize, const N: usize>(
             };
             let kernels = &plan.kernels[place];
             match &plan.stages[place] {
+                Stage::Edge(design) => {
+                    for signal in &mut signals {
+                        let (state, _, inputs, outputs) = signal.stage(at);
+                        interpolate_edge(design, kernels.edge(), state, inputs, outputs.numbers());
+                    }
+                }
                 Stage::Windowed(design) => {
                     for signal in &mut signals {
                         let (state, _, inputs, outputs) = signal.stage(at);
@@ -952,6 +1027,42 @@ fn interpolate<const W: usize, const N: usize>(
         written += count;
     }
     written
+}
+
+/// The inputs through an edge of an interpolator into their outputs, two for each: twice the sum of the odd taps, and twice
+/// that of the even ones.
+fn interpolate_edge(
+    design: &Design,
+    kernels: Option<&[arch::Windowed; 2]>,
+    state: &mut State,
+    inputs: &[f64],
+    outputs: &mut [f64],
+) {
+    let State::Windowed { taken, .. } = state else {
+        unreachable!("a state of its stage");
+    };
+    let half = taken.history;
+    let count = taken.append(inputs);
+    let line = &taken.samples[..];
+    let mut memory = [const { Scratch::<CHUNK>::new() }; 2];
+    let [first, second] = &mut memory;
+    if let Some([of_odd, of_even]) = kernels {
+        // The kernels put an input after each sum, in whose place the other sum comes.
+        let sums = first.zeros(2 * count);
+        of_odd.up(line, &line[half..], Room::over(outputs));
+        of_even.up(&line[1..], &line[half..], Room::over(sums));
+        for (out, sum) in outputs.as_chunks_mut::<2>().0.iter_mut().zip(sums.as_chunks::<2>().0) {
+            out[1] = sum[0];
+        }
+    } else {
+        let (odd, even) = (first.zeros(count), second.zeros(count));
+        pairs(&design.taps, 2.0, line, odd);
+        every_second(&design.taps, 2.0, &line[1..], even);
+        for (out, (&odd, &even)) in outputs.as_chunks_mut::<2>().0.iter_mut().zip(odd.iter().zip(&*even)) {
+            *out = [odd, even];
+        }
+    }
+    taken.advance(count);
 }
 
 /// The inputs through one windowed stage of an interpolator into their outputs, two for each.

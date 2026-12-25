@@ -6,10 +6,11 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Running the halfband stages: the property that the fuzz target checks, on bytes at random and on plans and signals made for
+//! Running the resampling stages: the property that the fuzz target checks, on bytes at random and on plans and signals made for
 //! it; the stages' impulse responses; the errors of long runs, of blocks of every length and of several signals at once, at
-//! every level, against the exact stages in double-double; the rules for the recursive states; and running and restoring
-//! without allocating.
+//! every level, against the exact stages in double-double; sinusoids from right beside 0 to right beside the highest Nyquist
+//! frequency, which come out by the plan's response and fold by no more than its bound; the rules for the recursive states; and
+//! running and restoring without allocating.
 
 mod common;
 mod properties;
@@ -21,9 +22,12 @@ use mutos_kernels::halfband::{
     ATTESTED, Decimator, Flush, Interpolator, Kind, Nonfinite, Plan, Specification, Stage, kaiser, specifications,
 };
 use mutos_kernels::level::Level;
-use properties::errors::{ROOM, Reference};
+use mutos_math::dd::DoubleDouble;
+use mutos_math::elementary::{cos_sin_2pi_dd, cos2pi};
+use properties::errors::{ROOM, Reference, U};
 use properties::resample::{
-    BELOW, Gains, LONGEST, RISE_ABOVE, RISE_BELOW, Way, form, halfband, halfband_input, long, reference,
+    BELOW, Gains, LONGEST, RISE_ABOVE, RISE_BELOW, Way, form, halfband, halfband_input, long, reference, transition,
+    widest,
 };
 
 /// The usual rules: states below 2⁻⁵⁰⁰ and non-finite ones set to 0.
@@ -38,8 +42,29 @@ const NONE: Flush = Flush {
     nonfinite: Nonfinite::Keep,
 };
 
+/// The plan of an edge beside the base rate and halfbands of a kind above it.
 fn plan(stages: u32, passband: f64, attenuation: f64, kind: Kind) -> Plan {
     Plan::new(&specifications(stages, passband, attenuation, kind).expect("specifications")).expect("a plan")
+}
+
+/// Stages of one kind alone, whose passbands halve from one to the next, the first's this one, for a part of the band.
+fn stages_of(kind: Kind, stages: u32, passband: f64, attenuation: f64) -> Vec<Specification> {
+    let of = |stage| Specification {
+        kind,
+        passband: passband / f64::from(1_u32 << stage),
+        attenuation,
+    };
+    (0..stages).map(of).collect()
+}
+
+/// The plan of these alone.
+fn plan_of(kind: Kind, stages: u32, passband: f64, attenuation: f64) -> Plan {
+    made(&stages_of(kind, stages, passband, attenuation))
+}
+
+/// The plan of these stages for the widest band that they allow.
+fn made(specifications: &[Specification]) -> Plan {
+    Plan::within(widest(specifications), specifications).expect("a plan")
 }
 
 /// Runs the test with the plan at each level that this processor has.
@@ -115,12 +140,12 @@ fn the_property_holds_on_bytes_at_random() {
         let count = random.below(4);
         let flags = u8::try_from(count).expect("a count") | u8::try_from(random.below(8) << 4).expect("kinds");
         // Words whose 53 high bits map to passbands from 1/64 to 15/64 and attenuations from 25 to
-        // 200 dB, as the property maps them.
+        // 200 dB, as the property maps them; and one stage in three an edge.
         let stages: Vec<(u8, u64, u64)> = (0..count)
             .map(|_| {
                 let passband = ((1 << 49) + random.next_u64() % (14 << 49)) << 11;
                 let attenuation = ((1 << 49) + random.next_u64() % (7 << 49)) << 11;
-                (0, passband, attenuation)
+                (if random.below(3) == 0 { 4 } else { 0 }, passband, attenuation)
             })
             .collect();
         let numbers: Vec<f64> = (0..random.below(300)).map(|_| random.wide(-40, 40)).collect();
@@ -152,7 +177,7 @@ fn the_inputs_that_once_failed_hold_the_property() {
 /// designs that it takes stop within the rise that it allows, at lengths that it allows.
 #[test]
 fn designs_stop_within_the_rise_that_the_property_allows() {
-    assert!(long(0.249_999_999_999_772_63, 5.858_803_206_221_763));
+    assert!(long(Kind::Windowed, 0.249_999_999_999_772_63, 5.858_803_206_221_763));
     let mut random = Random::new(29);
     let mut taken = 0;
     for round in 0..160 {
@@ -161,28 +186,37 @@ fn designs_stop_within_the_rise_that_the_property_allows() {
         } else {
             320.0 * random.uniform()
         };
-        let transition = 0.5 * 10.0_f64.powf(-2.5 * random.uniform());
-        let passband = (0.5 - transition) / 2.0;
-        if !(passband > 0.0 && passband < 0.25) || long(passband, attenuation) {
-            continue;
+        // Of the stage's transition, a share down to 1/316.
+        let share = 1.0 - 10.0_f64.powf(-2.5 * random.uniform());
+        let passband = 0.25 * share;
+        for kind in [Kind::Windowed, Kind::Edge] {
+            if !(passband > 0.0 && passband < 0.25) || long(kind, passband, attenuation) {
+                continue;
+            }
+            let made = if kind == Kind::Edge {
+                kaiser::edge
+            } else {
+                kaiser::design
+            };
+            let design = made(passband, attenuation).expect("a design");
+            let half = u64::try_from(design.taps.len()).expect("a length") - 1;
+            let from = attenuation.min(ATTESTED);
+            let rise = if from < 50.0 { RISE_BELOW } else { RISE_ABOVE };
+            assert!(
+                design.estimated <= from + rise && half <= LONGEST,
+                "{kind:?}, {attenuation} dB within {:?}: a design attenuation of {} dB, a half length of {half}",
+                transition(kind, passband),
+                design.estimated
+            );
+            taken += 1;
         }
-        let design = kaiser::design(passband, attenuation).expect("a design");
-        let half = u64::try_from(design.taps.len()).expect("a length") - 1;
-        let from = attenuation.min(ATTESTED);
-        let rise = if from < 50.0 { RISE_BELOW } else { RISE_ABOVE };
-        assert!(
-            design.estimated <= from + rise && half <= LONGEST,
-            "{attenuation} dB within {transition}: a design attenuation of {} dB, a half length of {half}",
-            design.estimated
-        );
-        taken += 1;
     }
-    assert!(taken > 60, "designs taken: {taken}");
+    assert!(taken > 120, "designs taken: {taken}");
 }
 
 #[test]
 fn impulse_responses_show_the_stages() {
-    at_each_level(plan(1, 0.4, 100.0, Kind::Windowed), |windowed| {
+    at_each_level(plan_of(Kind::Windowed, 1, 0.2, 100.0), |windowed| {
         let Stage::Windowed(design) = &windowed.stages()[0] else {
             panic!("a windowed stage")
         };
@@ -222,8 +256,42 @@ fn impulse_responses_show_the_stages() {
             assert_eq!(y, want, "interpolation of an impulse, output {n}");
         }
     });
+    // An edge has a tap at every distance: a decimator gives those of one parity of an impulse, and an interpolator all of
+    // them, twice.
+    at_each_level(plan(1, 0.4, 100.0, Kind::Windowed), |edge| {
+        let Stage::Edge(design) = &edge.stages()[0] else {
+            panic!("an edge")
+        };
+        let half = design.taps.len() - 1;
+        let tap = |n: usize| {
+            if n > 2 * half {
+                0.0
+            } else {
+                design.taps[n.abs_diff(half)]
+            }
+        };
+        for at in [0, 1] {
+            let mut input = vec![0.0; 4 * half + 4];
+            input[at] = 1.0;
+            let mut decimator = Decimator::new(edge).expect("a decimator");
+            let mut output = vec![0.0; input.len()];
+            let count = decimator.run(edge, &input, &mut output, USUAL);
+            for (k, &y) in output[..count].iter().enumerate() {
+                let want = (2 * k).checked_sub(at).map_or(0.0, tap);
+                assert_eq!(y, want, "decimation of an impulse at {at}, output {k}");
+            }
+        }
+        let mut interpolator = Interpolator::new(edge).expect("an interpolator");
+        let mut input = vec![0.0; half + 3];
+        input[0] = 1.0;
+        let mut output = vec![0.0; 2 * input.len()];
+        interpolator.run(edge, &input, &mut output, USUAL);
+        for (n, &y) in output.iter().enumerate() {
+            assert_eq!(y, 2.0 * tap(n), "interpolation of an impulse, output {n}");
+        }
+    });
     // An elliptic decimator's impulse at input 0 goes through path 0 alone, halved.
-    at_each_level(plan(1, 0.4, 100.0, Kind::Elliptic), |elliptic| {
+    at_each_level(plan_of(Kind::Elliptic, 1, 0.2, 100.0), |elliptic| {
         let Stage::Elliptic(design) = &elliptic.stages()[0] else {
             panic!("an elliptic stage")
         };
@@ -241,7 +309,7 @@ fn long_runs_err_as_independent_roundings_do() {
     // sections as the kernels take in one pass and in two, by one signal and by several.
     let mut random = Random::new(41);
     let noise: Vec<Vec<f64>> = (0..4).map(|_| (0..6000).map(|_| random.signed()).collect()).collect();
-    let mixed = [(Kind::Windowed, 0.225), (Kind::Elliptic, 0.1125)].map(|(kind, passband)| Specification {
+    let mixed = [(Kind::Windowed, 0.23), (Kind::Elliptic, 0.125)].map(|(kind, passband)| Specification {
         kind,
         passband,
         attenuation: 150.0,
@@ -251,12 +319,14 @@ fn long_runs_err_as_independent_roundings_do() {
     };
     let mut cases = Vec::new();
     for specifications in [
-        of(1, 19845.0 / 44100.0, 150.0, Kind::Elliptic),
-        of(1, 0.45, 150.0, Kind::Windowed),
-        of(2, 0.45, 150.0, Kind::Elliptic),
-        of(3, 0.45, 120.0, Kind::Elliptic),
-        of(1, 0.47, 200.0, Kind::Elliptic),
+        of(1, 0.48, 150.0, Kind::Windowed),
         of(2, 0.4, 120.0, Kind::Windowed),
+        of(3, 0.48, 120.0, Kind::Elliptic),
+        stages_of(Kind::Elliptic, 1, 0.23, 150.0),
+        stages_of(Kind::Windowed, 1, 0.23, 150.0),
+        stages_of(Kind::Elliptic, 2, 0.23, 150.0),
+        stages_of(Kind::Elliptic, 1, 0.235, 200.0),
+        stages_of(Kind::Windowed, 2, 0.2, 120.0),
         mixed.to_vec(),
     ] {
         for scale in [0, -1000, 400] {
@@ -266,11 +336,11 @@ fn long_runs_err_as_independent_roundings_do() {
     common::in_parallel(&cases, |(specifications, scale)| {
         let scaled = |signal: &Vec<f64>| signal.iter().map(|x| x * 2.0_f64.powi(*scale)).collect();
         let signals: Vec<Vec<f64>> = noise.iter().map(scaled).collect();
-        let mut plan = Plan::new(specifications).expect("a plan");
-        // The two sums of a windowed stage meet some taps from the middle in the lanes at the ends of a long vector.
+        let mut plan = made(specifications);
+        // The two sums of a stage under a window meet some taps from the middle in the lanes at the ends of a long vector.
         let windowed = specifications
             .iter()
-            .any(|specification| specification.kind == Kind::Windowed);
+            .any(|specification| specification.kind != Kind::Elliptic);
         let room = if windowed { 1.5 } else { ROOM };
         let references = references(&plan, &signals, NONE);
         for level in Level::available() {
@@ -290,10 +360,135 @@ fn long_runs_err_as_independent_roundings_do() {
     });
 }
 
+/// The response of a plan at t cycles per sample of its highest rate times e^(2πitn), its real part: what a sinusoid
+/// cos 2πtn that has gone on for ever comes to at sample n of that rate.
+fn steady(plan: &Plan, t: f64, n: usize) -> DoubleDouble {
+    let (re, im) = plan.response(t);
+    let turns = DoubleDouble::from_f64(t).mul_f64(f64::from(u32::try_from(n).expect("a place")));
+    let (cosine, sine) = cos_sin_2pi_dd(turns);
+    cosine.mul_f64(re) - sine.mul_f64(im)
+}
+
+/// How many samples of its highest rate a plan takes until a sinusoid that begins is what it has always been: until the taps of
+/// its stages under a window have passed, and the recursions of the elliptic ones have fallen below e^(−100) of themselves.
+fn settling(plan: &Plan) -> usize {
+    let each = plan.stages().iter().rev().enumerate().map(|(above, stage)| {
+        let samples = match stage {
+            Stage::Edge(design) | Stage::Windowed(design) => 2 * design.taps.len(),
+            Stage::Elliptic(design) => {
+                let largest = design.coefficients.iter().fold(0.0_f64, |most, &a| most.max(a));
+                let enough = |n: &usize| count(*n) * (1.0 - largest) >= 200.0;
+                (1..1_000_000).find(enough).expect("a recursion that falls")
+            }
+        };
+        samples << above
+    });
+    each.sum::<usize>().next_multiple_of(1024)
+}
+
+fn count(of: usize) -> f64 {
+    f64::from(u32::try_from(of).expect("a count"))
+}
+
+#[test]
+fn sinusoids_at_the_ends_of_every_band_come_out_by_the_response() {
+    // Right beside 0 and right beside the Nyquist frequency of the base rate, at both, and in the middle; and at every frequency
+    // of the highest rate that folds onto each. The phases are exact, as a frequency has 34 bits at most.
+    let near = 2.0_f64.powi(-30);
+    let base = [0.0, near, 0.25, 0.5 - near, 0.5];
+    let cases: Vec<(Kind, u32, f64)> = [Kind::Windowed, Kind::Elliptic]
+        .into_iter()
+        .flat_map(|kind| {
+            [1, 2, 3]
+                .into_iter()
+                .flat_map(move |stages| base.map(|f| (kind, stages, f)))
+        })
+        .collect();
+    common::in_parallel(&cases, |&(kind, stages, f)| {
+        let mut plan = plan(stages, 0.48, 120.0, kind);
+        let images = 1_u32 << stages;
+        let factor = usize::try_from(images).expect("a factor");
+        let settled = settling(&plan);
+        let (bound, length) = (plan.aliasing(), settled + 512);
+        let sinusoid = |t: f64, length: usize| (0..length).map(|n| cos2pi(t * count(n))).collect::<Vec<f64>>();
+        // What each part of a response, of 1 and its ripples at most, and rounding it make of an output.
+        let of_response = |t: f64| 4.0 * U + 2.0 * plan.response_bound(t);
+        // Down: a frequency that folds, k from 1 on, or the one of the band itself.
+        let gains = Gains::new(&plan, Way::Down, length);
+        let expected: Vec<_> = (0..images)
+            .map(|k| {
+                let t = (f + f64::from(k)) / f64::from(images);
+                let input = sinusoid(t, length);
+                let reference = reference(&plan, Way::Down, &gains, &input, NONE);
+                // Each input is within u of itself, rounded once.
+                let most = reference.worst + 1.001 * U * gains.of_inputs() + of_response(t);
+                let wanted: Vec<DoubleDouble> = (settled / factor..length / factor)
+                    .map(|place| steady(&plan, t, place * factor))
+                    .collect();
+                (k, input, reference, wanted, most)
+            })
+            .collect();
+        // Up: the sinusoid of the band, and an image of it at each frequency that folds onto it.
+        let input = sinusoid(f, length / factor);
+        let up_gains = Gains::new(&plan, Way::Up, input.len());
+        let up = reference(&plan, Way::Up, &up_gains, &input, NONE);
+        let at = |k: u32| (f + f64::from(k)) / f64::from(images);
+        let up_most =
+            up.worst + 1.001 * U * up_gains.of_inputs() + (0..images).map(|k| of_response(at(k))).sum::<f64>();
+        let wanted: Vec<[DoubleDouble; 2]> = (settled..length)
+            .map(|n| {
+                let own = steady(&plan, at(0), n);
+                [own, (1..images).fold(own, |sum, k| sum + steady(&plan, at(k), n))]
+            })
+            .collect();
+        for level in Level::available() {
+            plan = plan.at(level).expect("the plan at a level");
+            for (k, input, reference, wanted, most) in &expected {
+                let mut decimator = Decimator::new(&plan).expect("a decimator");
+                let mut output = vec![0.0; length / factor];
+                decimator.run(&plan, input, &mut output, NONE);
+                let what = format!(
+                    "down, {f} cycles and {k} more a sample of the base rate, {}",
+                    form(&plan)
+                );
+                reference.holds(&what, 0, &output);
+                for (place, (&got, &want)) in output[settled / factor..].iter().zip(wanted).enumerate() {
+                    let error = (DoubleDouble::from_f64(got) - want).hi.abs();
+                    assert!(
+                        error <= *most,
+                        "{what}: output {place} is {error:e} off, beyond {most:e}"
+                    );
+                    assert!(
+                        *k == 0 || got.abs() <= bound + most,
+                        "{what}: {got:e} folds, beyond {bound:e}"
+                    );
+                }
+            }
+            let mut interpolator = Interpolator::new(&plan).expect("an interpolator");
+            let mut output = vec![0.0; length];
+            interpolator.run(&plan, &input, &mut output, NONE);
+            let what = format!("up, {f} cycles a sample of the base rate, {}", form(&plan));
+            up.holds(&what, 0, &output);
+            for (place, (&got, [own, want])) in output[settled..].iter().zip(&wanted).enumerate() {
+                let error = (DoubleDouble::from_f64(got) - *want).hi.abs();
+                assert!(
+                    error <= up_most,
+                    "{what}: output {place} is {error:e} off, beyond {up_most:e}"
+                );
+                let images = (DoubleDouble::from_f64(got) - *own).hi.abs();
+                assert!(
+                    images <= bound + up_most,
+                    "{what}: images of {images:e}, beyond {bound:e}"
+                );
+            }
+        }
+    });
+}
+
 #[test]
 fn the_rules_flush_the_recursive_states() {
     let flushed = |plan: &Plan| {
-        let elliptic = matches!(plan.stages()[0], Stage::Elliptic(_));
+        let elliptic = plan.stages().iter().any(|stage| matches!(stage, Stage::Elliptic(_)));
         let mut out = [0.0; 4 * 64];
         // A tiny impulse fills every recursive state with numbers near the subnormal ones, which
         // then decay in silence; no state below 2⁻⁵⁰⁰ is kept past a sample, and all reach 0: sample by
@@ -339,6 +534,7 @@ fn the_rules_flush_the_recursive_states() {
     };
     for kind in [Kind::Elliptic, Kind::Windowed] {
         at_each_level(plan(2, 0.4, 120.0, kind), flushed);
+        at_each_level(plan_of(kind, 2, 0.2, 120.0), flushed);
     }
 }
 
@@ -353,20 +549,20 @@ fn a_threshold_of_any_size_adds_no_more_than_itself() {
         .map(|_| (0..50 * BLOCK).map(|_| random.signed()).collect())
         .collect();
     let designs = [
-        (0.1, 20.0, 1),
-        (0.2, 60.0, 2),
-        (0.3, 60.0, 3),
-        (0.3, 80.0, 4),
-        (0.4, 80.0, 5),
-        (0.4, 100.0, 6),
-        (0.4, 120.0, 7),
-        (0.42, 120.0, 8),
-        (0.4, 150.0, 9),
-        (0.45, 120.0, 10),
-        (0.47, 120.0, 11),
-        (0.45, 150.0, 12),
-        (0.47, 150.0, 14),
-        (0.46, 200.0, 17),
+        (0.05, 20.0, 1),
+        (0.1, 60.0, 2),
+        (0.15, 60.0, 3),
+        (0.15, 80.0, 4),
+        (0.2, 80.0, 5),
+        (0.2, 100.0, 6),
+        (0.2, 120.0, 7),
+        (0.21, 120.0, 8),
+        (0.2, 150.0, 9),
+        (0.23, 120.0, 10),
+        (0.235, 120.0, 11),
+        (0.23, 150.0, 13),
+        (0.235, 150.0, 14),
+        (0.23, 200.0, 17),
     ];
     let cases: Vec<_> = designs
         .into_iter()
@@ -377,7 +573,7 @@ fn a_threshold_of_any_size_adds_no_more_than_itself() {
             below,
             nonfinite: Nonfinite::Zero,
         };
-        let mut plan = plan(1, passband, attenuation, Kind::Elliptic);
+        let mut plan = plan_of(Kind::Elliptic, 1, passband, attenuation);
         let Stage::Elliptic(design) = &plan.stages()[0] else {
             panic!("an elliptic stage")
         };
@@ -416,7 +612,7 @@ fn non_finite_states_are_reset_or_kept() {
     let mut input = vec![0.5; 400];
     input[10] = f64::NAN;
     input[20] = f64::INFINITY;
-    at_each_level(plan(1, 0.4, 100.0, Kind::Elliptic), |plan| {
+    at_each_level(plan_of(Kind::Elliptic, 1, 0.2, 100.0), |plan| {
         for (flush, recovers) in [(USUAL, true), (NONE, false)] {
             let mut decimator = Decimator::new(plan).expect("a decimator");
             let mut output = vec![0.0; 200];
@@ -448,7 +644,7 @@ fn non_finite_states_are_reset_or_kept() {
         });
     }
     // A windowed stage's delay line is no recursive state: a NaN passes out of it.
-    at_each_level(plan(1, 0.4, 100.0, Kind::Windowed), |windowed| {
+    at_each_level(plan_of(Kind::Windowed, 1, 0.2, 100.0), |windowed| {
         let mut decimator = Decimator::new(windowed).expect("a decimator");
         let mut output = vec![0.0; 200];
         decimator.run(windowed, &input, &mut output, USUAL);
@@ -474,15 +670,20 @@ fn blocks_of_every_length_lie_within_the_bounds() {
         })
         .collect();
     // From the shortest stages to long ones.
-    let cases: Vec<(Kind, u32, f64, f64)> = [Kind::Windowed, Kind::Elliptic]
+    let cases: Vec<Vec<Specification>> = [Kind::Windowed, Kind::Elliptic]
         .into_iter()
         .flat_map(|kind| {
-            [(3, 0.3, 40.0), (2, 0.45, 120.0), (1, 0.47, 180.0)]
-                .map(|(stages, passband, attenuation)| (kind, stages, passband, attenuation))
+            [(3, 0.15, 40.0), (2, 0.23, 120.0), (1, 0.235, 180.0)]
+                .map(|(stages, passband, attenuation)| stages_of(kind, stages, passband, attenuation))
         })
+        .chain(
+            [(1, 0.1, 10.0), (3, 0.3, 40.0), (2, 0.48, 120.0)].map(|(stages, passband, attenuation)| {
+                specifications(stages, passband, attenuation, Kind::Elliptic).expect("specifications")
+            }),
+        )
         .collect();
-    common::in_parallel(&cases, |&(kind, stages, passband, attenuation)| {
-        let mut plan = plan(stages, passband, attenuation, kind);
+    common::in_parallel(&cases, |specifications| {
+        let mut plan = made(specifications);
         let references = references(&plan, &signals, USUAL);
         for level in Level::available() {
             plan = plan.at(level).expect("the plan at a level");
@@ -530,8 +731,9 @@ fn running_and_restoring_allocate_nothing() {
     let mut random = Random::new(5);
     let input: Vec<f64> = (0..512).map(|_| random.signed()).collect();
     for plan in [
-        plan(3, 0.45, 150.0, Kind::Elliptic),
-        plan(2, 0.45, 150.0, Kind::Windowed),
+        plan(3, 0.48, 150.0, Kind::Elliptic),
+        plan(2, 0.48, 150.0, Kind::Windowed),
+        plan_of(Kind::Elliptic, 1, 0.23, 150.0),
     ] {
         at_each_level(plan, |plan| {
             let mut decimator = Decimator::new(plan).expect("a decimator");
@@ -555,8 +757,8 @@ fn running_and_restoring_allocate_nothing() {
 #[test]
 #[should_panic(expected = "its own plan")]
 fn a_decimator_runs_with_its_own_plan_alone() {
-    let one = plan(1, 0.4, 100.0, Kind::Elliptic);
-    let other = plan(1, 0.4, 100.0, Kind::Windowed);
+    let one = plan_of(Kind::Elliptic, 1, 0.2, 100.0);
+    let other = plan_of(Kind::Windowed, 1, 0.2, 100.0);
     let mut decimator = Decimator::new(&one).expect("a decimator");
     decimator.run(&other, &[1.0], &mut [0.0], USUAL);
 }

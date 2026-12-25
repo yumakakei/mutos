@@ -10,7 +10,7 @@
 //! those seconds lie as close to the exact ones as its documentation promises, for the tempi that music has and for those at
 //! the edges of what is allowed; and simple cases by hand.
 
-use mutos_math::dd::DoubleDouble;
+use mutos_math::dd::{DoubleDouble, LN_2};
 use mutos_timeline::{Beats, Fault, Handle, MapError, Rational, Seconds, Shape, TempoMap, TempoPoint};
 
 fn r(numerator: i64, denominator: i64) -> Rational {
@@ -176,32 +176,56 @@ fn a_beat_takes_half_a_second_at_120() {
     assert_eq!(seconds(&later, 6, 1), Some(r(11, 2)));
 }
 
+/// The first power of a double-double, the second or the third.
+fn powered(x: DoubleDouble, power: u32) -> DoubleDouble {
+    (1..power).fold(x, |product, _| product * x)
+}
+
 /// Of a tempo whose square is a straight line over the beats, n of them from a to b take 2n/(a + b) minutes, and of one
-/// whose cube is, 3n(a² − b²)/(2(a³ − b³)).
+/// whose cube is, 3n(a + b)/(2(a² + ab + b²)).
+///
+/// The handles of the shapes are rounded to binary64. The places of the two are within 4u or 10u of theirs, and their values within
+/// 3u of the larger tempo, by their formulas. So x′ is off by at most six times the one, y by 9/4 times the other, and the time,
+/// ∫ x′/y, by at most (6 × 10 + 9/4)u times the ratio of the two tempi of itself. A tempo y with y^q even over the beats
+/// changes by |b^q − a^q|/(q·y^(q−1)) for each part of the segment, of which the places are off by 3/4 of what the handles are at most.
 #[test]
 fn ritardandi_take_the_time_of_their_laws() {
-    let beats = 6.0;
-    for (from, to) in [(120.0, 60.0), (60.0, 180.0), (97.5, 13.25), (1.0, 1000.0)] {
-        let (a, b): (f64, f64) = (from, to);
+    const U: f64 = f64::EPSILON / 2.0;
+    // What the second order adds is far below a thousandth of the first.
+    const MORE: f64 = 1.001;
+    let number = DoubleDouble::from_f64;
+    for (a, b) in [(120.0_f64, 60.0_f64), (60.0, 180.0), (97.5, 13.25), (1.0, 1000.0)] {
+        let [from, to] = [a, b].map(number);
+        let (square, ratio) = (from * from + from * to + to * to, a.max(b) / a.min(b));
         let laws = [
-            (Shape::even_in_time(a, b), 2, 2.0 * beats / (a + b)),
+            (Shape::even_in_time(a, b), 2, number(12.0) / (from + to), 4.0),
             (
                 Shape::even_in_power(a, b),
                 3,
-                3.0 * beats * (a * a - b * b) / (2.0 * (a * a * a - b * b * b)),
+                (from + to).mul_f64(18.0) / square.scaled(1),
+                10.0,
             ),
         ];
-        for (shape, power, minutes) in laws {
-            let map = map(&[point(r(0, 1), from, shape), point(r(6, 1), 200.0, Shape::Hold)]);
-            let took = map.seconds_at(Beats(r(6, 1))).0.to_f64();
-            assert!((took / (60.0 * minutes) - 1.0).abs() < 1e-13, "{shape:?} took {took}");
+        for (shape, power, minutes, places) in laws {
+            let map = map(&[point(r(0, 1), a, shape), point(r(6, 1), 200.0, Shape::Hold)]);
+            let took = map.seconds_at(Beats(r(6, 1))).0;
+            let off = (took / minutes.mul_f64(60.0) - number(1.0)).hi.abs();
+            let allowed = (6.0 * places + 2.25) * U * ratio * MORE;
+            assert!(
+                off <= allowed,
+                "{shape:?} took {took:?}, {off:e} off, beyond {allowed:e}"
+            );
+            let q = f64::from(power);
+            let [first, last] = [from, to].map(|tempo| powered(tempo, power));
             for k in 0..6 {
-                let part = f64::from(k) / 6.0;
-                let law = a.powi(power) + (b.powi(power) - a.powi(power)) * part;
-                let tempo = map.tempo_at(Beats(k.into()));
+                let law = first + ((last - first) * DoubleDouble::ratio(k, 6));
+                let tempo = map.tempo_at(Beats(r(i64::try_from(k).expect("a beat"), 1)));
+                let off = (powered(number(tempo), power) / law - number(1.0)).hi.abs();
+                let spread = (last - first).hi.abs() / (q * law.hi);
+                let allowed = q * (0.75 * places * U * spread + (2.25 * a.max(b) / tempo + 1.0) * U) * MORE;
                 assert!(
-                    (tempo.powi(power) / law - 1.0).abs() < 1e-12,
-                    "{tempo} at {part} of {shape:?}"
+                    off <= allowed,
+                    "{tempo} after {k} beats of {shape:?}, beyond {allowed:e}"
                 );
             }
         }
@@ -216,11 +240,14 @@ fn a_tempo_may_jump_where_a_ritardando_ends() {
         point(r(0, 1), 120.0, Shape::Line { to: 60.0 }),
         point(r(4, 1), 120.0, Shape::Hold),
     ]);
-    // The minutes of a straight line: n·ln(a/b)/(a − b).
-    let took = map.seconds_at(Beats(r(4, 1))).0.to_f64();
-    assert!((took - 4.0 * std::f64::consts::LN_2).abs() < 1e-15, "{took}");
-    assert!((map.tempo_at(Beats(r(3999, 1000))) - 60.015).abs() < 1e-12);
-    assert!((map.tempo_at(Beats(r(4, 1))) - 120.0).abs() < 1e-12);
+    // The minutes of a straight line: n·ln(a/b)/(a − b), 4 ln 2 seconds here, as exactly as the map promises.
+    let took = map.seconds_at(Beats(r(4, 1))).0;
+    let off = (took - LN_2.scaled(2)).hi.abs();
+    assert!(off <= 2.0_f64.powi(-86) * took.hi, "{took:?}");
+    // 120 − 60·3.999/4, rounded once, and the tempo after the jump.
+    let before = map.tempo_at(Beats(r(3999, 1000)));
+    assert_eq!(before.to_bits(), DoubleDouble::ratio(60_015, 1000).to_f64().to_bits());
+    assert_eq!(map.tempo_at(Beats(r(4, 1))).to_bits(), 120.0_f64.to_bits());
 }
 
 #[test]

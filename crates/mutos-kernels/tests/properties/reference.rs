@@ -323,15 +323,17 @@ pub fn plain(x: &[Complex], inverse: bool) -> Vec<Wide> {
 /// so that no square underflows or overflows.
 #[must_use]
 pub fn distance(computed: &[Complex], reference: &[Wide]) -> f64 {
-    let differences: Vec<Complex> = computed
+    let computed: Vec<Wide> = computed.iter().map(|&c| Wide::of(c)).collect();
+    apart(&computed, reference)
+}
+
+/// The same of two transforms in double-double.
+#[must_use]
+pub fn apart(one: &[Wide], other: &[Wide]) -> f64 {
+    let differences: Vec<Complex> = one
         .iter()
-        .zip(reference)
-        .map(|(c, r)| {
-            Complex::new(
-                (DoubleDouble::from_f64(c.re) - r.re).to_f64(),
-                (DoubleDouble::from_f64(c.im) - r.im).to_f64(),
-            )
-        })
+        .zip(other)
+        .map(|(a, b)| Complex::new((a.re - b.re).to_f64(), (a.im - b.im).to_f64()))
         .collect();
     super::norm(&differences)
 }

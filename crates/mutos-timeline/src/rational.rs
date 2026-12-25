@@ -44,6 +44,12 @@ impl Rational {
         denominator: 1,
     };
 
+    /// The least number, −(2⁶³ − 1).
+    pub(crate) const LEAST: Self = Self {
+        numerator: -i64::MAX,
+        denominator: 1,
+    };
+
     /// The quotient of two integers; none where the divisor is 0, or the quotient beyond the range.
     #[must_use]
     pub fn new(numerator: i64, denominator: i64) -> Option<Self> {

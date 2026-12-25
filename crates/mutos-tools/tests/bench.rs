@@ -63,7 +63,7 @@ fn every_part_runs_and_is_timed() {
     let levels = values(text, "level");
     assert_eq!(levels.len(), names.len());
     for (name, level) in names.iter().zip(&levels) {
-        let kernels = ["chain ", "fft ", "halfband ", "iir ", "math "]
+        let kernels = ["chain ", "edge ", "fft ", "halfband ", "iir ", "math "]
             .iter()
             .any(|kind| name.starts_with(kind))
             && !name.contains("one by one");
@@ -81,6 +81,7 @@ fn every_part_runs_and_is_timed() {
         "fft complex ",
         "fft real ",
         "fft real inverse ",
+        "edge ",
         "halfband windowed ",
         "halfband elliptic ",
         "iir direct form I ",

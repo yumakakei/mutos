@@ -724,49 +724,63 @@ fn transforms(parts: &mut Collection<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// The halfband resamplers by 2, 4 and 8, of a passband of 0.45 cycles per sample of the base rate and
-/// 120 dB.
+/// The stages of resampling, each of 120 dB: the edge beside the base rate, which passes up to 0.49 cycles per sample of it;
+/// and the halfbands above that, which pass the whole band of the base rate, by 2, 4 and 8.
 fn halfbands(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
+    let of = |kind, passband| halfband::Specification {
+        kind,
+        passband,
+        attenuation: 120.0,
+    };
+    let above = |kind, stages: usize| {
+        [0.125, 0.0625, 0.03125][..stages]
+            .iter()
+            .map(move |&passband| of(kind, passband))
+    };
+    let mut cases = vec![("edge".to_owned(), Kind::Edge, vec![of(Kind::Edge, 0.245)])];
     for (kind, name) in [(Kind::Windowed, "windowed"), (Kind::Elliptic, "elliptic")] {
-        for stages in 1..=3_u32 {
-            let factor = 1_usize << stages;
-            let plan = |level| {
-                let specifications = halfband::specifications(stages, 0.45, 120.0, kind).map_err(text)?;
-                let plan = halfband::Plan::new(&specifications).map_err(text)?;
-                plan.at(level).map_err(text)
-            };
-            parts.add_at_each_level(
-                &format!("halfband {name} decimate by {factor}"),
-                "input sample",
-                block,
-                |level, at| {
-                    let plan = plan(level)?;
-                    let mut decimator = Decimator::new(&plan).map_err(text)?;
-                    let input = at.buffer(&noise(block, 17), 0);
-                    let mut output = at.room(0.0, block + 1, 1);
-                    Ok(Box::new(move || {
-                        decimator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
-                    }))
-                },
-            )?;
-            parts.add_at_each_level(
-                &format!("halfband {name} interpolate by {factor}"),
-                "input sample",
-                block,
-                |level, at| {
-                    let plan = plan(level)?;
-                    let mut interpolator = Interpolator::new(&plan).map_err(text)?;
-                    let input = at.buffer(&noise(block, 19), 0);
-                    let mut output = at.room(0.0, block * factor, 1);
-                    Ok(Box::new(move || {
-                        interpolator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
-                    }))
-                },
-            )?;
-            if kind == Kind::Elliptic {
-                resampled::<2>(parts, block, stages, plan)?;
-                resampled::<4>(parts, block, stages, plan)?;
-            }
+        cases.extend((1..=3).map(|stages| (format!("halfband {name}"), kind, above(kind, stages).collect())));
+    }
+    for (name, kind, specifications) in cases {
+        let stages = u32::try_from(specifications.len()).map_err(text)?;
+        let factor = 1_usize << stages;
+        // Halfbands by themselves are for the half of the lowest rate's band that they pass, that of the base rate of the edge.
+        let band = if kind == Kind::Edge { 0.5 } else { 0.25 };
+        let plan = |level| {
+            let plan = halfband::Plan::within(band, &specifications).map_err(text)?;
+            plan.at(level).map_err(text)
+        };
+        parts.add_at_each_level(
+            &format!("{name} decimate by {factor}"),
+            "input sample",
+            block,
+            |level, at| {
+                let plan = plan(level)?;
+                let mut decimator = Decimator::new(&plan).map_err(text)?;
+                let input = at.buffer(&noise(block, 17), 0);
+                let mut output = at.room(0.0, block + 1, 1);
+                Ok(Box::new(move || {
+                    decimator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
+                }))
+            },
+        )?;
+        parts.add_at_each_level(
+            &format!("{name} interpolate by {factor}"),
+            "input sample",
+            block,
+            |level, at| {
+                let plan = plan(level)?;
+                let mut interpolator = Interpolator::new(&plan).map_err(text)?;
+                let input = at.buffer(&noise(block, 19), 0);
+                let mut output = at.room(0.0, block * factor, 1);
+                Ok(Box::new(move || {
+                    interpolator.run(&plan, black_box(input.slice()), black_box(output.slice_mut()), FLUSH);
+                }))
+            },
+        )?;
+        if kind == Kind::Elliptic {
+            resampled::<2>(parts, block, stages, plan)?;
+            resampled::<4>(parts, block, stages, plan)?;
         }
     }
     Ok(())
@@ -879,7 +893,7 @@ fn several<const N: usize>(
 }
 
 /// Parts in turn, a block at a time, as one thread of a graph of nodes runs them, at one level: two signals through eight
-/// sections of a filter, up by 2 and down again by elliptic halfbands, and each convolved with a partition of a response of
+/// sections of a filter, up by 2 and down again by an edge, and each convolved with a partition of a response of
 /// 2·block numbers through the real transform. Where a processor's clock falls for vectors of 512 bits, the clock falls for
 /// all of them, so that it tells whether what one part gains by such vectors the others lose.
 fn chain(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
@@ -891,11 +905,12 @@ fn chain(parts: &mut Collection<'_>, block: usize) -> Result<(), String> {
         let filter = filter.at(level).map_err(text)?;
         let filters = (0..2).map(|_| Filter::new(&filter).map_err(text));
         let mut filters = filters.collect::<Result<Vec<_>, _>>()?;
-        let specifications = halfband::specifications(1, 0.45, 120.0, Kind::Elliptic).map_err(text)?;
-        let halfbands = halfband::Plan::new(&specifications)
-            .map_err(text)?
-            .at(level)
-            .map_err(text)?;
+        let edge = halfband::Specification {
+            kind: Kind::Edge,
+            passband: 0.2,
+            attenuation: 120.0,
+        };
+        let halfbands = halfband::Plan::new(&[edge]).map_err(text)?.at(level).map_err(text)?;
         let ups = (0..2).map(|_| Interpolator::new(&halfbands).map_err(text));
         let mut ups = ups.collect::<Result<Vec<_>, _>>()?;
         let downs = (0..2).map(|_| Decimator::new(&halfbands).map_err(text));

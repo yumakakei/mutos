@@ -8,10 +8,10 @@
 
 //! What the IIR filters' sections may err by in the forms in which they run (docs/ALGORITHMS.md §2.3): one sample at a
 //! time or two or eight by the matrix of their states, in states of their own. Everything here is made from the
-//! structures' coefficients by the definitions in that document, in double-double, and from nothing that the filters
-//! keep.
+//! sections and the structures' coefficients by the definitions in that document, in double-double, and from nothing that the
+//! filters keep.
 
-use mutos_kernels::iir::{COEFFICIENTS, Section, Structure};
+use mutos_kernels::iir::{Section, Structure};
 use mutos_math::dd::DoubleDouble;
 
 use super::errors::{U, gamma, variance};
@@ -49,7 +49,7 @@ fn sizes(a: &Square) -> [[f64; 2]; 2] {
 pub struct Space {
     structure: Structure,
     /// b₁, b₂, a₁ and a₂.
-    section: [f64; 4],
+    section: [DoubleDouble; 4],
     a: Square,
     through: f64,
     /// z from the structure's states, or in direct form I from what the past samples give to the next output and to the
@@ -88,17 +88,27 @@ impl Space {
         clippy::many_single_char_names,
         reason = "the names that docs/ALGORITHMS.md gives the structures' coefficients and the matrices"
     )]
-    pub fn new(structure: Structure, section: &Section, coefficients: &[f64; COEFFICIENTS]) -> Option<Self> {
-        let given = [section.b0, section.b1, section.b2, section.a1, section.a2];
-        let fits = |c: &f64| *c == 0.0 || (2.0_f64.powi(-300)..=2.0_f64.powi(300)).contains(&c.abs());
-        let gives_nothing = structure == Structure::StateVariable && coefficients[..3] == [0.0; 3];
-        if !section.is_stable() || !given.iter().chain(coefficients).all(fits) || gives_nothing {
+    pub fn new(structure: Structure, section: &Section) -> Option<Self> {
+        if !section.is_stable() {
+            return None;
+        }
+        let (given, near, coefficients) = (section.coefficients(), section.about(), structure.realize(section));
+        let fits = |c: &DoubleDouble| c.hi == 0.0 || (2.0_f64.powi(-300)..=2.0_f64.powi(300)).contains(&c.hi.abs());
+        let all = || {
+            given
+                .iter()
+                .chain(&near.numerator)
+                .chain(&near.denominator)
+                .chain(&coefficients)
+        };
+        let nothing = coefficients[..3].iter().all(|c| c.hi == 0.0);
+        if !all().all(fits) || (structure == Structure::StateVariable && nothing) {
             return None;
         }
         let (zero, one) = (number(0.0), number(1.0));
         let apart = number(2.0_f64.powi(-520));
         let (a, b, to, back, units) = if structure == Structure::StateVariable {
-            let [_, n1, n2, h, q, p, d] = coefficients.map(number);
+            let [_, n1, n2, h, q, p, d] = coefficients;
             // The states' sums with v = x − s₂ put in, turned by the angle of (n₁, n₂) and scaled.
             let size = (n1 * n1 + n2 * n2).sqrt();
             let (c, s, size, unit) = if size.hi > 0.0 {
@@ -124,15 +134,17 @@ impl Space {
                 [unit, unit * across_unit],
             )
         } else {
-            let [b0, b1, b2, a1, a2] = given.map(number);
-            let (e1, e2) = if structure == Structure::DirectI {
-                (b1 - a1 * b0, b2 - a2 * b0)
-            } else {
-                (number(coefficients[1]), number(coefficients[2]))
-            };
+            let [_, e1, e2, a1, _, ..] = Structure::TransposedII.realize(section);
             let c = -a1.scaled(-1);
+            // c² − a₂, the square of half the poles' difference, by which z is from the end of the band that they lie nearer to.
+            let below = if near.first_order {
+                c * c
+            } else {
+                let [sum, product] = near.denominator;
+                (sum * sum).scaled(-2) - product
+            };
             (
-                [[c, one], [c * c - a2, c]],
+                [[c, one], [below, c]],
                 [e1, c * e1 + e2],
                 [[one, zero], [c, one]],
                 [[one, zero], [-c, one]],
@@ -149,7 +161,7 @@ impl Space {
                 samples,
                 outputs: powers[..samples].iter().map(|power| power[0]).collect(),
                 response: (0..samples)
-                    .map(|k| if k == 0 { number(section.b0) } else { moved[k - 1][0] })
+                    .map(|k| if k == 0 { given[0] } else { moved[k - 1][0] })
                     .collect(),
                 inputs: (0..samples).map(|k| moved[samples - 1 - k]).collect(),
                 states: powers[samples],
@@ -157,9 +169,9 @@ impl Space {
         });
         Some(Self {
             structure,
-            section: [section.b1, section.b2, section.a1, section.a2],
+            section: [given[1], given[2], given[3], given[4]],
             a,
-            through: section.b0,
+            through: given[0].hi,
             to,
             back,
             units,
@@ -180,14 +192,16 @@ impl Space {
     pub fn of(&self, [s1, s2, s3, s4]: &[DoubleDouble; 4]) -> [f64; 2] {
         let from = if self.structure == Structure::DirectI {
             let [b1, b2, a1, a2] = self.section;
-            [
-                s1.mul_f64(b1) + s2.mul_f64(b2) - s3.mul_f64(a1) - s4.mul_f64(a2),
-                s1.mul_f64(b2) - s3.mul_f64(a2),
-            ]
+            [*s1 * b1 + *s2 * b2 - *s3 * a1 - *s4 * a2, *s1 * b2 - *s3 * a2]
         } else {
             [*s1, *s2]
         };
         applied(&self.to, from).map(|state| state.hi)
+    }
+
+    /// What the next two outputs take of these states, where nothing more comes in.
+    pub fn next_two(&self, [first, second]: [f64; 2]) -> [f64; 2] {
+        [first, self.a[0][0].hi * first + self.a[0][1].hi * second]
     }
 
     /// What going over from the states in which the section runs to those of its structure and back errs by at most, in
@@ -197,7 +211,7 @@ impl Space {
         let running = self.of(states).map(f64::abs);
         let (to, back) = (sizes(&self.to), sizes(&self.back));
         let (from, more) = if self.structure == Structure::DirectI {
-            let ([b1, b2, a1, a2], [x1, x2, y1, y2]) = (self.section.map(f64::abs), sizes_of);
+            let ([b1, b2, a1, a2], [x1, x2, y1, y2]) = (self.section.map(|c| c.hi.abs()), sizes_of);
             (
                 [b1 * x1 + b2 * x2 + a1 * y1 + a2 * y2, b2 * x1 + a2 * y1],
                 [(a1 + a2) * output, a2 * output],
@@ -206,7 +220,14 @@ impl Space {
             let own = back.map(|[one, two]| one * running[0] + two * running[1]);
             ([sizes_of[0] + own[0], sizes_of[1] + own[1]], [0.0; 2])
         };
-        to.map(|[one, two]| gamma(8) * (one * from[0] + two * from[1]) + 1.01 * (one * more[0] + two * more[1]))
+        // Of what goes over, a term goes through five roundings on the way to the first two sums, its coefficient's among them, and
+        // through three more by `to`.
+        to.map(|[one, two]| {
+            gamma(8).mul_add(
+                one * from[0] + two * from[1],
+                (1.0 + gamma(8)) * (one * more[0] + two * more[1]),
+            )
+        })
     }
 
     /// What the rule for states below a threshold takes away of each of these states at most.
