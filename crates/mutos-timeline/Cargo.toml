@@ -17,6 +17,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+mutos-graph = { path = "../mutos-graph" }
 mutos-math = { path = "../mutos-math" }
 
 [lints]

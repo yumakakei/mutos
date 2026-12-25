@@ -40,7 +40,9 @@ Each has a bound on its error, is tested to stay within it, and is fuzzed with l
 
 Kernels in assembly are chosen at run time to suit the processor. The elementary functions, the stages of halfbands and the IIR filters have them for AVX2, AVX-512 and NEON, and the Fourier transform for AVX2 and AVX-512. Which forms are added is decided by `mutos-tools bench`, which times the parts at each level of instruction set.
 
-`mutos-timeline` holds positions as exact fractions of beats and of seconds. Its tempo map leads from beats to seconds and back, along tempi that stay, change in straight lines or follow any curve that is drawn. Its lanes are to follow.
+`mutos-timeline` holds positions as exact fractions of beats and of seconds. Its tempo map leads from beats to seconds and back, along tempi that stay, change in straight lines or follow any curve that is drawn. Its lanes hold notes, controls whose values go from point to point along lines and curves of their space, clips of audio with their takes, and marks. Each can go by a tempo, a metre, a key and a tuning of its own.
+
+A note has any pitch, by its name or by a number, with the sign of any tradition. Scales, keys, chords and tunings are data of one form, which need not have twelve steps nor repeat at the octave, and rows put their notes into an order.
 
 `mutos-graph` holds the graph: nodes, the edges between their typed ports, and subgraphs, one in another as deep as one likes. It checks that types and channel layouts fit and that no signal goes round for ever, without expanding the subgraphs, and expands them.
 

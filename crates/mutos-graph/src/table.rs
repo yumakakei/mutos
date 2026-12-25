@@ -47,6 +47,14 @@ impl<K: Ord, V> Table<K, V> {
         self.find(key).ok()
     }
 
+    /// The entry that holds at a place, where each one holds from its key up to the next: before the first one, that holds
+    /// too. None where there is no entry.
+    #[must_use]
+    pub fn holding(&self, place: &K) -> Option<&(K, V)> {
+        let after = self.entries.partition_point(|(key, _)| key <= place);
+        self.entries.get(after.saturating_sub(1))
+    }
+
     /// Gives a key its value, and returns the one that it had.
     ///
     /// # Errors
@@ -122,6 +130,7 @@ mod tests {
     #[test]
     fn entries_lie_in_the_order_of_their_keys() {
         let mut table = Table::default();
+        assert_eq!(table.holding(&1), None);
         for key in [5, 1, 9, 3, 7] {
             assert_eq!(table.insert(key, key * 10), Ok(None));
         }
@@ -129,6 +138,9 @@ mod tests {
         assert_eq!(table.entries(), [(1, 10), (3, 0), (5, 50), (7, 70), (9, 90)]);
         assert_eq!((table.get(&7), table.get(&8)), (Some(&70), None));
         assert_eq!((table.position(&5), table.position(&6)), (Some(2), None));
+        for (place, key) in [(0, 1), (1, 1), (2, 1), (3, 3), (8, 7), (9, 9), (99, 9)] {
+            assert_eq!(table.holding(&place).map(|entry| entry.0), Some(key));
+        }
         assert_eq!((table.remove(&1), table.remove(&1), table.len()), (Some(10), None, 4));
         if let Some(value) = table.get_mut(&9) {
             *value += 1;

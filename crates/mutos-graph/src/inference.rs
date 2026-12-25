@@ -257,7 +257,7 @@ impl<'a, 'w> Inference<'a, 'w> {
             Setting::Constant(constant) => domain.holds(constant),
             Setting::Outward(name) => {
                 let parameter = self.parameters(definition).get(name);
-                parameter.is_some_and(|parameter| parameter.domain == *domain)
+                parameter.is_some_and(|parameter| domain.takes(&parameter.domain))
             }
         }
     }
@@ -451,7 +451,7 @@ impl<'a, 'w> Inference<'a, 'w> {
             return Ok(());
         };
         let sink = || sink.clone();
-        if from.kind != to.kind {
+        if !to.kind.takes(&from.kind) {
             let (sink, arrives, takes) = (sink(), from.kind, to.kind);
             return self.add(definition, What::Type { sink, arrives, takes });
         }

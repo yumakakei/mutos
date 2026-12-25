@@ -6,8 +6,8 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The property that the fuzz target `tempo` holds (`properties::timeline`), on bytes that SplitMix64 draws, on the target's
-//! seeds and on the inputs that once failed.
+//! The properties that the fuzz targets `tempo` and `lanes` hold (`properties::timeline`, `properties::lanes::lanes`), on
+//! bytes that SplitMix64 draws, on the targets' seeds and on the inputs that once failed.
 
 use std::path::Path;
 
@@ -21,39 +21,58 @@ fn next(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The property on inputs of up to 320 bytes, whose first byte chooses one of its parts.
-fn draw(part: u8, seed: u64, inputs: usize) {
+/// A property on inputs of so many words of 8 bytes at most, whose first byte chooses one of its parts.
+fn draw(property: fn(&[u8]), part: u8, seed: u64, inputs: usize, most: u64) {
     let mut state = seed;
     for _ in 0..inputs {
-        let words = usize::try_from(next(&mut state) % 40).expect("a small number");
+        let words = usize::try_from(next(&mut state) % most).expect("a small number");
         let mut bytes = vec![part];
         bytes.extend((0..words).flat_map(|_| next(&mut state).to_le_bytes()));
-        properties::timeline(&bytes);
+        property(&bytes);
     }
 }
 
 #[test]
 fn fractions_of_any_integers_keep_their_promises() {
-    draw(0, 1, 40_000);
+    draw(properties::timeline, 0, 1, 40_000, 40);
 }
 
 #[test]
 fn metres_of_any_numbers_keep_their_promises() {
-    draw(1, 2, 20_000);
+    draw(properties::timeline, 1, 2, 20_000, 40);
 }
 
 #[test]
 fn tempi_of_any_numbers_keep_their_promises() {
-    draw(2, 3, 5_000);
+    draw(properties::timeline, 2, 3, 5_000, 40);
+}
+
+#[test]
+fn controls_of_any_values_keep_their_promises() {
+    draw(properties::lanes::lanes, 0, 4, 20_000, 40);
+}
+
+#[test]
+fn fades_and_scales_keep_their_promises() {
+    draw(properties::lanes::lanes, 2, 5, 20_000, 10);
+    draw(properties::lanes::lanes, 3, 6, 20_000, 24);
+}
+
+#[test]
+fn timelines_of_any_lanes_keep_their_promises() {
+    draw(properties::lanes::lanes, 4, 7, 5_000, 160);
 }
 
 #[test]
 fn the_seeds_and_the_inputs_that_once_failed_keep_their_promises() {
-    for kind in ["seeds", "regressions"] {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../fuzz/{kind}/tempo"));
-        for entry in std::fs::read_dir(&directory).expect("the inputs kept for the fuzz target") {
-            let input = std::fs::read(entry.expect("a directory entry").path()).expect("an input");
-            properties::timeline(&input);
+    let properties: [fn(&[u8]); 2] = [properties::timeline, properties::lanes::lanes];
+    for (target, property) in ["tempo", "lanes"].into_iter().zip(properties) {
+        for kind in ["seeds", "regressions"] {
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../fuzz/{kind}/{target}"));
+            for entry in std::fs::read_dir(&directory).expect("the inputs kept for the fuzz target") {
+                let input = std::fs::read(entry.expect("a directory entry").path()).expect("an input");
+                property(&input);
+            }
         }
     }
 }

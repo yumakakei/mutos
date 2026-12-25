@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod check;
+mod drawn;
 mod expansion;
 mod inference;
 mod interface;
@@ -36,6 +37,7 @@ mod table;
 mod wiring;
 
 pub use check::Checked;
+pub use drawn::{Curve, CurvePoint, Line, Numbers};
 pub use expansion::{Expansion, Feed, Key, Leaf};
 pub use interface::{Constants, Input, Interface, Kinds, Takes};
 pub use layout::{Channel, Digest, Ear, Layout, Normalization, Place};

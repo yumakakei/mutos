@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mutos_graph::{
-    Constant, Definition, Entrance, Graph, Id, Input, Interface, Kind, Layout, Name, Network, Node, Output, Setting,
-    Sink, Slot, Source, Space, Takes, Type, Value,
+    Constant, Definition, Domain, Entrance, Graph, Id, Input, Interface, Kind, Layout, Name, Network, Node, Output,
+    Setting, Sink, Slot, Source, Space, Takes, Type, Value,
 };
 
 use super::kinds;
@@ -33,6 +33,18 @@ pub enum Port {
     Entrance(Path, Name),
     /// An output port of it.
     Exit(Path, Name),
+}
+
+/// Whether every value of the one space is one of the other: of the same, or of choices that are all among the other's.
+fn is_among(given: &Space, taken: &Space) -> bool {
+    let names = |space: &Space| match space {
+        Space::Choice(names) => Some(names.iter().cloned().collect::<BTreeSet<Name>>()),
+        _ => None,
+    };
+    match (names(given), names(taken)) {
+        (Some(given), Some(taken)) => given.is_subset(&taken),
+        _ => given == taken,
+    }
 }
 
 /// The type of a port, and the layouts that it can have by itself.
@@ -108,12 +120,15 @@ impl<'a> Plain<'a> {
     }
 
     /// Whether a structural parameter of a node at a path may be set so.
-    fn fits(&self, path: &[Id], setting: &Setting, domain: &mutos_graph::Domain) -> bool {
+    fn fits(&self, path: &[Id], setting: &Setting, domain: &Domain) -> bool {
         match setting {
             Setting::Constant(constant) => domain.holds(constant),
             Setting::Outward(name) => {
                 let own = self.own(path).and_then(|own| own.parameters.get(name));
-                own.is_some_and(|parameter| parameter.domain == *domain)
+                own.is_some_and(|parameter| match (&parameter.domain, domain) {
+                    (Domain::Values(given), Domain::Values(taken)) => is_among(given, taken),
+                    (given, taken) => given == taken,
+                })
             }
         }
     }
@@ -313,7 +328,11 @@ impl<'a> Plain<'a> {
             let (Some((gives, _)), Some((takes, _))) = (self.told(&from)?, self.told(&to)?) else {
                 continue;
             };
-            if gives != takes {
+            let fits = match (&gives, &takes) {
+                (Type::Control(from), Type::Control(to)) => is_among(from, to),
+                _ => gives == takes,
+            };
+            if !fits {
                 return Err(format!("{gives:?} goes from {from:?} to {to:?}, which takes {takes:?}"));
             }
             let is_key = match &to {

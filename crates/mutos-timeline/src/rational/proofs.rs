@@ -17,10 +17,12 @@
 //! In the other proofs, any fraction within the limit takes the place of what the search finds, and any double-double that
 //! of a quotient, as nothing there depends on which it is.
 
+use std::num::NonZeroU32;
+
 use mutos_math::dd::DoubleDouble;
 
 use super::{Rational, Search, leading, product, rounded};
-use crate::{Beats, Metre, MetreMap, MetrePoint};
+use crate::{Beats, Group, Metre, MetreMap, MetrePoint};
 
 impl kani::Arbitrary for Rational {
     /// Any fraction, in lowest terms or not.
@@ -165,11 +167,8 @@ fn products_of_three_words_have_room() {
 #[kani::proof]
 #[kani::stub(super::nearest, any_nearest_within)]
 fn bars_have_a_length() {
-    let metre = Metre {
-        notes: kani::any(),
-        unit: kani::any(),
-    };
-    let _ = (metre.note(), metre.bar());
+    let group = Group::new(kani::any(), kani::any());
+    let _ = (group.note(), group.length());
 }
 
 /// Of any point and any beat.
@@ -177,16 +176,13 @@ fn bars_have_a_length() {
 #[kani::unwind(4)]
 #[kani::stub(super::nearest, any_nearest_within)]
 fn beats_have_their_bars() {
-    let metre = Metre {
-        notes: kani::any(),
-        unit: kani::any(),
-    };
+    let notes: NonZeroU32 = kani::any();
     let point = MetrePoint {
         at: Beats(kani::any()),
-        metre,
+        metre: Some(Metre::of(notes, kani::any())),
     };
     let map = MetreMap::new(&[point]).expect("a map of one point");
     if let Some(position) = map.position_at(Beats(kani::any())) {
-        assert!((0..i64::from(metre.notes.get())).contains(&position.note));
+        assert!((0..i64::from(notes.get())).contains(&position.note));
     }
 }

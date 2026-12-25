@@ -168,7 +168,8 @@ Edges have four types. Edges of different types cannot be connected. Scenes come
 - **The type of a control is a value space.** The space decides the dimensions and what interpolation means.
   - Examples of spaces: a linear scalar; a logarithmic scalar (pitch goes by the logarithm of the frequency, so that one that moves at an even speed is a straight line there); decibels; discrete values (enumerations and Booleans, not interpolated but changing in steps); angles (from 359° to 1° through 0°, which interpolating components cannot do); positions in three dimensions; orientations (quaternions, interpolated by spherical linear interpolation).
   - A space has a set of permitted interpolations, from which each segment chooses. For positions in three dimensions, for instance, both a straight line and an orbit around the listener are legitimate intentions.
-  - Only edges of the same space can be connected. The unit of a number belongs to its space (hertz, seconds, beats, metres and so on), so that a time cannot drive a frequency by mistake, and screens can show it. Spaces are converted by explicit nodes.
+  - Only edges of the same space can be connected. The unit of a number belongs to its space (hertz, seconds, beats, metres and so on, or one of any other name), so that a time cannot drive a frequency by mistake, and screens can show it. Spaces are converted by explicit nodes.
+  - A choice can be connected where the input has all of its names among its own. An input that has one more name in a later version then still takes what it took before.
   - The shape of a segment is not limited to a straight line: curves (exponentials, powers and so on) can be held too. At the boundary with a third-party plugin, a segment is divided adaptively into a polyline and turned into points, keeping within a bound of the error measured in its space. The bound is a setting (principle 5).
 
 ### 3.2 Parameter inputs
@@ -178,6 +179,8 @@ Edges have four types. Edges of different types cannot be connected. Scenes come
 - **Continuous parameters:** those that may change from sample to sample (gain, cutoff frequency, Q and so on). They have control input ports, and lanes of the timeline or other nodes can move them.
 - **Structural parameters:** those whose change requires allocating memory again or changes the delay (the order of a filter, the length of an FIR, the length of an FFT, the factor of oversampling, the length of a lookahead and so on). They have no port and take constants alone. Changing one compiles the schedule again (§5). This is what makes good the premise of §3.5 that the values of delay compensation change only when the graph is edited.
   - Structural parameters are settings all the same, never hard-coded (principle 5). Changing one is recorded as an edit operation (§3.6).
+  - Besides a value of a space, one can be a list of numbers in columns (coefficients, or points that were measured), a curve that is drawn, a medium of the project (an impulse response), another thing of the project by its number (§3.9), or a text.
+- **Defaults stay as they are once a version is out.** With another default, earlier projects would sound different without a word.
 
 The inputs of continuous parameters follow these rules:
 
@@ -188,7 +191,7 @@ The inputs of continuous parameters follow these rules:
 ### 3.3 The timeline and the graph
 
 - Notes come from the timeline.
-- Each lane of the timeline corresponds one to one to a **source node** of the graph (a node that outputs notes or controls).
+- Each lane of the timeline corresponds one to one to a **source node** of the graph (a node that outputs notes, controls or audio). Lanes of marks (§4.4) have none, as nothing of them is heard.
   - A note lane is a source node that outputs notes. One lane can play several instruments, and event-processing nodes (an arpeggiator, transposition and so on) can be placed between.
   - A lane that enables a mixer's input is a control input of the mixer (its values Boolean, drawn as the ramps of §2.1). Such lanes are shown together, mixer by mixer.
   - An automation lane is a control edge into the input of a parameter.
@@ -258,7 +261,7 @@ MUTOS has a screen and functions for counterpoint.
 - A voice is drawn as a line that joins its notes. Voices are told apart by the kind of their line and by their names, not by colour alone (§8.8).
 - The intervals between notes that sound together are shown as numbers, and the motion of the voices (contrary, oblique, parallel) as signs.
 - Where a passage touches a rule, a mark stands there, and a sentence says what the matter is and why.
-- **Notes can carry their spelling.** An augmented fourth and a diminished fifth are equally wide on a keyboard, but counterpoint treats them differently, and the number of a MIDI note cannot tell them apart. The key and the mode are a lane of the timeline, as the tempo is, and spell the notes that carry no spelling.
+- **Notes can carry their spelling.** An augmented fourth and a diminished fifth are equally wide on a keyboard, but counterpoint treats them differently, and the number of a MIDI note cannot tell them apart. The key is data of the timeline, as the tempo is, and spells the notes that carry no spelling (§4.5).
 
 #### Making and improving voices
 
@@ -283,7 +286,7 @@ MUTOS has a screen and functions for counterpoint.
 
 ### 3.9 Numbers and names
 
-- **Everything that can be changed has a number:** nodes, the rows of mixers, the definitions of subgraphs, lanes, clips and notes. The numbers are integers of 64 bits, counted from 1 on for all of these together.
+- **Everything that can be changed has a number:** nodes, the rows of mixers, the definitions of subgraphs, lanes, clips, notes and marks, what lanes go by (§4.4), scales, and rows (§4.5). The numbers are integers of 64 bits, counted from 1 on for all of these together.
 - **A number is never given again,** even when what had it is deleted. Edit operations (§3.6), the recovery journal (§11.11) and people who work together (§8.9) name things by their numbers, and a number given twice would lead them to something else.
 - A lane of the timeline and its source node (§3.3) belong together one to one, and have the same number.
 - **Ports and parameters have short names of ASCII,** by which edges and files refer to them. Where a node has several alike, as a mixer has a level for every row, the number of the row goes with the name. An edge then stays with its row when the rows are put in another order.
@@ -295,7 +298,7 @@ MUTOS has a screen and functions for counterpoint.
   - A beat is a quarter note, whatever the metre.
   - The numerator and the denominator have 63 bits each. Sums, products and comparisons are exact as long as the result has room, and otherwise the nearest fraction that has. A thousand beats into a song, that lies within $`10^{-16}`$ of a beat.
 - They are turned into positions in samples through the tempo map, during playback and export.
-- Tempo and metre are data of the timeline too (principle 2).
+- Tempo and metre are data of the timeline too (principle 2). There are as many of each as the music needs, and each lane tells which it goes by (§4.4).
 
 ### 4.1 Two bases of time
 
@@ -308,6 +311,7 @@ MUTOS has a screen and functions for counterpoint.
   - **Beats by default:** when the tempo changes, the clip's start position moves with the beats, and its contents flow in seconds. The default suits making music.
   - **Seconds can be chosen:** the clip stays at its absolute time whatever the tempo. This serves work that follows a picture (sound effects and dialogue) in making films and animation.
   - The choice is held for each clip, and the default for new clips can be changed in the settings of the project, since media for music and for a picture can be mixed in one project.
+- **A lane can go by no tempo.** Each of its beats then lasts a second, so that notes and controls too can stay with a picture.
 
 ### 4.2 The tempo map
 
@@ -323,18 +327,224 @@ A tempo map is a list of points. A point has its beat, the tempo from there on i
 - **The value at the end of a segment is its own,** not that of the next point. After a ritardando, the old tempo can return at once.
 - **Ritardandi by the laws of motion** are such curves exactly (docs/ALGORITHMS.md §2.20). One slows evenly in time, as a body does under a constant force. Another slows as a body braked at a constant power, which is found in runners who come to a stop and in the final ritardandi of music alike.
 - **Two kinds of curves are refused,** as no seconds belong to them. By a curve that runs back in time, one beat would have several tempi. A curve that comes down to 0 would take for ever.
-- Beat 0 falls on second 0. Before the first point its tempo holds, and after the last point the tempo of that.
+- **A tempo tells on which second of the timeline its beat 0 falls,** so that music can begin where a picture has it. Before the first point its tempo holds, and after the last point the tempo of that.
 
 From beats to samples:
 
-- **Seconds are computed in double-double,** about 106 bits. They err by less than $`10^{-25}`$ of the time that the segments from beat 0 to there take (docs/ALGORITHMS.md §2.20).
+- **Seconds are computed in double-double,** about 106 bits. Counted from beat 0, they err by less than $`10^{-25}`$ of the time that the segments from there take (docs/ALGORITHMS.md §2.20).
 - **A place in the stream of samples is the nearest sample and the distance from it,** at most half a sample to either side. If it were the sample before and the distance behind that, the rounding of the seconds could move a place that lies on a sample to the one before.
 
 ### 4.3 Metre
 
-- The metre is a list of points too. A bar begins at each of them, whatever is left of the bar before. An upbeat is a bar in a metre of its length.
-- A metre is two whole numbers above 0: how many notes a bar has, and how many of these make a whole note. The second is not limited to powers of two: 5/12 is five of the eighths of triplets.
+The metre is a list of points too. A bar begins at each of them, whatever is left of the bar before. An upbeat is a bar in a metre of its length.
+
+**A metre is a list of groups of notes,** and no quotient of two numbers. A group has a number of notes, the number of these that make a whole note, a level, and a name if one wants.
+
+| Metre | Its groups |
+| --- | --- |
+| 3/4 | 3 quarter notes |
+| 7/8 by twos and threes | 2, 2 and 3 eighth notes |
+| Three quarters and a sixteenth | 3 quarter notes and 1 sixteenth note |
+| 5/12 | 5 of the eighth notes of triplets. The second number need not be a power of two |
+| A cycle of strokes, as in a tala or an usul | Its parts, with the names of the strokes |
+
+- **The level tells how much weight the beginning of a group has:** a bar has 0, a group 1, a group within it 2, and so on. The grid and the metronome can show and sound each level and each name in its own way.
+- **There may be no metre,** from a point on or throughout. All up to the next metre is then one bar.
 - The metre tells which bar and which note of it a beat is, for the display, the grid and the metronome. The time of a beat does not depend on it.
+
+### 4.4 What the lanes hold
+
+A lane holds one of four things. Beside that it has a name and the picture of its instrument (§8.8), and tells what it goes by.
+
+| Lane | What it holds | What its source node gives (§3.3) |
+| --- | --- | --- |
+| Notes | Notes, in one or more layers | Notes |
+| Control | Points with values of one space | Values of this space |
+| Audio | Clips, in one channel layout | Audio of this layout |
+| Marks | Things that are read and not heard: words, letters for rehearsals, sections, notes to oneself. Each has a place, a length, a sort and what it says | Nothing |
+
+#### What the lanes go by
+
+What a lane goes by is held in **guides,** as many as the music needs.
+
+| Guide | What it holds | What a lane goes by it for |
+| --- | --- | --- |
+| Tempo | A tempo map (§4.2) | When its beats fall |
+| Metre | Metres (§4.3) | Its bars |
+| Harmony | Notes above a root, each from its beat on (§4.5) | Its key, its scale, its chords, or something else to which a user gives a name |
+| Tuning | Tunings, each from its beat on (§4.5) | How high the names of its notes sound |
+| Signs | A table of accidentals (§4.5) | With which signs its notes are written |
+
+- **A lane tells for each of these which guide it goes by, or that it goes by none.** Where it does not tell, it goes by that of the whole timeline.
+- So one voice can hurry while another slows down, and one hand play in another key or another metre than the other.
+- A guide of notes above a root can serve several purposes at once, as where a lane takes the notes of its key for its scale.
+
+#### Controls
+
+A point of a control has its beat, the value from there on, and the way in which the value goes on to the next point. As in the tempo map (§4.2), a segment has a value at its end that is its own.
+
+| Way | For | Between the two points |
+| --- | --- | --- |
+| Held | All spaces | The value stays |
+| Straight | Numbers, levels, angles, positions, orientations | The value goes straight, as its space has it |
+| Curve | Numbers, levels, angles | A cubic Bézier curve with two handles, as for a tempo. An angle follows it as a number, so that a curve can lead round several times |
+| Swell | Levels | The amplitude goes evenly, or along a curve of amplitudes. So a sound can come from silence and go there |
+| Around the listener | Positions | The direction turns evenly, by the smallest turn, while the distance changes evenly |
+
+What is straight depends on the space:
+
+| Space | A straight way |
+| --- | --- |
+| Linear, decibels | Equal differences |
+| Logarithmic | Equal factors. A curve is drawn over the logarithms too |
+| Angle | The shorter way round. Of two ways of 180°, the one on which the angle grows |
+| Position | A straight line through the room |
+| Orientation | The smallest turn, at an even speed (spherical linear interpolation) |
+
+- Before the first point the control has the value of that, and after the last point the value of this.
+- **Ways that have no value in between are refused:** a curve that runs back in time, a straight way or a curve over decibels from silence or to it, as silence is at −∞ there, and a way around the listener that begins or ends at the listener or leads to the opposite side, where no turn is the smallest.
+- What lies between two points is computed to within the rounding of binary64 (docs/ALGORITHMS.md §2.21).
+
+#### Notes
+
+Notes have the meaning that MIDI 2.0 gives them (§11.4), and hold more than that has.
+
+| Part of a note | What it holds |
+| --- | --- |
+| Beginning, length | Fractions of beats, as a score has them |
+| When it is played | If it is not played as it is written: how much later or earlier it begins, and how long its key stays down, in beats or in seconds |
+| Pitch | A name in an octave, or a number of semitones; none where it has no definite one, as a clap |
+| Key or pad | The one that it presses, by a number or by a name such as `snare`. If it does not tell, the key that is nearest to its pitch |
+| Channel | A number from 0 on, with no last one |
+| Velocity, release velocity | Numbers from 0 to 1 |
+| Its own controls | How its pitch moves from where it begins, pressure, the controllers that MIDI 2.0 has for single notes, and others by their names, such as a parameter of an instrument. Each goes over beats or over seconds, from where the note is heard to begin |
+| Marks | Whatever else belongs to it, by names: a syllable, a bowing, a finger, a string and a fret, a stroke of a drum |
+| Rows | For which number of which row it stands (§4.5) |
+
+**What is written and what is played are apart.** A passage that swings is written straight, and what was recorded freely can be put in order for a score without losing how it was played.
+
+**A pitch is told by a name or by a number.**
+
+| | A name, such as C♯4 | A number, such as 60.774 |
+| --- | --- | --- |
+| How high it sounds | As the tuning of its lane has it (§4.5) | Just as high: 69 is 440 Hz, and 1 is a semitone, of which an octave has twelve equal ones |
+| When the tuning changes | It goes with the tuning | It stays |
+| How it is written | As it tells | As the note tells, or else as the key has it (§4.5) |
+
+- **A note can have any pitch.** Numbers are binary64, so that quarter tones, just intonation and any division of the octave can be told by them, and the 32 bits that a pitch has in MIDI 2.0 are kept as they are.
+- The way of the pitch within a note is told in semitones too, and sounds the same whatever range of pitch bend an instrument is set to.
+
+**The spelling tells how a note is written:** a letter, by how many semitones its sign raises it, and, if one wants, which sign that is (§4.5).
+
+- What is written and what sounds can differ, as a sharp is no semitone in every tuning. With 31 equal steps to the octave and C at 60, C♯ lies at 60.774: it is written as C♯, and shown as 22.6 cents lower than that.
+- A note that tells its height by a number does not tell the octave of its spelling. This is the one in which what is written lies nearest to the pitch: at 60, B♯ is of the third octave, and C of the fourth.
+
+**Velocities and controllers of MIDI are binary64 numbers from 0 to 1,** so that no step of the processing rounds them to 16 or 32 bits.
+
+- The integer $`n`$ of $`b`$ bits is $`n/2^b`$ up to the middle, $`2^{b-1}`$, and $`(n-1)/(2^b-2)`$ above it. This is what the standard's own rule for taking an integer to more bits (Min-Center-Max Scaling) comes to when it never ends. The least integer, the middle and the greatest are 0, 1/2 and 1 with any number of bits, and every integer comes back.
+- Registered controllers up to index 31, such as the range of the pitch bend, and the pitch that MIDI 2.0 has as a controller of single notes are numbers of a fixed point. They are $`n/2^b`$ throughout.
+- The handles of a controller's curve lie from 0 to 1 as well. The curve then never leaves this range.
+- The controllers of whole channels, such as the sustain pedal, lie beside the notes in the same layer.
+
+#### Takes
+
+| | Lane of notes | Clip of audio |
+| --- | --- | --- |
+| Where the takes lie | In layers of the lane | In the clip |
+| Where another take begins to be heard | At a beat | At a second of the clip |
+| What happens there | Each note sounds to its own end, by the take that was heard where it began. The controllers have the values of the new take from there on | The takes go over into one another by a crossfade, half of it before the place and half behind |
+
+- Notes follow the beats, and their takes do so too. The place at which one take of audio follows another stays at the same sound, whatever the tempo.
+- Where nothing is chosen, the oldest take is heard.
+
+#### Clips of audio
+
+| Part of a clip | What it holds |
+| --- | --- |
+| Place | A beat or a second of the timeline (§4.1), and the second of the clip that falls there |
+| Part that is heard | From one second of the clip to another |
+| Takes | For each, the medium by its hash, the channels of it that are taken, the part of it, and where in the clip that lies |
+| Level | Decibels, and points over the seconds of the clip that raise or lower it, such as those that make each word of a song as loud |
+| Fades in and out | A length in seconds, and a shape: straight, of equal power, or a curve |
+| Values for lanes of controls | Points over the seconds of the clip, such as the positions of ADM's objects (§11.6) |
+
+- **Any second of a clip can be the one that stands at its place,** not its beginning alone. A breath may come before a sung note: with the second of the note at the beat, the note stays on the beat when the tempo changes, and the breath comes as long before it as it did.
+- The seconds of a clip, those of its takes and fades among them, count what is heard.
+- Clips that lie over one another are summed. A crossfade between two clips is the fade out of the one over the fade in of the other.
+- **Values that come with a clip take the place of the lane's own** while the clip is heard. Where two clips have some for the same lane, those of the clip that began last count.
+
+### 4.5 Scales, keys, chords, tunings and rows
+
+**A scale, a key, a chord and a tuning are all notes above a root, and have one form.** They are data, and no entries of a closed list. Users add their own, and a project holds the notes themselves and not a name alone.
+
+| Part | What it holds |
+| --- | --- |
+| Name | What it is called |
+| Notes | For each, how many semitones it lies above the root, which may be any number. If one wants, how it is written, as a letter so many letters above that of the root and by how much it is altered there, and what it is called, such as Sa or nem |
+| Notes going down | Where they are others than those going up, or in another order |
+| Period | After how many semitones all of it repeats: 12 for an octave, or another number, or none |
+
+So a scale can have twelve equal steps, repeat at the octave, and be the same in both directions, but need not. In many maqamat the notes of the next octave are others ([Abu Shumays 2013](https://doi.org/10.1525/mts.2013.35.2.235)), the tunings of gamelans differ from one to the next ([Alves](https://pages.hmc.edu/alves/laras.html)), and some scales repeat at the twelfth.
+
+**The form serves for four purposes, of which one alone changes the sound.**
+
+| Purpose | What it decides | For instance |
+| --- | --- | --- |
+| Key | The signature, and how notes are written that do not tell it | C minor |
+| Scale | Which notes are taken: those that a keyboard marks, and by whose steps a melody is moved | The altered scale over a chord of G7 |
+| Chord | Which notes sound together, with the lowest one if that is not the root | C over E |
+| Tuning | How high the names of notes sound | Pure thirds, with A at 415 Hz |
+
+- The key and the scale are apart, as a scale such as the altered one mostly belongs to one chord alone. If it were the key, the signature and the spelling would change just there.
+- **Each of them can be none,** from a beat on or throughout.
+
+#### How notes are written
+
+A note that does not tell its spelling gets it from the key in which it begins, and is written as it sounds:
+
+- It has the letter of the note that lies nearest to it, among those of the key and those of the harmonic chromatic scale. What its pitch has beyond this note belongs to its sign.
+- The harmonic chromatic scale has beside the major scale the minor second, the minor third, the augmented fourth, the minor sixth and the minor seventh above the root. On C these are D♭, E♭, F♯, A♭ and B♭. Where the key has a note of its own as high as one of the twelve, that one counts.
+- A quarter tone can lie halfway between two of these notes. It takes the letter that it alters less, or else the lower one. In C major the one above C is C raised by a quarter tone, and the one below E is E lowered by one.
+- Where a piece has no key, it has no signature, and its notes are written as in C major.
+
+#### Signs
+
+**Several signs can alter a note by as much.** A flat turned round, a flat with a stroke and a koron all lower a note by a quarter tone, in different traditions.
+
+- A table of signs has for each its name, by how many semitones it raises a note, and what is drawn. The names of what is drawn are those of [SMuFL](https://www.w3.org/2021/03/smufl14/), the layout that fonts for music have in common.
+- MUTOS has tables for the usual signs, for quarter tones by flats turned round and by arrows, for Arabic, Persian and Turkish music, and for commas. Users add their own signs and tables.
+- A note that does not tell its sign gets the first one of the table that alters it by as much.
+
+#### Tunings
+
+A tuning has a scale, its root, and one note whose frequency is told, such as A in the fourth octave at 440 Hz.
+
+- Its scale has as many notes as the piece needs names, such as 21 for the seven letters, each without a sign, with a sharp and with a flat. C♯ and D♭ can then differ.
+- For a sign that the tuning does not have on a letter, the note with the nearest sign counts, and equal semitones tell what the two signs differ by.
+- Without a tuning, an octave has twelve equal semitones, and A has 440 Hz.
+- Heights are computed in double-double (docs/ALGORITHMS.md §2.22).
+
+#### Rows
+
+**Music without a key can have an order of its own.** A row puts the notes of a scale into an order, as twelve-tone technique does.
+
+| Part | What it holds |
+| --- | --- |
+| Row | The scale whose notes it orders, and their numbers one after the other. It may leave some out, and have others more than once |
+| Statement | A row in one of its forms, at one place of the music. Each note tells for which number of which statement it stands |
+
+A form multiplies the numbers of the row and adds to them, counted round, and tells where the row begins and which way it is read:
+
+| Form | Multiplied by | Read |
+| --- | --- | --- |
+| Transposition | 1 | From the beginning |
+| Inversion | −1 | From the beginning |
+| Retrograde | 1 | From the end |
+| Retrograde inversion | −1 | From the end |
+| Fourths and fifths for semitones | 5, 7 | Either way |
+
+- **A row need not have twelve notes, nor any notes.** It can order the 24 quarter tones, the five notes of a slendro, and just as well a list of lengths, levels or ways to play.
+- As each note tells its place, a screen can show which form it belongs to, and whether it is the note that the form asks for.
 
 ## 5. Real-time processing
 
@@ -614,7 +824,7 @@ The time at the level that each processor takes, where that at `avx2` is 1 (less
 | Work | Zen 5 | Granite Rapids | Emerald Rapids | Zen 4 | Ice Lake | Zen 3 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Level | `avx512` | `avx512-intel` | `avx512-intel` | `avx512-halves` | `avx512vl` | `avx2-zen3` |
-| Windowed halfband of 159 taps, decimating by 2 | 0.54 | 0.58 | 0.53 | 0.96 | 1.00 | 1.00 |
+| Edge of 1579 taps (ALGORITHMS §2.1), decimating by 2 | 0.50 | 0.54 | 0.50 | 0.97 | 1.00 | 1.00 |
 | IIR filter, 8 sections, 2 signals | 0.53 | 0.64 | 0.64 | 0.90 | 0.97 | 1.00 |
 | Complex Fourier transform, 1024 numbers | 0.70 | 0.78 | 0.77 | 0.92 | 0.97 | 0.98 |
 | Real Fourier transform, 1024 numbers | 0.62 | 0.73 | 0.72 | 0.92 | 0.96 | 0.99 |
@@ -651,7 +861,7 @@ Real transforms of 256, 480 and 1024 numbers then take from 0.89 to 0.96 of the 
 
 | Time on Ice Lake (`avx2` is 1) | 512 bits (`avx512`) | 256 bits (`avx512vl`) |
 | --- | --- | --- |
-| Windowed halfband of 159 taps, decimating by 2 | 0.83 | 1.00 |
+| Edge of 1579 taps, decimating by 2 | 0.75 | 1.00 |
 | IIR filter, 8 sections, 2 signals | 0.81 | 0.97 |
 | In a chain | 1.05 | 0.97 |
 
@@ -1758,8 +1968,8 @@ project.mutos/
 - The timeline has a format of its own. The Standard MIDI File (SMF) is not used for saving, as it cannot represent the following.
   - Rational times (§4). The times of SMF are integer ticks, at a resolution per quarter note.
   - Control lanes with value spaces (§3.1). Meta events could extend it, but other tools would not interpret them.
-- Times are rational numbers. The contents of events such as notes take the meaning of MIDI 2.0's UMP (Universal MIDI Packet) as it is, so that the expressiveness of MIDI 2.0, such as velocities of 16 bits and per-note controllers, is kept.
-- What MIDI does not have is added to it: the spelling of a note (optional), and the lanes of the key and the mode (§3.7). Clips that lie over one another at one place can form a set of takes (§3.8).
+- Times are rational numbers. The contents of events such as notes take the meaning of MIDI 2.0's UMP (Universal MIDI Packet) as it is, so that the expressiveness of MIDI 2.0, such as per-note controllers, is kept. Their numbers are binary64, which has every value of MIDI 2.0 and what lies between (§4.4).
+- What MIDI does not have is added to it: names of notes with any sign, marks, and when a note is played otherwise than it is written (§4.4); keys, scales, tunings and rows (§4.5). Clips that lie over one another at one place can form a set of takes (§3.8).
 - SMF and MIDI 2.0's clip files are supported in import and export.
 
 ### 11.5 Hashes and robustness

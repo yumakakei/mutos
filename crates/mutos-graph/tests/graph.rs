@@ -15,7 +15,7 @@ use mutos_graph::{
     Checked, Constant, Definition, Domain, Entrance, Feed, Graph, Id, Kind, Layout, Network, Node, Output, Parameter,
     Problem, Refusal, Setting, Sink, Slot, Source, Table, Type, Value, What,
 };
-use properties::kinds::{TestKinds, layout, name, number, row, slot};
+use properties::kinds::{TestKinds, layout, more_choices, name, number, row, slot, spaces};
 
 fn id(number: u64) -> Id {
     Id::new(number).expect("a number above 0")
@@ -155,6 +155,22 @@ fn a_mixer_takes_mono_and_stereo_and_a_sum_one_of_them() {
 }
 
 #[test]
+fn a_port_takes_choices_that_are_among_its_own() {
+    // An oscillator that gives one of two choices, into an adder of the same with one more, and the other way round.
+    let (few, more) = (spaces()[4].clone(), more_choices());
+    for (gives, takes, right) in [(&few, &more, true), (&more, &few, false), (&more, &more, true)] {
+        let mut graph = Graph::default();
+        let network = &mut graph.network;
+        for (number, kind, space) in [(1, "lfo", gives), (2, "add", takes)] {
+            let node = node(network, number, Kind::BuiltIn(name(kind)));
+            set(node, "space", Constant::Space(space.clone()));
+        }
+        edge(network, "1.out", "2.a");
+        assert_eq!(graph.check(&TestKinds).is_ok(), right, "{gives:?} into {takes:?}");
+    }
+}
+
+#[test]
 fn ports_take_their_type_and_no_other() {
     let mut graph = Graph::default();
     let network = &mut graph.network;
@@ -170,7 +186,7 @@ fn ports_take_their_type_and_no_other() {
             other => panic!("{other:?}"),
         })
         .collect();
-    let [decibels, hertz] = [0, 1].map(|at| Type::Control(properties::kinds::spaces()[at].clone()));
+    let [decibels, hertz] = [0, 1].map(|at| Type::Control(spaces()[at].clone()));
     assert_eq!(
         types,
         [(decibels, hertz), (Type::Audio, Type::Notes)],
@@ -470,7 +486,7 @@ fn a_control_input_has_the_value_nearest_to_it() {
     built_in(&mut inside, 11, "gain");
     edge(&mut inside, "level", "11.level");
     edge(&mut inside, "level", "same");
-    let decibels = properties::kinds::spaces()[0].clone();
+    let decibels = spaces()[0].clone();
     let level = Entrance::Control {
         space: decibels.clone(),
         default: number(-6.0),

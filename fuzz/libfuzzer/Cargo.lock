@@ -99,6 +99,7 @@ version = "0.1.0"
 name = "mutos-timeline"
 version = "0.1.0"
 dependencies = [
+ "mutos-graph",
  "mutos-math",
 ]
 

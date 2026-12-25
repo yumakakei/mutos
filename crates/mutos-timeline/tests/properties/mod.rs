@@ -7,18 +7,20 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! What the fractions and the maps of the timeline keep, whatever they are given, for the tests, which draw bytes, and for
-//! the fuzz target, which is given any: fractions of any two integers, metres of any numbers at any beats, and tempo maps
-//! of any points, among them tempi and handles of any bits.
+//! the fuzz targets, which are given any: fractions of any two integers, metres of any numbers at any beats, and tempo maps
+//! of any points, among them tempi and handles of any bits. What the lanes keep is told in [`lanes`].
 
-#![allow(dead_code, reason = "the fuzz target and each file of tests take what they need")]
+#![allow(dead_code, reason = "the fuzz targets and each file of tests take what they need")]
 
 pub mod course;
+pub mod lanes;
+pub mod values;
 
 use std::num::NonZeroU32;
 
 use mutos_math::dd::DoubleDouble;
 use mutos_timeline::{
-    Beats, Handle, MapError, Metre, MetreMap, MetrePoint, Rational, SamplePosition, Seconds, Shape, TempoMap,
+    Beats, Group, Handle, MapError, Metre, MetreMap, MetrePoint, Rational, SamplePosition, Seconds, Shape, TempoMap,
     TempoPoint,
 };
 
@@ -86,6 +88,36 @@ impl Input<'_> {
         }
     }
 
+    fn count(&mut self) -> NonZeroU32 {
+        let number = if self.byte().is_multiple_of(4) {
+            u32::from_le_bytes(self.take())
+        } else {
+            self.byte().into()
+        };
+        NonZeroU32::new(number).unwrap_or(NonZeroU32::MIN)
+    }
+
+    /// A metre of one group or of a few, or none.
+    fn metre(&mut self) -> Option<Metre> {
+        let (notes, unit) = (self.count(), self.count());
+        let more = self.byte() % 8;
+        if more == 7 {
+            return None;
+        }
+        let mut groups = vec![Group::new(notes, unit)];
+        for level in 0..more.saturating_sub(3) {
+            let unit = if self.byte() < 192 { unit } else { self.count() };
+            let name = (level == 1).then(|| "tek".to_owned());
+            groups.push(Group {
+                level: level.into(),
+                name,
+                ..Group::new(self.count(), unit)
+            });
+        }
+        // Where no fraction holds the sum, the first group alone.
+        Some(Metre::new(groups).unwrap_or_else(|| Metre::of(notes, unit)))
+    }
+
     /// The beats of up to eight points: in order, one some way after the other, or of any fractions.
     fn beats(&mut self) -> Vec<Beats> {
         let (count, ordered) = (self.byte() % 9, !self.byte().is_multiple_of(8));
@@ -105,7 +137,7 @@ impl Input<'_> {
     }
 }
 
-/// The property that the fuzz target holds: the first byte chooses among the three below, and the rest is their input.
+/// The property that the fuzz target `tempo` holds: the first byte chooses among the three below, and the rest is their input.
 pub fn timeline(bytes: &[u8]) {
     let mut input = Input(bytes);
     match input.byte() % 4 {
@@ -213,31 +245,19 @@ fn near_sample(samples: DoubleDouble, SamplePosition { index, offset }: SamplePo
     );
 }
 
-/// Metres of any numbers from any beats on, and the bars of any beats.
+/// Metres of any groups from any beats on, or none, and the bars of any beats.
 fn metres(input: &mut Input<'_>) {
-    let number = |input: &mut Input<'_>| {
-        let number = if input.byte().is_multiple_of(4) {
-            u32::from_le_bytes(input.take())
-        } else {
-            input.byte().into()
-        };
-        NonZeroU32::new(number).unwrap_or(NonZeroU32::MIN)
-    };
     let points: Vec<MetrePoint> = input
         .beats()
         .into_iter()
         .map(|at| {
-            let metre = Metre {
-                notes: number(input),
-                unit: number(input),
-            };
+            let metre = input.metre();
             MetrePoint { at, metre }
         })
         .collect();
     let disorder = points.windows(2).position(|pair| pair[1].at <= pair[0].at);
     let map = match MetreMap::new(&points) {
         Ok(map) => map,
-        Err(MapError::Empty) => return assert_eq!(points.len(), 0),
         Err(MapError::Order(point)) => return assert_eq!(disorder, Some(point - 1)),
         Err(MapError::Bars(point)) => {
             let way = points[point].at.0.minus(points[0].at.0).hi;
@@ -251,31 +271,70 @@ fn metres(input: &mut Input<'_>) {
     beats.extend((0..8).map(|_| Beats(input.fraction())));
     beats.sort();
     for beat in beats {
-        let metre = map.metre_at(beat);
-        let from = points.iter().rev().find(|point| point.at <= beat).unwrap_or(&points[0]);
-        assert_eq!(metre, from.metre);
+        let from = points.iter().rev().find(|point| point.at <= beat).or(points.first());
+        let (start, metre) = from.map_or((Beats::ZERO, None), |from| (from.at, from.metre.as_ref()));
+        assert_eq!(map.metre_at(beat), metre);
         let Some(position) = map.position_at(beat) else {
-            // Of the shortest notes, whole notes over 2³² − 1, less than 2³¹ make up a beat.
+            // Of the shortest notes, whole notes over 2³² − 1, less than 2³¹ make up a beat. Bars count from the first point.
             let way = beat.0.minus(points[0].at.0).hi.abs();
             assert!(way > 2.0_f64.powi(31), "no bar for {beat:?} in {points:?}");
             continue;
         };
-        assert!((0..i64::from(metre.notes.get())).contains(&position.note));
-        assert!(Beats::ZERO <= position.rest && position.rest <= metre.note());
+        // Distances with room for all their digits lead back exactly.
+        let simple = |x: Beats| x.0.denominator() < 1 << 15 && x.0.numerator().abs() < 1 << 30;
+        let mut is_simple = simple(beat) && simple(start);
+        if let Some(metre) = metre {
+            is_simple &= metre.groups().iter().all(|group| group.unit.get() < 1 << 15) && metre.groups().len() < 3;
+            in_a_bar(metre, position.note, position.rest);
+        } else {
+            assert_eq!(
+                (position.note, Some(position.rest)),
+                (0, beat.checked_sub(start)),
+                "all is one bar"
+            );
+        }
         assert!(
             last <= Some((position.bar, position.note)),
             "{beat:?} lies in an earlier bar"
         );
         last = Some((position.bar, position.note));
-        // Distances with room for all their digits lead back exactly.
-        let simple = |x: Beats| x.0.denominator() < 1 << 15 && x.0.numerator().abs() < 1 << 30;
-        if simple(beat) && simple(from.at) && metre.unit.get() < 1 << 15 {
+        if is_simple {
             assert_eq!(map.beat_of(position), Some(beat), "{position:?} in {metre:?}");
         }
-        if from.at == beat {
+        if start == beat {
             assert_eq!((position.note, position.rest), (0, Beats::ZERO), "a metre begins a bar");
         }
     }
+}
+
+/// A note of a metre, and what lies behind it, are those of a bar, whose groups are gone through one after the other.
+fn in_a_bar(metre: &Metre, note: i64, rest: Beats) {
+    let mut first = 0;
+    let mut length = Rational::ZERO;
+    let mut found = None;
+    for (at, group) in metre.groups().iter().enumerate() {
+        let notes = i64::from(group.notes.get());
+        if (first..first + notes).contains(&note) {
+            assert_eq!(metre.group_of(note), (at, note - first));
+            let level = match (note, note - first) {
+                (0, _) => Some(0),
+                (_, 0) => Some(group.level),
+                _ => None,
+            };
+            assert_eq!(metre.level_of(note), level);
+            found = Some(group);
+        }
+        first += notes;
+        length = length.checked_add(group.length().0).expect("the sum of a metre");
+    }
+    let group = found.unwrap_or_else(|| panic!("no note {note} in {metre:?}"));
+    assert!(Beats::ZERO <= rest && rest <= group.note());
+    assert_eq!(metre.bar(), Beats(length));
+    let beyond = metre.groups().len() - 1;
+    assert_eq!(
+        metre.group_of(first),
+        (beyond, metre.groups()[beyond].notes.get().into())
+    );
 }
 
 /// Tempo maps of any points, and any beats and seconds in them.

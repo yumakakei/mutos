@@ -18,6 +18,9 @@ use std::hash::{Hash, Hasher};
 pub struct Real(f64);
 
 impl Real {
+    /// 0.
+    pub const ZERO: Self = Self(0.0);
+
     /// The number of a binary64; none for NaN.
     #[must_use]
     pub fn new(x: f64) -> Option<Self> {

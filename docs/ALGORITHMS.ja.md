@@ -44,6 +44,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 - 変換の比が 2 のべき乗のときは，**2 倍ずつ変換する段を重ねたフィルター**で行う．オーバーサンプリングの多くは，この場合に当たる．
 - **基本のレートに接する段 1 は，エッジとする．** そのレートのナイキスト周波数から上をすべて止める，線形位相の FIR フィルターである．
+  - 段の中で，最も時間がかかる．帯域の 98 % を通し，120 dB で止める 1579 タップのエッジは，測定したプロセッサー（DESIGN §7.3）で，基本のレートの 512 サンプル（48 kHz で 10.7 ms）あたり，間引きと補間のそれぞれに 24〜131 マイクロ秒かかる．
 - **その上の段は，ハーフバンドとする．** 係数の数が半分で済む．FIR のハーフバンド（線形位相）と，IIR のハーフバンド（低遅延，軽量）を選べる（原則 5）．
   - 既定は，クリップの読み込みとデバイス出力では FIR とする．ノードの内部では，音そのものをオーバーサンプリングするところは FIR，検出だけのところと低遅延のモニターは IIR とする（NODES §1.3）．
   - 測定したどのプロセッサー（DESIGN §7.3）でも，1 つのハーフバンドが 512 サンプルにかける時間は，どちらの形でも 4 マイクロ秒に満たないので，速さではなく，位相と遅延で決める．
@@ -739,6 +740,55 @@ Friberg と Sundberg（1999）は，走者が止まるときと，曲の終わ�
 - **証明：** すべての分数とすべての double-double について，ここまでの計算があふれもパニックもしないことを，Kani で証明している（DESIGN §13.4）．最も近い分数を探す 1 歩だけは，桁が多いとソルバーに時間がかかりすぎるので，上限が 8 bit の場合を証明し，その先はテストで確かめる．
 - **テスト**では，秒，拍，テンポの誤差が，ここで約束する範囲に収まることを確かめる．61 個のマップでは，mpmath で計算した閉じた式と比べる．乱数とファズで作る任意のマップでは，別の積分と比べる．この積分は，被積分関数の Taylor 級数を使い，級数が残すものと丸めを合わせた自分の誤差を，どの曲線についても抑える．
 
+### 2.21 制御の 2 つの点の間の値
+
+制御（DESIGN §4.4）は点で値を持ち，2 つの点の間の値は，変わり方の定義から計算する．$`u`$ は，区間のうち過ぎた割合（0〜1）である．
+
+| 変わり方 | 値 |
+| --- | --- |
+| 線形の空間での直線 | $`(1 - u)\,a + u\,b`$ |
+| 対数の空間での直線 | $`2^{(1 - u)\,\log_2\,a + u\,\log_2\,b}`$ |
+| 角度の直線 | $`a + u\,d`$．$`d`$ は，差 $`b - a`$ から整数回の回転を除いて，−180° より大きく 180° 以下にしたもの |
+| 曲線 | $`x(t) = u`$ となる $`t`$ での $`y(t)`$．対数の上では $`2^{y(t)}`$（§2.20） |
+| スウェル | $`20\,\log_{10}\,m`$．振幅 $`m`$ は $`(1 - u)\,10^{a/20} + u\,10^{b/20}`$，または振幅の曲線の上の値 |
+| 聴取者の周り | 回転を割合 $`u`$ だけ進めた方向の，距離 $`(1 - u)\,\Vert a\Vert + u\,\Vert b\Vert`$ の位置 |
+| 向きの直線 | $`a`$ から，$`b`$ と $`-b`$ の近いほうへの回転を，割合 $`u`$ だけ進めたクォータニオン（Shoemake 1985） |
+
+**回転は，二等分を繰り返して求める．** 長さ 1 の 2 つの方向 $`p`$ と $`q`$ のちょうど中間は，$`(p + q)/\Vert p + q\Vert`$ である．36 回の二等分の後に残る回転は十分に短いので，直線と弧の差は丸め誤差より小さい．よく使われる $`\sin((1 - u)\,\omega)/\sin\,\omega`$ と $`\sin(u\,\omega)/\sin\,\omega`$ の式では，先に角度 $`\omega`$ を求める必要があり，角度が小さいときは，ほぼ 0 の数で割ることになる．
+
+**スウェルは，最も大きいレベルを基準にして計算する．** レベルがどれだけ大きくても小さくても，振幅が 1 を超えない．無音の近くでは振幅が小さいので，同じ誤差でもデシベルでは大きくなる．そのため，誤差の上界は振幅について定める．
+
+計算はすべて double-double で行う．あらかじめ数を 2 の冪で割っておくので，binary64 の最大の数から最小の数まで，途中でオーバーフローしない．
+
+| 対象 | 正確な値との差の上界 |
+| --- | --- |
+| 数，レベル，角度と，直線上の位置の各軸 | 最後の桁の半分と，間に挟む値のうち最大のものの $`2^{-88}`$ 倍の和 |
+| 曲線の上の同じもの | 区間の $`2^{-100}`$ 以内のずれの場所での値と，上と同じ差 |
+| スウェルのレベル | 正確な振幅との差が最大の振幅の $`2^{-98}`$ 倍以内の振幅のレベルと，上と同じ差 |
+| 聴取者の周りの位置，向き | 大きさの $`2^{-52}`$ 倍 |
+
+- 2 つの方向の和の長さが $`2^{-45}`$ より短い回転は拒む．どの平面の上で回るかが，丸め誤差で決まってしまうためである．
+- テストでは，mpmath の 400 bit の計算による 852 個の値で，この上界を確かめる．binary64 の両端の値も含む．
+
+### 2.22 音名と高さ，音列
+
+**音律の中での音名の高さ**（DESIGN §4.5）は，その音名の音のうち，記号が最も近い音階の音から求める．
+
+```math
+h = 69 + 12\,\log_2\,\frac{f}{440} + (s + k\,P + \delta) - (s_0 + k_0\,P + \delta_0)
+```
+
+- $`s`$ はその音の根音からの高さ，$`k`$ は周期 $`P`$ いくつ分だけ上か，$`\delta`$ は音名の記号の量とその音の記号の量の差である．
+- $`s_0`$，$`k_0`$，$`\delta_0`$ は，基準の音についての同じ値である．$`f`$ は，その周波数である．
+
+和は double-double で計算する．結果の誤差は，これらの数（69 を含む）の大きさの和の $`2^{-97}`$ 倍以内である．テストでは，340 個の高さを mpmath と比べる．5 度を重ねた音律，小さい整数比の音律，オクターブを 53 のコンマに分ける音律，オクターブのない鐘のほか，binary64 の両端の周波数と，32 bit の両端のオクターブも含む．
+
+**高さは，最も近い音の音名で書く．** 調の音と，和声的半音階の音から選ぶ（DESIGN §4.5）．同じ近さの音が 2 つあれば，音名の変化が小さいほうとし，それも同じなら低いほうとする．記号の量は，そのオクターブの音名の音からの差で，最後の桁の半分以内の誤差で求まる．
+
+**五度の列**（Meredith 2007）は，… B♭ F C G D A E B F♯ … と，右へ 1 つ進むごとに 5 度ずつ上がる列である．長調の 12 個の音は，その上で隣り合い，根音の短 2 度上（根音から左へ 5 つ目）から増 4 度上まで並ぶ．どれも，調から遠くない音になる．5 度が減 5 度になるロクリア旋法では，もう 1 つ左に並ぶ．
+
+**音列の形**は，それぞれの番号 $`x`$ を，$`t\,x + p`$ を音の数 $`n`$ で割った余りに変え，別の場所から読むか，後ろから読む．十二音の音列を分類するときの操作（Buongiorno Nardelli 2020）を，任意の $`n`$ に広げたものである．$`t`$ と $`n`$ に公約数がなければ，違う音が同じ音になることはない．12 音では，1，5，7，−1 がこれに当たる．
+
 ## 3. 文献
 
 プランと実行：
@@ -860,6 +910,17 @@ IIR フィルター：
 - A. Friberg, J. Sundberg, "Does Music Performance Allude to Locomotion? A Model of Final Ritardandi Derived from Measurements of Stopping Runners," *Journal of the Acoustical Society of America*, 105(3), 1469–1484, 1999. https://doi.org/10.1121/1.426687
 - L. N. Trefethen, "Is Gauss Quadrature Better than Clenshaw–Curtis?," *SIAM Review*, 50(1), 67–87, 2008. https://doi.org/10.1137/060659831
 - *NIST Digital Library of Mathematical Functions*: §1.12 (continued fractions). https://dlmf.nist.gov/1.12
+
+制御，綴り，音階：
+
+- K. Shoemake, "Animating Rotation with Quaternion Curves," *ACM SIGGRAPH Computer Graphics*, 19(3), 245–254, 1985. https://doi.org/10.1145/325165.325242
+- D. Meredith, "Optimizing Chew and Chen's Pitch-Spelling Algorithm," *Computer Music Journal*, 31(2), 54–72, 2007. https://research.gold.ac.uk/id/eprint/1006
+- S. Abu Shumays, "Maqam Analysis: A Primer," *Music Theory Spectrum*, 35(2), 235–255, 2013. https://doi.org/10.1525/mts.2013.35.2.235
+- B. Alves, "Graphic Representation of Some Gamelan Tunings." https://pages.hmc.edu/alves/laras.html
+- W3C Music Notation Community Group, "Standard Music Font Layout (SMuFL)," version 1.4, 2021. https://www.w3.org/2021/03/smufl14/
+- M. Buongiorno Nardelli, "The Hitchhiker's Guide to the All-Interval 12-Tone Rows," 2020. https://arxiv.org/abs/2006.05007
+- MIDI Association, AMEI, "Universal MIDI Packet (UMP) Format and MIDI 2.0 Protocol," M2-104-UM. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-104-UM_v1-1-1_UMP_and_MIDI_2-0_Protocol_Specification.pdf
+- MIDI Association, AMEI, "MIDI 2.0 Bit Scaling and Resolution," M2-115-U, version 1.0.1, 2023. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-115-U_v1-0-1_MIDI_2-0_Bit_Scaling_and_Resolution.pdf
 
 立体音響：
 

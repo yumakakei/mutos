@@ -273,8 +273,8 @@ Some methods in common use err by about as much as the signal itself over a wide
 
 ### 2.11 Notes
 
-- **Transposition** by semitones, and by cents through the pitch of each note in MIDI 2.0.
-- **The velocity curve** maps velocities by any curve, with the 16 bits of MIDI 2.0.
+- **Transposition** by any number of semitones, whole or not (DESIGN §4.4).
+- **The velocity curve** maps velocities by any curve, and keeps them as binary64 numbers.
 - **Splitting and selecting:** only notes in a range of pitch, of velocity and of channels pass. Two such nodes split a keyboard.
 - **Joining** makes one stream of several, as an input port takes one edge (DESIGN §3.1). What becomes of a note that two of them hold at once is a setting.
 

@@ -19,16 +19,9 @@ use std::fmt;
 
 use mutos_math::dd::DoubleDouble;
 
+use crate::Handle;
+use crate::bezier::{Across, ONE, Place, ZERO, below, halves, power, zero_between};
 use crate::nodes::NODES;
-
-/// A handle of a curve.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Handle {
-    /// Where it stands, as a part of the segment: 0 at its first point, 1 at the next.
-    pub at: f64,
-    /// Its value.
-    pub value: f64,
-}
 
 /// How a value goes from one point to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,7 +81,7 @@ impl Shape {
 }
 
 /// What keeps a shape from being the course of a tempo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fault {
     /// A number of it is not finite, or a tempo is not above 0, or one is beyond 2⁻⁴⁰⁰ and 2⁴⁰⁰, between which the
     /// arithmetic keeps its digits.
@@ -112,14 +105,6 @@ impl fmt::Display for Fault {
     }
 }
 
-const ZERO: DoubleDouble = DoubleDouble::from_f64(0.0);
-const ONE: DoubleDouble = DoubleDouble::from_f64(1.0);
-
-/// 2ᵏ for k from −1022 to 1023, for constants.
-const fn power(k: i64) -> f64 {
-    f64::from_bits((1023 + k).unsigned_abs() << 52)
-}
-
 /// The largest value of a tempo, and one over the smallest. A straight line from the one to the other has doubled its tempo
 /// after 2⁻⁸⁰⁰ of its way, a number whose 106 digits lie above binary64's subnormal numbers.
 const LARGEST: f64 = power(400);
@@ -127,51 +112,13 @@ const LARGEST: f64 = power(400);
 /// A tempo below this part of the terms that it is the sum of has too few digits left.
 const LOST: f64 = power(-64);
 
-/// A place on a curve: its parameter t, and 1 − t, which keeps its digits near the end of the curve as t does near the
-/// beginning.
-#[derive(Clone, Copy)]
-struct Place {
-    t: DoubleDouble,
-    rest: DoubleDouble,
-}
-
-impl Place {
-    fn new(t: DoubleDouble) -> Self {
-        Self { t, rest: ONE - t }
-    }
-}
-
-/// x′(t)/3 = a(1 − t)² + 2b(1 − t)t + ct² of a curve that does not run back, in a form without a term below 0.
-#[derive(Clone, Copy, Debug)]
-enum Speed {
-    /// The three terms, where b is not below 0.
-    Terms([DoubleDouble; 3]),
-    /// Where it is, (p(1 − t) − qt)² + e(1 − t)t with p² = a, q² = c and e = 2(pq + b), which is not below 0 if and only
-    /// if the curve does not run back.
-    Square([DoubleDouble; 3]),
-}
-
 /// The lines of a shape: how far it has come and its value, both by the parameter t.
 #[derive(Clone, Copy, Debug)]
 enum Lines {
     /// t itself, and the value from the first to the second.
     Straight([f64; 2]),
-    /// The places of the two handles, the speed, and the four values.
-    Cubic {
-        at: [f64; 2],
-        speed: Speed,
-        values: [f64; 4],
-    },
-}
-
-/// Whether one double-double is below another.
-fn below(a: DoubleDouble, b: DoubleDouble) -> bool {
-    a.hi < b.hi || (a.hi.total_cmp(&b.hi).is_eq() && a.lo < b.lo)
-}
-
-/// Half the sum of two numbers, and half their difference.
-fn halves(a: DoubleDouble, b: DoubleDouble) -> (DoubleDouble, DoubleDouble) {
-    ((a + b).scaled(-1), (b - a).scaled(-1))
+    /// A cubic Bézier curve, with its four values.
+    Cubic { across: Across, values: [f64; 4] },
 }
 
 impl Lines {
@@ -197,8 +144,7 @@ impl Lines {
                     return Err(Fault::Value);
                 }
                 Ok(Some(Self::Cubic {
-                    at: [first.at, second.at],
-                    speed: Speed::new(first.at, second.at)?,
+                    across: Across::new([first.at, second.at]).ok_or(Fault::Backwards)?,
                     values: [from, first.value, second.value, to],
                 }))
             }
@@ -207,29 +153,17 @@ impl Lines {
 
     /// How far the shape has come at a place, from 0 to 1.
     fn across(&self, place: Place) -> DoubleDouble {
-        let Place { t, rest } = place;
         match self {
-            Self::Straight(_) => t,
-            Self::Cubic { at, .. } => {
-                let inner = rest * (rest.mul_f64(at[0]) + t.mul_f64(at[1])).mul_f64(3.0) + t * t;
-                t * inner
-            }
+            Self::Straight(_) => place.t,
+            Self::Cubic { across, .. } => across.part(place),
         }
     }
 
     /// The derivative of that.
     fn speed(&self, place: Place) -> DoubleDouble {
-        let Place { t, rest } = place;
         match self {
             Self::Straight(_) => ONE,
-            Self::Cubic { speed, .. } => match speed {
-                Speed::Terms([a, b, c]) => rest * (rest * *a + (t * *b).scaled(1)) + t * t * *c,
-                Speed::Square([p, q, e]) => {
-                    let root = rest * *p - t * *q;
-                    root * root + rest * t * *e
-                }
-            }
-            .mul_f64(3.0),
+            Self::Cubic { across, .. } => across.speed(place),
         }
     }
 
@@ -312,74 +246,6 @@ impl Lines {
     }
 }
 
-impl Speed {
-    /// That of a curve whose handles stand at two parts of its segment, if it does not run back.
-    fn new(first: f64, second: f64) -> Result<Self, Fault> {
-        let [first, second] = [first, second].map(DoubleDouble::from_f64);
-        let terms = [first, second - first, ONE - second];
-        let [start, middle, end] = terms;
-        if start.hi < 0.0 || end.hi < 0.0 {
-            return Err(Fault::Backwards);
-        }
-        if middle.hi >= 0.0 {
-            return Ok(Self::Terms(terms));
-        }
-        let [p, q] = [start, end].map(DoubleDouble::sqrt);
-        let e = (p * q + middle).scaled(1);
-        // Where the curve stands upright at one point, this is 0 but for the rounding.
-        if e.hi < -power(-100) * (1.0 - middle.hi) {
-            return Err(Fault::Backwards);
-        }
-        Ok(Self::Square([p, q, if e.hi < 0.0 { ZERO } else { e }]))
-    }
-}
-
-/// Where a function that does not fall is 0 between two places, each given with the function's value there: by Newton's
-/// method from where a straight line between the two would be 0, and by halves where a step of it would leave the interval or
-/// come on too slowly. The function gives its value and its slope; the search ends where the value is within `enough` of 0,
-/// or no number lies between the ends any more.
-fn zero_between(
-    [(mut low, at_low), (mut high, at_high)]: [(DoubleDouble, DoubleDouble); 2],
-    enough: f64,
-    function: impl Fn(DoubleDouble) -> (DoubleDouble, DoubleDouble),
-) -> DoubleDouble {
-    /// More than the halves that a double-double has room for, twice.
-    const STEPS: usize = 240;
-    if at_low.hi >= -enough {
-        return low;
-    }
-    if at_high.hi <= enough {
-        return high;
-    }
-    let mut last = (high - low).hi;
-    let mut t = low + (high - low).mul_f64(at_low.hi / (at_low.hi - at_high.hi));
-    for _ in 0..STEPS {
-        let (value, slope) = function(t);
-        if value.hi.abs() <= enough {
-            break;
-        }
-        if value.hi > 0.0 {
-            high = t;
-        } else {
-            low = t;
-        }
-        let step = value / slope;
-        let next = t - step;
-        let newton = below(low, next) && below(next, high) && 2.0 * step.hi.abs() <= last;
-        let (next, step) = if newton {
-            (next, step.hi.abs())
-        } else {
-            let (middle, half) = halves(low, high);
-            (middle, half.hi)
-        };
-        if !(below(low, next) && below(next, high)) {
-            break;
-        }
-        (t, last) = (next, step);
-    }
-    t
-}
-
 /// A piece of a course: where it begins, by the parameter, by the part of the segment and by the time.
 #[derive(Clone, Copy, Debug)]
 struct Piece {
@@ -455,13 +321,7 @@ impl Course {
         let (from, to) = self.piece(across, |piece| piece.across);
         let t = match self.lines {
             Lines::Straight(_) => across,
-            Lines::Cubic { .. } => {
-                let ends = [from, to].map(|end| (end.t, end.across - across));
-                zero_between(ends, power(-100), |t| {
-                    let place = Place::new(t);
-                    (self.lines.across(place) - across, self.lines.speed(place))
-                })
-            }
+            Lines::Cubic { across: curve, .. } => curve.parameter(across, [from, to].map(|end| (end.t, end.across))),
         };
         (from, t)
     }

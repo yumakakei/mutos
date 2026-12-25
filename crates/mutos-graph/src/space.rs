@@ -9,12 +9,13 @@
 //! Value spaces (docs/DESIGN.md §3.1): what the values of a control are, and with that what lies between two of them. The
 //! space is part of the type of a control edge. One space is changed into another by a node, and never silently.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use crate::{Layout, Name, Real};
+use crate::{Curve, Digest, Id, Layout, Name, Numbers, Real};
 
 /// What a number counts. It belongs to the space, so that a time does not drive a frequency, and a screen can tell it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Unit {
     /// Nothing: a factor, a ratio, a part of a whole.
@@ -33,6 +34,38 @@ pub enum Unit {
     Metres,
     /// Samples, at whatever rate.
     Samples,
+    /// Something else, which a plugin or a user names so: newtons, or decibels an octave. By the name of one of those above it
+    /// is another unit than that; [`Unit::of`] gives the right one for any name.
+    Other(Name),
+}
+
+/// The names of the units.
+const UNITS: [(Unit, &str); 7] = [
+    (Unit::Hertz, "Hz"),
+    (Unit::Seconds, "s"),
+    (Unit::Beats, "beats"),
+    (Unit::BeatsPerMinute, "bpm"),
+    (Unit::Semitones, "semitones"),
+    (Unit::Metres, "m"),
+    (Unit::Samples, "samples"),
+];
+
+impl Unit {
+    /// The unit that has a name.
+    #[must_use]
+    pub fn of(name: Name) -> Self {
+        let own = UNITS.iter().find(|(_, own)| *own == name.as_str());
+        own.map_or_else(|| Self::Other(name), |(unit, _)| unit.clone())
+    }
+
+    /// Its name, as files and screens have it: `Hz`, `beats`, or that of another. None where a number counts nothing.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Other(name) => Some(name.as_str()),
+            _ => UNITS.iter().find(|(unit, _)| unit == self).map(|(_, name)| *name),
+        }
+    }
 }
 
 /// A value space.
@@ -95,6 +128,16 @@ impl Space {
             _ => false,
         }
     }
+
+    /// Whether all values of another space are values of this one and mean the same: of the space itself, and of choices that
+    /// are among its own. So a kind of node may offer more choices in a later version, and what drove it still does.
+    #[must_use]
+    pub fn takes(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Choice(own), Self::Choice(others)) => others.iter().all(|name| own.contains(name)),
+            _ => self == other,
+        }
+    }
 }
 
 /// What a structural parameter is set to, one that no edge drives, as a change of it changes the node's memory, its delay or
@@ -108,6 +151,16 @@ pub enum Constant {
     Layout(Layout),
     /// A value space, such as the one in which a node computes.
     Space(Space),
+    /// Rows of numbers, such as the coefficients of a filter.
+    Numbers(Numbers),
+    /// A curve that is drawn, such as the law of a pan control.
+    Curve(Curve),
+    /// A file of the project, told by what is in it, such as an impulse response.
+    Medium(Digest),
+    /// Another thing of the project, such as the tempo to which a delay keeps.
+    Thing(Id),
+    /// Words, which are shown and mean nothing else.
+    Text(Arc<String>),
 }
 
 /// What a structural parameter can be set to.
@@ -120,6 +173,16 @@ pub enum Domain {
     Layouts,
     /// Any space.
     Spaces,
+    /// Rows of numbers: each of so many, or of any number of them.
+    Numbers(Option<NonZeroUsize>),
+    /// Any curve.
+    Curves,
+    /// Any file.
+    Media,
+    /// Any thing, whether there is one of that number or not.
+    Things,
+    /// Any words.
+    Texts,
 }
 
 impl Domain {
@@ -128,18 +191,37 @@ impl Domain {
     pub fn holds(&self, constant: &Constant) -> bool {
         match (self, constant) {
             (Self::Values(space), Constant::Value(value)) => space.holds(value),
-            (Self::Layouts, Constant::Layout(_)) | (Self::Spaces, Constant::Space(_)) => true,
+            (Self::Numbers(columns), Constant::Numbers(numbers)) => {
+                columns.is_none_or(|columns| columns == numbers.columns())
+            }
+            (Self::Layouts, Constant::Layout(_))
+            | (Self::Spaces, Constant::Space(_))
+            | (Self::Curves, Constant::Curve(_))
+            | (Self::Media, Constant::Medium(_))
+            | (Self::Things, Constant::Thing(_))
+            | (Self::Texts, Constant::Text(_)) => true,
             _ => false,
+        }
+    }
+
+    /// Whether all constants of another domain are of this one and mean the same.
+    #[must_use]
+    pub fn takes(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Values(own), Self::Values(other)) => own.takes(other),
+            (Self::Numbers(None), Self::Numbers(_)) => true,
+            _ => self == other,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
     use std::sync::Arc;
 
     use super::{Constant, Domain, Space, Unit, Value};
-    use crate::{Layout, Name, Real};
+    use crate::{Curve, CurvePoint, Digest, Id, Layout, Line, Name, Numbers, Real, Table};
 
     fn real(x: f64) -> Real {
         Real::new(x).expect("a number")
@@ -200,5 +282,51 @@ mod tests {
         assert!(orders.holds(&order) && !orders.holds(&stereo));
         assert!(Domain::Layouts.holds(&stereo) && !Domain::Layouts.holds(&order));
         assert!(Domain::Spaces.holds(&Constant::Space(Space::Decibels)) && !Domain::Spaces.holds(&stereo));
+        // One of each other sort, and the domain that holds it alone.
+        let three = NonZeroUsize::MIN.saturating_add(2);
+        let numbers = Numbers::new(three, vec![Real::ZERO; 6]).expect("two rows");
+        let mut points = Table::default();
+        let (value, line) = (Real::ZERO, Line::Level);
+        points
+            .insert(value, CurvePoint { value, line })
+            .expect("memory for a point");
+        let sorts = [
+            (Domain::Numbers(None), Constant::Numbers(numbers.clone())),
+            (Domain::Curves, Constant::Curve(Curve::new(points).expect("a curve"))),
+            (Domain::Media, Constant::Medium(Digest([7; 64]))),
+            (Domain::Things, Constant::Thing(Id::FIRST)),
+            (Domain::Texts, Constant::Text(Arc::new("音".to_owned()))),
+            (Domain::Layouts, stereo),
+        ];
+        for (at, (domain, _)) in sorts.iter().enumerate() {
+            for (other, (_, constant)) in sorts.iter().enumerate() {
+                assert_eq!(domain.holds(constant), at == other, "{constant:?} in {domain:?}");
+            }
+        }
+        let numbers = Constant::Numbers(numbers);
+        assert!(Domain::Numbers(Some(three)).holds(&numbers));
+        assert!(!Domain::Numbers(Some(NonZeroUsize::MIN)).holds(&numbers));
+    }
+
+    #[test]
+    fn a_domain_takes_what_lies_within_it() {
+        let choices = |names: &[&str]| Space::Choice(Arc::new(names.iter().copied().map(name).collect()));
+        let (few, more) = (choices(&["low", "high"]), choices(&["high", "band", "low"]));
+        assert!(more.takes(&few) && !few.takes(&more) && few.takes(&few));
+        let (hertz, newtons) = (Space::Linear(Unit::of(name("Hz"))), Space::Linear(Unit::of(name("N"))));
+        assert_eq!(hertz, Space::Linear(Unit::Hertz));
+        assert_eq!(
+            [&Unit::One, &Unit::Samples, &Unit::of(name("N"))].map(Unit::name),
+            [None, Some("samples"), Some("N")]
+        );
+        assert!(newtons.takes(&newtons) && !newtons.takes(&hertz) && !more.takes(&hertz));
+        let values = |space: &Space| Domain::Values(space.clone());
+        assert!(values(&more).takes(&values(&few)) && !values(&few).takes(&values(&more)));
+        let (any, pairs) = (
+            Domain::Numbers(None),
+            Domain::Numbers(Some(NonZeroUsize::MIN.saturating_add(1))),
+        );
+        assert!(any.takes(&pairs) && !pairs.takes(&any) && pairs.takes(&pairs));
+        assert!(Domain::Curves.takes(&Domain::Curves) && !Domain::Curves.takes(&Domain::Media));
     }
 }

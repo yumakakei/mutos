@@ -47,8 +47,13 @@ impl Input<'_> {
         (!from.is_empty()).then(|| from[at % from.len()].clone())
     }
 
+    /// One of the spaces, and of the choices now and then a list that has one more.
     fn space(&mut self) -> Space {
-        self.pick(&spaces()).expect("a space")
+        let (at, spaces) = (self.byte(), spaces());
+        match &spaces[at % spaces.len()] {
+            Space::Choice(_) if at >= 200 => kinds::more_choices(),
+            space => space.clone(),
+        }
     }
 
     /// Something of a domain. A value of a space is told by a number below 32.

@@ -111,3 +111,13 @@ pub enum Type {
     /// Values of a space.
     Control(Space),
 }
+
+impl Type {
+    /// Whether a port of this type takes what one of another gives.
+    pub(crate) fn takes(&self, given: &Self) -> bool {
+        match (self, given) {
+            (Self::Control(own), Self::Control(other)) => own.takes(other),
+            _ => self == given,
+        }
+    }
+}

@@ -44,6 +44,7 @@ The parts of §2.1, §2.3, §2.7 to §2.9 and §2.20 are in the code, and state 
 
 - Conversion by a ratio that is a power of 2 is made by **filters in stages, each of which converts by 2**. Most oversampling is of this kind.
 - **Stage 1, beside the base rate, is an edge:** a linear-phase FIR filter that stops everything from that rate's Nyquist frequency on.
+  - It is the most costly stage. One of 1579 taps, which passes 98 % of the band and stops 120 dB, takes from 24 to 131 µs each way for 512 samples of the base rate on the processors measured (DESIGN §7.3). At 48 kHz, these last 10.7 ms.
 - **The stages above it are halfbands,** which take half as many coefficients. FIR halfbands (linear phase) and IIR ones (low latency, light) can be chosen (principle 5).
   - The default is FIR for the reading of clips and for device output. Inside nodes, it is FIR where the sound itself is oversampled, and IIR for detection alone and for monitoring with low latency (NODES §1.3).
   - On every processor measured (DESIGN §7.3), a halfband of either form takes less than 4 µs for 512 samples, so that the phase and the delay decide, not the speed.
@@ -739,6 +740,55 @@ These are the laws by which Friberg and Sundberg (1999) described runners who co
 - **Proved:** for all fractions and all double-doubles that there are, nothing of this overflows or panics, by Kani (DESIGN §13.4). A step of the search for the nearest fraction is proved for limits of 8 bits, as solvers take too long with more; the tests go on from there.
 - **The tests** hold the seconds, the beats and the tempi to what is promised here: on 61 maps by the closed form in mpmath, and on any maps, drawn at random and by fuzzing, by another integration. This takes the integrand's Taylor series, and bounds its own error, what the series leaves out and the roundings, for every curve.
 
+### 2.21 Between two points of a control
+
+A control (DESIGN §4.4) has its values at points, and those between two of them are computed from the definition of the way. With $`u`$ from 0 to 1, the part of the way that has passed:
+
+| Way | The value |
+| --- | --- |
+| Straight, in a linear space | $`(1 - u)\,a + u\,b`$ |
+| Straight, in a logarithmic space | $`2^{(1 - u)\,\log_2\,a + u\,\log_2\,b}`$ |
+| Straight, for an angle | $`a + u\,d`$, with $`d`$ the difference $`b - a`$ less whole rounds, above −180° and up to 180° |
+| Curve | $`y(t)`$, or $`2^{y(t)}`$ over logarithms, where $`x(t) = u`$ (§2.20) |
+| Swell | $`20\,\log_{10}\,m`$, with the amplitude $`m = (1 - u)\,10^{a/20} + u\,10^{b/20}`$, or that on a curve of such amplitudes |
+| Around the listener | The distance $`(1 - u)\,\Vert a\Vert + u\,\Vert b\Vert`$ in the direction that has made the part $`u`$ of the turn |
+| Straight, for an orientation | The quaternion that has made the part $`u`$ of the turn, from $`a`$ to the nearer one of $`b`$ and $`-b`$ (Shoemake 1985) |
+
+**A turn is found by halves.** Halfway between two directions $`p`$ and $`q`$ of length 1 lies $`(p + q)/\Vert p + q\Vert`$. After 36 halves, what is left of the turn is so short that a straight line differs from the arc by less than the rounding. The usual formula, with $`\sin((1 - u)\,\omega)/\sin\,\omega`$ and $`\sin(u\,\omega)/\sin\,\omega`$, needs the angle $`\omega`$ first, and divides by next to nothing where the angle is small.
+
+**A swell is computed over its loudest level,** so that no amplitude is above 1, however loud or quiet it is. Next to silence, the amplitude is small, and what it errs by is the more in decibels. The bound is therefore one of the amplitude.
+
+All of this runs in double-double, on numbers divided by a power of 2, so that nothing overflows between the largest and the least number of binary64.
+
+| What | How far it may lie from the exact value |
+| --- | --- |
+| Numbers, levels and angles, and each axis of a position on a straight line | Half a unit in its last place, and $`2^{-88}`$ of the largest of the values between which it lies |
+| The same on a curve | As far from the value at a place within $`2^{-100}`$ of the segment |
+| Levels on a swell | As far from the level of an amplitude that lies within $`2^{-98}`$ of the largest one from the exact amplitude |
+| Positions around the listener, orientations | $`2^{-52}`$ of their size |
+
+- A turn is refused where the sum of its two directions is shorter than $`2^{-45}`$, as the rounding would then decide in which plane it lies.
+- The tests hold 852 values to these bounds, by mpmath at 400 bits, among them values at both ends of binary64.
+
+### 2.22 Names, heights and rows
+
+**How high a name sounds in a tuning** (DESIGN §4.5) comes from the note of the scale that has its letter and the nearest sign:
+
+```math
+h = 69 + 12\,\log_2\,\frac{f}{440} + (s + k\,P + \delta) - (s_0 + k_0\,P + \delta_0)
+```
+
+- $`s`$ is the height of that note above the root, $`k`$ by how many periods $`P`$ the name lies higher, and $`\delta`$ what its sign has beyond that of the note.
+- $`s_0`$, $`k_0`$ and $`\delta_0`$ are those of the reference, whose frequency is $`f`$.
+
+The sums run in double-double. The result lies within $`2^{-97}`$ of the sum of the sizes of all these numbers, the 69 among them. The tests compare 340 heights with mpmath, for tunings by fifths, by small ratios, by the 53 commas of an octave and by bells without an octave, for frequencies at both ends of binary64 and octaves at both ends of 32 bits.
+
+**A height is written by the letter of the nearest note,** among those of the key and those of the harmonic chromatic scale (DESIGN §4.5). Of two that are as near, the one counts whose letter is altered less, and then the lower one. The sign is by how much the height lies above the letter in its octave, to within half a unit in the last place.
+
+On the **line of fifths** (Meredith 2007), … B♭ F C G D A E B F♯ …, on which each step to the right is a fifth up, the twelve notes of a major key are neighbours, from the minor second above the root, five steps to the left of it, to the augmented fourth. So none of them is far from the key. In the Locrian mode, whose fifth is diminished, they lie one step further left.
+
+**A form of a row** takes each number $`x`$ to $`t\,x + p`$, less whole multiples of the number $`n`$ of notes, and reads the row from another place or backwards. These are the operations by which twelve-tone rows are put into classes (Buongiorno Nardelli 2020), for any $`n`$. Where $`t`$ and $`n`$ have no common divisor, no two notes become one: of twelve, that holds for 1, 5, 7 and −1.
+
 ## 3. Sources
 
 Planning and execution:
@@ -860,6 +910,17 @@ Tempo curves:
 - A. Friberg, J. Sundberg, "Does Music Performance Allude to Locomotion? A Model of Final Ritardandi Derived from Measurements of Stopping Runners," *Journal of the Acoustical Society of America*, 105(3), 1469–1484, 1999. https://doi.org/10.1121/1.426687
 - L. N. Trefethen, "Is Gauss Quadrature Better than Clenshaw–Curtis?," *SIAM Review*, 50(1), 67–87, 2008. https://doi.org/10.1137/060659831
 - *NIST Digital Library of Mathematical Functions*: §1.12 (continued fractions). https://dlmf.nist.gov/1.12
+
+Controls, spellings and scales:
+
+- K. Shoemake, "Animating Rotation with Quaternion Curves," *ACM SIGGRAPH Computer Graphics*, 19(3), 245–254, 1985. https://doi.org/10.1145/325165.325242
+- D. Meredith, "Optimizing Chew and Chen's Pitch-Spelling Algorithm," *Computer Music Journal*, 31(2), 54–72, 2007. https://research.gold.ac.uk/id/eprint/1006
+- S. Abu Shumays, "Maqam Analysis: A Primer," *Music Theory Spectrum*, 35(2), 235–255, 2013. https://doi.org/10.1525/mts.2013.35.2.235
+- B. Alves, "Graphic Representation of Some Gamelan Tunings." https://pages.hmc.edu/alves/laras.html
+- W3C Music Notation Community Group, "Standard Music Font Layout (SMuFL)," version 1.4, 2021. https://www.w3.org/2021/03/smufl14/
+- M. Buongiorno Nardelli, "The Hitchhiker's Guide to the All-Interval 12-Tone Rows," 2020. https://arxiv.org/abs/2006.05007
+- MIDI Association, AMEI, "Universal MIDI Packet (UMP) Format and MIDI 2.0 Protocol," M2-104-UM. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-104-UM_v1-1-1_UMP_and_MIDI_2-0_Protocol_Specification.pdf
+- MIDI Association, AMEI, "MIDI 2.0 Bit Scaling and Resolution," M2-115-U, version 1.0.1, 2023. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-115-U_v1-0-1_MIDI_2-0_Bit_Scaling_and_Resolution.pdf
 
 Spatial audio:
 

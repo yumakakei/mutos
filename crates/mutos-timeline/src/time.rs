@@ -57,6 +57,12 @@ macro_rules! base {
             }
         }
 
+        impl From<$name> for Rational {
+            fn from(place: $name) -> Self {
+                place.0
+            }
+        }
+
         impl From<$name> for $name<DoubleDouble> {
             /// Within 2⁻¹⁰² of itself.
             fn from(exact: $name) -> Self {

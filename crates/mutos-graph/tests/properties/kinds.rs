@@ -72,6 +72,11 @@ pub fn spaces() -> [Space; 5] {
     ]
 }
 
+/// The choices among those spaces, in another order and with one more.
+pub fn more_choices() -> Space {
+    Space::Choice(Arc::new(["band", "high", "low"].map(name).to_vec()))
+}
+
 /// A value of each of these spaces.
 pub fn default_of(space: &Space) -> Value {
     match space {
