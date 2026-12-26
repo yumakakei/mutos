@@ -74,6 +74,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "folders"
+path = "fuzz_targets/folders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "graph"
 path = "fuzz_targets/graph.rs"
 test = false

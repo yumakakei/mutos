@@ -114,7 +114,26 @@ impl fmt::Display for File {
 }
 
 impl File {
-    fn read(path: &str) -> Result<Self, Fault> {
+    /// The same file once more, where there is memory for its path.
+    pub(crate) fn copied(&self) -> Result<Self, std::collections::TryReserveError> {
+        Ok(match self {
+            Self::Graph => Self::Graph,
+            Self::Scales => Self::Scales,
+            Self::Canvas => Self::Canvas,
+            Self::Settings => Self::Settings,
+            Self::Meta => Self::Meta,
+            Self::Guides(timeline) => Self::Guides(*timeline),
+            Self::Lane(timeline, id) => Self::Lane(*timeline, *id),
+            Self::Other(path) => {
+                let mut own = String::new();
+                own.try_reserve_exact(path.0.len())?;
+                own.push_str(&path.0);
+                Self::Other(Path(own))
+            }
+        })
+    }
+
+    pub(crate) fn read(path: &str) -> Result<Self, Fault> {
         let own = path.strip_suffix(TEXT).ok_or(Fault::Word)?;
         Ok(match own {
             "graph" => Self::Graph,

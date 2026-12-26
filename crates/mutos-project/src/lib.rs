@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod canvas;
+pub mod folder;
 mod graph;
 mod guides;
 mod kept;

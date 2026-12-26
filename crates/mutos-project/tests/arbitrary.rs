@@ -7,12 +7,14 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The properties that the fuzz target `files` holds (`properties::files`), on graphs and timelines that are drawn, on the
-//! files of a song with anything changed in them or put into them, on the target's seeds and on the inputs that once failed.
+//! files of a song with anything changed in them or put into them, on the target's seeds and on the inputs that once failed;
+//! and those of the target `folders` (`folders::saves`), on what is drawn of saves and of changes by someone else.
 
 use std::path::Path;
 
 use mutos_project::{CanvasFile, GraphFile, GuidesFile, Kept, LaneFile, MetaFile, Notice, ScalesFile, SettingsFile};
 
+mod folders;
 mod properties;
 
 use properties::SONG;
@@ -168,19 +170,50 @@ fn what_a_later_version_puts_in_changes_nothing_else() {
     assert_eq!((read.notices.len(), read.file.write().as_deref()), (2, Ok(text)));
 }
 
+/// Does something with each input that is kept for a fuzz target.
+fn each_input_of(target: &str, act: impl Fn(&[u8])) {
+    for kind in ["seeds", "regressions"] {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../fuzz/{kind}/{target}"));
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries {
+            act(&std::fs::read(entry.expect("a directory entry").path()).expect("an input"));
+        }
+    }
+}
+
 #[test]
 fn the_seeds_and_the_inputs_that_once_failed_are_too() {
     for text in SONG {
         assert!(properties::any_text(text));
     }
-    for kind in ["seeds", "regressions"] {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../fuzz/{kind}/files"));
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries {
-            let input = std::fs::read(entry.expect("a directory entry").path()).expect("an input");
-            properties::files(&input);
-        }
+    each_input_of("files", properties::files);
+    each_input_of("folders", |input| _ = folders::saves(input));
+}
+
+#[test]
+fn a_folder_is_whole_whoever_changes_it() {
+    let mut state = std::env::var("STATE").map_or(5, |state| state.parse().expect("a number"));
+    let mut counts = folders::Counts::default();
+    let some = if folders::disk::ALL { 6_000 } else { 300 };
+    for _ in 0..some {
+        let more = folders::saves(&bytes(&mut state, 60));
+        counts.changes += more.changes;
+        counts.saved += more.saved;
+        counts.failed += more.failed;
+        counts.cut_short += more.cut_short;
+        counts.refused += more.refused;
+        counts.given_up += more.given_up;
     }
+    println!("{counts:?}");
+    let all = [
+        counts.changes,
+        counts.saved,
+        counts.failed,
+        counts.cut_short,
+        counts.refused,
+        counts.given_up,
+    ];
+    assert!(all.iter().all(|count| *count > some / 20), "{counts:?}");
 }

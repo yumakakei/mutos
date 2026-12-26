@@ -262,7 +262,7 @@ Every change to the graph, the timeline and the settings of the project is a **t
 - **Coalescing:** a continuous gesture, such as dragging a knob from its start to its end, becomes one step. Of an entry that it changes many times, the value before the first change is kept.
 - **Operations inside a plugin's GUI:** the changes of parameters that a plugin announces (CLAP's `begin_gesture` and `end_gesture`, VST3's `beginEdit` and `endEdit` and so on) are recorded as ordinary operations on parameters. Other changes (state that is not exposed as parameters) are invisible to MUTOS. When the GUI is closed, the state is saved and its hash compared (at the same point as in §5.2), and a difference is recorded as an operation "from state A to state B". Undoing it loads state A into the plugin.
   - Hence the changes that are not parameters, while a GUI is open, make one operation until it is closed, and cannot be undone in finer steps.
-- **Cleaning up media:** when the project is saved, the media that neither the project nor the history of undo in memory refers to are taken out of the manifest, and their files are deleted. An import that is undone does not delete its file while the history of redo still holds it.
+- **Media are not deleted by themselves.** A medium may be there though no clip has it, as a picture or a recording that is kept for later. Where the user asks for it, MUTOS lists the media and states that neither the project, nor the history in memory, nor the previous manifest refers to, and the user tells which of them go.
 
 ### 3.7 Voices and the counterpoint mode
 
@@ -2012,7 +2012,7 @@ project.mutos/
 - **The states of plugins are not embedded in the graph, but are files of their own.** A node of the graph holds only the identifier and the version of the plugin, and the hash of its state.
   - A state is a string of bytes that means nothing to MUTOS, which does not interpret it, but only hands it to the plugin.
   - Where a project is looked into without loading its plugins (the protected view of §11.7), the states need not be touched. The line-oriented graph (§11.3) has no huge strings of bytes in it, and its diffs stay readable.
-  - As with media, addressing by content makes identical states one, and undo (the "from state A to state B" of §3.6) can point to a state by its hash. States that are no longer needed are deleted by the same rules as media (§3.6).
+  - As with media, addressing by content makes identical states one, and undo (the "from state A to state B" of §3.6) can point to a state by its hash. States that nothing refers to are listed and deleted as media are (§3.6).
 - **The extensions of media:** the extension of a medium is **that of the format told from its contents** (`.wav`, `.flac`, `.mp3` and so on), not that of the original file, since the extension and the contents of a medium may not match.
   - The format is told at import by reading the headers strictly with the decoder of each format; the extension is not used. What cannot be read as any format is not imported (it could not be used, as it cannot be decoded).
   - The name of the original file (with its extension) is recorded in the manifest, for display and export. Where the original extension and the format found differ, the user is told at import.
@@ -2213,14 +2213,35 @@ A lane of a sort that is not known is kept as a whole.
 
 #### Atomic writing
 
-- Saving writes the new files first, and then replaces the manifest. Replacing the manifest is **the only point of commitment** (as git writes its objects before updating its references). Even if the power fails midway, the old manifest still points to a consistent state.
-  - Media are addressed by content and never change, so new ones are only added.
-  - Text files too are written as new versions under other names, which take effect at the same time as the manifest is replaced.
-  - The previous manifest is kept, one of it, and the project is restored from it where the manifest is damaged. Files that no manifest refers to any longer are collected later.
+**Saving writes the new files first, and then replaces the manifest, the only point of commitment** (as git writes its objects before updating its references). At whatever moment the power fails, the folder holds the project as it was before or as it is after, whole, and never a mixture.
+
+| Step | What is done | Where the save is cut short there |
+| --- | --- | --- |
+| 1 | The names in all directories are made durable, as a save before this one may have failed to do so | The project is as before |
+| 2 | Media and states that the project did not have yet are written | As before. What is left over is listed with the other media that nothing refers to (§3.6), and is written anew where it is needed after all |
+| 3 | Each text that changes is written beside the old one, as `graph.txt.mutos-new` | As before. The next one who opens or saves the project clears away what is left over |
+| 4 | The manifest is kept as `manifest.old.txt`, the new one is written as `manifest.txt.mutos-new`, and all directories are made durable | As before |
+| 5 | The new manifest takes the place of the old one, and that is made durable | One of the two projects, whole |
+| 6 | The texts take their names, and the files of lanes that are gone are removed | The project as saved. Of two files the one counts whose hash the manifest has, and the next one who opens the project goes on with this step |
+
+- Media are addressed by content and never change, so new ones are only added.
+- The previous manifest is kept, one of it, and the project is restored from it where the manifest is damaged.
+- This is tested on a model of a disk. On it, a name that has not been made durable may be the old one or the new one, in any combination, and what a file holds may be all, half or nothing. After every step of a save, each such state opens as one of the two projects.
 - Replacing the manifest takes different steps on each system (in files of each system):
   - Linux: write to a temporary file, `fsync` it, `rename` it, and then `fsync` the **directory**.
   - macOS: `fsync` does not flush the disk's cache, so use **`fcntl(F_FULLFSYNC)`**, then `rename`.
   - Windows: `FlushFileBuffers`, then replace with `MoveFileExW` (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`).
+
+#### What others change in the folder
+
+**MUTOS writes over nothing that someone else has changed, unless the user says so.** A folder can be edited by hand, by scripts and by Git while the project is open.
+
+| What has changed | What a save does |
+| --- | --- |
+| A file that it would replace or remove | It writes nothing and asks. For each file, the user takes the change into the project, gives it up, or saves elsewhere. The user can look at the difference first, or leave all as it is |
+| A file that MUTOS has not changed | It stays as it is, and is told to be changed when the project is opened next |
+| The manifest, as where Git has gone to another commit or has left the signs of a conflict in it | It writes nothing and asks |
+| A file that the user has put there | It stays. Only names that end with `.mutos-new` are MUTOS's own to clear away |
 
 #### History
 
@@ -2840,6 +2861,7 @@ Principle 7, made concrete.
 Everything below is fuzzed. When a new input path is added, this list and the fuzz targets are updated together.
 
 - **Project files:** the formats of the manifest, the graph, the timeline and the metadata (§11).
+- **The folder of a project (§11.5):** whatever someone else writes into it at any time, such as texts, manifests of other projects, files by the names that a save uses on its way, and media that are not what their names say. Any operation may fail there, and the power at any moment.
 - **Containers and compression:** ZIP (ZIP64 included) and the decompression of Zstandard (§11.6).
 - **Audio media:** every decoder of media that users import, WAV and BW64, FLAC, MP3 and the rest (§11.5). The parser of ADM's XML (§11.6).
 - **Containers of video:** the parts that take audio tracks out of MP4, MOV, MKV and the like, and MUTOS's format for the access units taken out (§11.5). The output of an isolated `ffmpeg`, where one is used.

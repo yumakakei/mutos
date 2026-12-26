@@ -7,13 +7,17 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! Wherever memory runs out while a file is read or written, that is told, and nothing else is made of it: the files of a
-//! song, as they are and with anything changed in them.
+//! song, as they are and with anything changed in them, and the folder in which they are saved.
 
-use std::fmt::Debug;
+use std::collections::{BTreeMap, TryReserveError};
+use std::fmt::{self, Debug};
 
+use mutos_graph::{Digest, Id, Name, Table};
+use mutos_hash::sha512;
+use mutos_project::folder::{Folder, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{
-    CanvasFile, Fault, GraphFile, GuidesFile, LIBRARY, LaneFile, Manifest, MetaFile, Numbering, Read, ScalesFile,
-    SettingsFile, Wrong,
+    CanvasFile, Fault, File, GraphFile, GuidesFile, Kept, LIBRARY, LaneFile, Manifest, Medium, MetaFile, Numbering,
+    Read, ScalesFile, SettingsFile, Wrong,
 };
 
 mod properties;
@@ -21,13 +25,13 @@ mod properties;
 mod scarce;
 
 use properties::SONG;
-use scarce::whatever_is_refused;
+use scarce::{whatever_is_refused, with_all};
 
 /// Whether a text is a file of a form, and whatever is refused while it is read and written.
 fn is_one<T: PartialEq + Debug>(
     text: &str,
     read: impl Fn(&str) -> Result<Read<T>, Wrong>,
-    write: impl Fn(&T) -> Result<String, std::fmt::Error>,
+    write: impl Fn(&T) -> Result<String, fmt::Error>,
 ) -> bool {
     let read = whatever_is_refused(text, || match read(text) {
         Err(Wrong {
@@ -43,7 +47,7 @@ fn is_one<T: PartialEq + Debug>(
 }
 
 fn is_file(text: &str) -> bool {
-    let numbers = Numbering::after(mutos_graph::Id::FIRST, [text]);
+    let numbers = Numbering::after(Id::FIRST, [text]);
     is_one(
         text,
         |text| GraphFile::read_with(text, &mut numbers.clone()),
@@ -98,4 +102,262 @@ fn whatever_is_changed_in_a_song_is_too() {
     });
     // Enough of them are still files.
     assert!(files.count() > 100);
+}
+
+/// A folder whose own memory is always there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Files {
+    files: BTreeMap<String, Vec<u8>>,
+    /// Whether the texts get no names, as where the power fails once the manifest is replaced.
+    is_cut_short: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NoMemory;
+
+impl From<TryReserveError> for NoMemory {
+    fn from(_: TryReserveError) -> Self {
+        Self
+    }
+}
+
+impl From<fmt::Error> for NoMemory {
+    fn from(_: fmt::Error) -> Self {
+        Self
+    }
+}
+
+impl Files {
+    /// The names in a directory: those of its files, or of its directories.
+    fn within(&self, directory: &str, are_files: bool) -> Vec<String> {
+        let rest = |path: &String| match directory {
+            "" => Some(path.clone()),
+            _ => Some(path.strip_prefix(directory)?.strip_prefix('/')?.to_owned()),
+        };
+        let first = |rest: String| match rest.split_once('/') {
+            Some((name, _)) => (name.to_owned(), false),
+            None => (rest, true),
+        };
+        let mut names: Vec<_> = self.files.keys().filter_map(rest).map(first).collect();
+        names.dedup();
+        names.retain(|(_, is_file)| *is_file == are_files);
+        names.into_iter().map(|(name, _)| name).collect()
+    }
+}
+
+impl Folder for Files {
+    type Error = NoMemory;
+
+    fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, NoMemory> {
+        with_all(|| Ok(self.files.get(path).cloned()))
+    }
+
+    fn has(&mut self, path: &str) -> Result<bool, NoMemory> {
+        Ok(self.files.contains_key(path))
+    }
+
+    fn names(&mut self, directory: &str) -> Result<Vec<String>, NoMemory> {
+        with_all(|| Ok(self.within(directory, true)))
+    }
+
+    fn directories(&mut self, directory: &str) -> Result<Vec<String>, NoMemory> {
+        with_all(|| Ok(self.within(directory, false)))
+    }
+
+    fn make(&mut self, _: &str) -> Result<(), NoMemory> {
+        Ok(())
+    }
+
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), NoMemory> {
+        with_all(|| self.files.insert(path.to_owned(), bytes.to_owned()));
+        Ok(())
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), NoMemory> {
+        let is_text = |path: &str| {
+            !["manifest.", "media/", "states/"]
+                .iter()
+                .any(|own| path.starts_with(own))
+        };
+        if self.is_cut_short && is_text(to) {
+            return Err(NoMemory);
+        }
+        with_all(|| {
+            let bytes = self.files.remove(from).unwrap_or_else(|| panic!("there is no {from}"));
+            self.files.insert(to.to_owned(), bytes);
+        });
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), NoMemory> {
+        with_all(|| self.files.remove(path));
+        Ok(())
+    }
+
+    fn settle(&mut self, _: &str) -> Result<(), NoMemory> {
+        Ok(())
+    }
+}
+
+fn digest(text: &str) -> Digest {
+    Digest(sha512(text.as_bytes()))
+}
+
+/// The file of a project with this path, as a manifest names it.
+fn file(path: &str) -> File {
+    let zeros = "0".repeat(128);
+    let text = format!("mutos project 1\n\nnext #1\nfile {path} sha512-{zeros}\n");
+    let text = format!("{text}end sha512-{:?}\n", digest(&text));
+    let manifest = Manifest::read(&text).expect("a manifest").file;
+    manifest.files.entries()[0].0.clone()
+}
+
+type Texts = Table<File, String>;
+
+/// A project of these texts, with a medium and a state.
+fn project(texts: &[(&str, &str)], medium: &str, state: &str) -> (Manifest, Texts) {
+    let texts = texts.iter().map(|(path, text)| (file(path), (*text).to_owned()));
+    let texts = Table::of(texts.collect()).expect("different files");
+    let files = texts.entries().iter().map(|(file, text)| (file.clone(), digest(text)));
+    let name = |text| Name::new(text).expect("a name");
+    let own = Medium {
+        kind: name("audio"),
+        format: name("wav"),
+        name: medium.to_owned(),
+        sound: None,
+    };
+    let manifest = Manifest {
+        next: Id::FIRST,
+        files: Table::of(files.collect()).expect("different files"),
+        media: Table::of(vec![(digest(medium), own)]).expect("a medium"),
+        states: Table::of(vec![(digest(state), ())]).expect("a state"),
+        kept: Kept::default(),
+    };
+    (manifest, texts)
+}
+
+/// Whether what has been read is this project, whole, though of some files another text may stand by their names.
+fn is_whole(opened: &Opened, (manifest, texts): &(Manifest, Texts), over: &[File]) -> bool {
+    let own = opened
+        .texts
+        .entries()
+        .iter()
+        .map(|(file, (bytes, _))| (file, bytes.as_slice()));
+    let is_known = |(file, (_, state)): &(File, (Vec<u8>, State))| match state {
+        State::Saved | State::New => true,
+        State::Beside => over.contains(file),
+        State::Changed => false,
+    };
+    opened.manifest == *manifest
+        && !opened.is_from_old
+        && own.eq(texts.entries().iter().map(|(file, text)| (file, text.as_bytes())))
+        && opened.texts.entries().iter().all(is_known)
+}
+
+fn opened(files: &Files) -> Opened {
+    open(&mut files.clone()).expect("a project")
+}
+
+const FIRST: [(&str, &str); 5] = [
+    ("graph.txt", "g1"),
+    ("timelines/1/guides.txt", "t1"),
+    ("timelines/1/lanes/1.txt", "one"),
+    ("timelines/1/lanes/2.txt", "two"),
+    ("later/what-comes.txt", "l1"),
+];
+const SECOND: [(&str, &str); 5] = [
+    ("graph.txt", "g2"),
+    ("timelines/1/guides.txt", "t1"),
+    ("timelines/1/lanes/1.txt", "one, changed"),
+    ("timelines/2/guides.txt", "t2"),
+    ("later/what-comes.txt", "l2"),
+];
+
+/// Saves the second project over the first one, whose own save was cut short or not, and whatever is refused of that.
+fn is_saved_with_any_memory(is_cut_short: bool, over: &[File]) {
+    let before = project(&[("graph.txt", "g0"), ("timelines/3/guides.txt", "t3")], "m0", "s0");
+    let first = project(&FIRST, "m1", "s1");
+    let second = project(&SECOND, "m2", "s2");
+    let mut files = Files::default();
+    let others = ["m0", "s0", "m1", "s1", "m2", "s2"].map(|bytes| (digest(bytes), bytes.as_bytes()));
+    assert_eq!(
+        save(&mut files, Last::Nothing, &before.0, &before.1, &others[..2], &[]),
+        Ok(Saved::Whole)
+    );
+    files.is_cut_short = is_cut_short;
+    let saved = save(
+        &mut files,
+        Last::Manifest(&before.0),
+        &first.0,
+        &first.1,
+        &others[2..4],
+        &[],
+    );
+    let expected = if is_cut_short {
+        Saved::Unfinished(NoMemory)
+    } else {
+        Saved::Whole
+    };
+    assert_eq!(saved, Ok(expected));
+    files.is_cut_short = false;
+    if !over.is_empty() {
+        // Someone else has changed what the user gives up.
+        for file in over {
+            files.files.insert(file.to_string(), b"by hand".to_vec());
+        }
+    }
+    let begun = files;
+    let end = whatever_is_refused("a save", || {
+        let mut files = with_all(|| begun.clone());
+        let saved = save(
+            &mut files,
+            Last::Manifest(&first.0),
+            &second.0,
+            &second.1,
+            &others[4..],
+            over,
+        );
+        with_all(|| match saved {
+            Ok(Saved::Whole) => Some(files),
+            // All that is told is that it is not finished, and then it goes on.
+            Ok(Saved::Unfinished(NoMemory)) => {
+                let read = opened(&files);
+                assert!(is_whole(&read, &second, over));
+                finish(&mut files, &read.manifest, read.old.as_ref()).expect("memory");
+                // Only what the user gives up is not known to be so any more.
+                let left = files.files.keys().filter(|path| path.contains(".mutos-new")).count();
+                assert!(is_whole(&opened(&files), &second, over) && left <= over.len());
+                None
+            }
+            Err(Unsaved::Failed(NoMemory)) => {
+                let read = opened(&files);
+                assert_eq!(read.manifest, first.0);
+                // Until it is saved, what is given up is there, or what was saved before.
+                let is_by_hand = |file: &File| files.files[&file.to_string()] == b"by hand";
+                assert!(over.iter().any(is_by_hand) || is_whole(&read, &first, &[]));
+                None
+            }
+            other => panic!("{other:?}"),
+        })
+    });
+    assert!(is_whole(&opened(&end), &second, &[]));
+    // What the save before this one has left is read too, and gone on with.
+    let read = whatever_is_refused("what a save has left", || match open(&mut with_all(|| begun.clone())) {
+        Err(Unopened::Failed(NoMemory)) => None,
+        read => Some(read),
+    });
+    let read = read.expect("a project");
+    whatever_is_refused("the end of a save", || {
+        let mut files = with_all(|| begun.clone());
+        finish(&mut files, &read.manifest, read.old.as_ref()).ok()?;
+        Some(files)
+    });
+}
+
+#[test]
+fn a_folder_is_saved_and_read_with_any_memory() {
+    is_saved_with_any_memory(false, &[]);
+    is_saved_with_any_memory(true, &[]);
+    is_saved_with_any_memory(false, &[file("graph.txt"), file("later/what-comes.txt")]);
+    is_saved_with_any_memory(true, &[file("graph.txt")]);
 }
