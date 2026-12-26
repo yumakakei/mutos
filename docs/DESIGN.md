@@ -67,7 +67,7 @@ A typical path is as follows; the nodes can be rearranged freely.
 - The enabling of inputs on the timeline is shown **mixer by mixer**.
   - To stop a submix as a whole, disable its input on the mixer above.
 - Enabling and disabling an input is a **gain ramp**, not an instant switch between 0 and 1, so as to make no click. The length and the shape of the ramp are settings (principle 5), and the default length is a few milliseconds.
-- While an input is disabled, the nodes upstream of it keep processing, to keep the tails of reverbs and the internal states. An optimization that saves CPU time by stopping what is found to output silence may be added later, but it must not change the sound.
+- While an input is disabled, the nodes upstream of it keep processing, to keep the tails of reverbs and the internal states. An optimization that saves CPU time by stopping what is found to output silence may be added later, and what it changes counts in the bounds of the errors (§6).
 - The mixer view is the **settings screen of a mixer node** (principle 4), and differs with the kind of mixer: rows of faders and pans for a stereo mixer, a placement in three dimensions for a spatial mixer.
 
 ### 2.2 Quantization and dither
@@ -105,7 +105,7 @@ MUTOS is to have a spatial audio system of its own, which places sources anywher
   - Type checks compare the data of layouts. Two are the same where their channels are, in the same order.
   - This form of data is built into the model of the graph from the start (milestone M2, §14). Turning an enumeration into data later would mean remaking the project format and the type checks.
 - **Audio edges have a channel layout as their type.** The layout is data, as above, and is checked when an edge is connected. Layouts are converted by explicit conversion nodes; there is no implicit upmix or downmix (principle 1).
-- **Mixers have kinds.** The kind decides the placement parameters of each input and the layout of the output.
+- **Mixers have kinds.** The kind decides the placement parameters of each input, and what comes out: audio of a layout, or a scene.
   - The stereo mixer: gain and pan (with a pan law that is a setting). Its output is stereo.
   - The spatial mixer: gain, a position in three dimensions, the direction and directivity of the source, its spread and so on.
   - New kinds of mixer can be added without changing the model of the graph.
@@ -334,7 +334,7 @@ Harmony, scales, counterpoint and rows rest on one foundation (principle 8). It 
 - Positions on the timeline are stored as **rational numbers in units of beats** (not as integer ticks).
   - A beat is a quarter note, whatever the metre.
   - The numerator and the denominator have 63 bits each. Sums, products and comparisons are exact as long as the result has room, and otherwise the nearest fraction that has. A thousand beats into a song, that lies within $`10^{-16}`$ of a beat.
-- They are turned into positions in samples through the tempo map, during playback and export.
+- They are turned into positions in samples through the tempo map that their lane goes by (§4.4), during playback and export.
 - Tempo and metre are data of the timeline too (principle 2). There are as many of each as the music needs, and each lane tells which it goes by (§4.4).
 
 ### 4.1 Two bases of time
@@ -465,7 +465,7 @@ Notes have the meaning that MIDI 2.0 gives them (§11.4), and hold more than tha
 | | A name, such as C♯4 | A number, such as 60.774 |
 | --- | --- | --- |
 | How high it sounds | As the tuning of its lane has it (§4.5) | Just as high: 69 is 440 Hz, and 1 is a semitone, of which an octave has twelve equal ones |
-| When the tuning changes | It goes with the tuning | It stays |
+| When the lane takes another tuning | It goes with the tuning | It stays |
 | How it is written | As it tells | As the note tells, or else as the key has it (§4.5) |
 
 - **A note can have any pitch.** Numbers are binary64, so that quarter tones, just intonation and any division of the octave can be told by them, and the 32 bits that a pitch has in MIDI 2.0 are kept as they are.
@@ -660,11 +660,11 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
 - A prerendered output has, for each output port, **the hash (SHA-512, §11.5) of everything that decides the output as its key**, and is not used unless the key matches. The key includes:
   - the structure of the part (the nodes and edges of the expanded subgraph) and the values of all its parameters (the whole space of settings, principle 5);
   - its inputs: the outputs upstream (the key of the upstream where it is prerendered, otherwise, recursively, the key of the upstream part), the contents of the lanes of the timeline over the range concerned, and the hashes of the audio media;
-  - the sample rate and the tempo map of the project;
+  - the sample rate of the project, and its other settings by which the part is computed; the guides that the part goes by (tempo, tuning, metre and so on, §4.4), with the scales of these;
   - the identifiers, versions and states (below) of the plugins;
   - the build of MUTOS, as another build may compute more accurately, or put right what was wrong. The level of the instruction set is not in the key, as every level is held to the same bounds (§6.1).
-- **Invalidation by range of time:** an edit on the timeline does not change the output before the time of the edit, so only what follows the time of the edit is invalidated.
-  - Processing with internal state can carry a change at one time into everything after it (a delay with feedback, self-oscillation, the state of a compressor and so on). The length of a tail (docs/NODES.md §1.1) is the time from silence at the input to silence at the output, not the reach of a change. By default, everything from the time of the edit to the end of the project is invalidated.
+- **Invalidation by range of time:** an edit on the timeline changes the output from the time of the edit on, and before it as far as the part looks ahead. Once its latency has been taken off, a filter of linear phase or a lookahead responds before the edit begins. What is invalidated therefore begins at the time of the edit, less all the latency between what was edited and the output, and less the reach of the filter where a clip is resampled.
+  - Processing with internal state can carry a change at one time into everything after it (a delay with feedback, self-oscillation, the state of a compressor and so on). The length of a tail (docs/NODES.md §1.1) is the time from silence at the input to silence at the output, not the reach of a change. By default, everything from there to the end of the project is invalidated.
   - **The old output may be used again from some time on** where it stays within the bounds promised. The internal states of the computation made again are compared with the old one's snapshot of the same time. The bounds of the nodes' responses tell how much of that difference can reach any later output. Where this and the old output's own error together lie within the bounds, the old output serves from there on.
     - Nothing bounds that for parts that amplify differences, nor for those that contain plugins, whose internal states cannot be read. They are always made again to the end.
 - **Detecting changes of a plugin's state:** changes of parameters arrive as events, but the internal state of a plugin (samples loaded through its GUI, settings not exposed as parameters) may be invisible.
@@ -1557,7 +1557,7 @@ The exchange of keys and the signatures each join a classical method with a post
 - The processes of plugins are **not trusted**. Their messages, the contents of shared memory, and the latencies and parameter information that they report are all inputs to be checked before use, and are fuzzed.
 - The DAW does not stop when the process of a plugin crashes. Its nodes output silence, and the user interface shows the failure. The states of plugins are saved regularly, so that they can be restarted and restored.
 - Playback in real time has a deadline for responses. A block not returned by its deadline is taken as silence, and a plugin that misses repeatedly is isolated and stopped. The deadline and the number of misses before stopping are settings (principle 5).
-- **Offline computation does not fill with silence at a deadline.** Export, prerendering and analysis (docs/NODES.md §3.2) wait for the plugin's response: filling with silence at a deadline would make the result of the same project depend on the load at the time.
+- **Offline computation does not fill with silence at a deadline.** Export, prerendering and analysis (docs/NODES.md §3.2) wait for the plugin's response: an output that is filled with silence at a deadline is not the right result, and nothing bounds its error.
   - The limit of waiting that detects a hang is a setting apart from the deadline of real time. Beyond the limit, the computation stops with an error shown to the user. It is never filled silently with silence.
 
 #### Rules that keep faults from spreading
@@ -2203,7 +2203,7 @@ A lane of a sort that is not known is kept as a whole.
   - Media that users import (WAV, FLAC, MP3 and so on) are stored **byte for byte, without encoding them again**. They have the same hash as the original files, which users can check against the files they have, and lossy formats are not degraded by conversion. (An audio track taken out of a container has a hash different from the original file's; the hash of the original file is recorded in the manifest as its provenance.)
   - **Media in lossy formats are stored as their encoded bits too.** Keeping only the decoded PCM would lose the information of the quantization inside the coding (the quantized values of the MDCT's coefficients, their steps, the shapes of windows and so on), and with it decoding that removes the degradation of lossy coding by those intervals (the extension of bit completion, docs/NODES.md §2.6). Decoded results are derived data, which can be made again from the bits.
   - **Where derived data is kept:**
-    - The results of heavy optimization (bit completion, decoding by intervals, docs/NODES.md §2.6) **are saved in the project** (as audio that MUTOS makes, §11.6), so that they sound the same when opened on another machine or build. The conditions they were made under (the hash of the original medium, the parameters, the version of MUTOS) are recorded in the manifest as their provenance, and they are made again when the parameters change.
+    - The results of heavy optimization (bit completion, decoding by intervals, docs/NODES.md §2.6) **are saved in the project** (as audio that MUTOS makes, §11.6), as they take long to compute. The conditions they were made under (the hash of the original medium, the parameters, the version of MUTOS) are recorded in the manifest as their provenance, and they are made again when the parameters change.
     - What is light and can be made again by MUTOS itself, such as decoding as the standard specifies, is not saved but computed at every reading.
   - **Containers and codings are handled apart.**
     - From containers (MP4, MOV, MKV and so on), the access units of an audio track are taken out **without encoding them again**, and stored with the decoder's configuration (AAC's AudioSpecificConfig and the like) in a simple format of MUTOS's own (a sequence of access units with their lengths). The video as a whole is not stored. Taking a container apart is much simpler than decoding, so the parts needed to take out an audio track are written by MUTOS itself, and fuzzed (§13.1).
@@ -3059,7 +3059,7 @@ A tool that exports without a user interface comes before the user interface, bu
 | M6 | Hosting plugins (§10), starting with the isolation on Linux. The management of external processes, and the rules that keep faults from spreading (§10.1). The approval of plugins (§10.10). The trust levels and their record (§11.7). The protection of the local record (§11.8). The records of where a crash happened, and trial openings (§11.12). The processes that read media and render (§8.4). Noticing a shortage of memory, and committing the journal sooner (§11.11). The ASIO host (§8.2). After the tests of the required layers pass, AppArmor and then SELinux as optional layers (§10.11). | The tests of the faults of external processes (§13.1) pass on the three systems. IPC and seccomp's notifications are fuzzed. The tests of isolation (forbidden operations are refused) pass both with the optional layers and without them. In the fuzzing of the protected view (§11.7), no process of a plugin starts. No binary that has not been approved is loaded. Tampering with the record does not loosen the defences. |
 | M7 | The frontends: the model of the canvases (§8.1), Qt first (the development environment is Kubuntu), then WinUI and SwiftUI. The separation of the UI process, the protection of its communication, and its isolation (§8.4 to §8.6). What is done against updates, hangs and a project open in two places (§8.7). Showing strings from outside (§11.13). The bar of the protected view, and changing the level (§11.7). The screens of the recovery (§11.11). Safe mode, and the screens that find the cause (§11.12). The main screen (§8.8), with recording (§3.8). | The fuzzing of sequences of edit operations passes on the model of the user interface too. Each system's design guidelines are checked to be followed. Killing the UI process does not interrupt playback. |
 | M8 | The rest of the initial nodes (docs/NODES.md), decoders of FLAC and MP3, the export dialog (dither, §2.2), the single-file form (§11.6). | Each node lies within its bounds of error of its reference. The conversion between the single-file form and the folder form is exact byte for byte. |
-| M9 | The counterpoint mode (§3.7): the screen of the voices, the rules and their evaluation, making one voice, improving a voice with a set number of changed notes, making two voices at once. | On short examples, the least penalty and the number of melodies that reach it are those of an exhaustive search. The evaluation of Fux's examples agrees with the literature. The computation can be stopped midway. |
+| M9 | The counterpoint mode (§3.7): the screen of the voices, the rules and their evaluation, making one voice, improving a voice with a set number of changed notes, making two voices at once. Then the suggestion and the analysis of chords, and the help with rows (§3.7). | On short examples, the least penalty and the number of melodies that reach it are those of an exhaustive search. The evaluation of Fux's examples agrees with the literature. The computation can be stopped midway. |
 | M10 | Working together (§8.9): the two kinds of processes, invitations and check numbers, the orderer and its exchange, permissions, revocations, handing over media and prerendered outputs. | All that §8.9 lists as tested passes. The messages that arrive are fuzzed. Whichever process is ended by force, the project is not lost. |
 
 These belong to the conditions of none of the stages, and come after M6.

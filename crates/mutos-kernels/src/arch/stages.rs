@@ -7,7 +7,8 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The stages of the complex transform (`crate::fft`) by the kernels: those whose numbers lie in blocks of 8 real and 8
-//! imaginary parts. Each makes the operations of its portable form in `fft::stages`, and so its bits.
+//! imaginary parts. Each makes the operations of its portable form in `fft::stages`, and the bound of their errors is that
+//! of the plan (`crate::fft`).
 //!
 //! The blocks between two stages may lie in two halves, apart from one another, as the caller's own arrays of real and of
 //! imaginary parts give room for: a stage writes the outputs of the first groups to one and those of the others to the

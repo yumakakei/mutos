@@ -7,8 +7,8 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The steps of the real transform (`fft::real`) around the complex one of half its length, by the kernels: its bins from
-//! both ends at a time, and its numbers in pairs out of two arrays. Each makes the operations of its portable form, and so
-//! its bits.
+//! both ends at a time, and its numbers in pairs out of two arrays. Each makes the operations of its portable form, and the
+//! bound of their errors is that of the plan (`crate::fft`).
 
 use std::mem::{MaybeUninit, offset_of};
 

@@ -16,7 +16,7 @@ It assumes every principle of [docs/DESIGN.md](DESIGN.md): principle 5 (no const
 ## 1. Policies
 
 - **Sharing:** an algorithm used by several nodes is implemented in one place and shared. The same processing is not written again in different nodes.
-- **Planning apart from execution:** the preparatory computations that parameters decide, such as the length of an FFT, the coefficients of a filter and the arrangement of the partitions of a convolution, are made as **plans**, off the audio thread (the preparation of NODES §1.1). The audio thread only executes plans, and neither allocates memory nor computes coefficients (DESIGN §5). This follows FFTW's separation of planning and execution.
+- **Planning apart from execution:** the preparatory computations that parameters decide, such as the length of an FFT, the coefficients of a filter and the arrangement of the partitions of a convolution, are made as **plans**, off the audio thread (the preparation of NODES §1.1). The audio thread only executes plans, and does nothing for which memory has to be allocated (DESIGN §5). While a parameter moves, it computes the coefficients of every sample (§2.3). This follows FFTW's separation of planning and execution.
   - Where several nodes use the same plan (FFTs of the same length and the like), the compilation of the schedule makes them share one read-only plan. Plans are freed off the audio thread (DESIGN §5).
   - **A plan is a function of its parameters** and of the level of the instruction set (DESIGN §7.3) alone. Algorithms are never chosen by measuring execution time, as FFTW's measure mode does: the load on the machine would then decide what runs, and the tests would not know which algorithms to measure the error of.
   - Heavy plans (the design of a long FIR by optimization and the like) are made on worker threads. In playback in real time, the old plan sounds until the new plan is published. Export and prerendering wait for the plan before computing, and never compute with an old one.
@@ -38,7 +38,7 @@ It assumes every principle of [docs/DESIGN.md](DESIGN.md): principle 5 (no const
 
 ## 2. The parts
 
-The parts of §2.1, §2.3, §2.7 to §2.9 and §2.20 are in the code, and state the bounds of their errors here. The others are designs. Each gets its bounds in its section when it is made.
+The parts of §2.1, §2.3, §2.7 to §2.9 and §2.20 to §2.23 are in the code, and state the bounds of their errors here. The others are designs. Each gets its bounds in its section when it is made.
 
 ### 2.1 Resampling by powers of 2: multistage filters
 

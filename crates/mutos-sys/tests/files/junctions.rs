@@ -28,11 +28,12 @@ fn linked(name: &str) -> (PathBuf, Directory, bool) {
     fs::create_dir(own.join("states")).expect("a directory");
     fs::write(own.join("graph.txt"), b"graph").expect("a file");
     fs::write(own.join("states/one"), b"one").expect("a file");
+    // The folder of the tests can have slashes in its path, which the command takes for the beginnings of switches.
+    let plain = |path: PathBuf| path.components().collect::<PathBuf>();
     for (to, from) in [(path.join("other"), "media"), (own.join("states"), "canvas")] {
         let made = Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(own.join(from))
-            .arg(to)
+            .args([plain(own.join(from)), plain(to)])
             .output();
         let made = made.expect("the command");
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));

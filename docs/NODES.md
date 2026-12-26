@@ -190,7 +190,7 @@ Some methods in common use err by about as much as the signal itself over a wide
 
 - It is the end point of an export. The format is chosen among BW64 and WAV, with 16, 24 or 32-bit integers or 32 or 64-bit floating point. The options of dither and noise shaping are shown only for integer formats (DESIGN §2.2).
 - It checks for non-finite values (DESIGN §13.3).
-- At the end of its range, an export adds the longest tail of the nodes upstream (§1.1), or a length that the user gives.
+- At the end of its range, an export adds the tails of the nodes upstream (§1.1), or a length that the user gives. Tails add up along a path, and where paths join, the longest counts.
 - It can write the SHA-512 of the output as a file of its own (DESIGN §11.6).
 
 ### 2.4 Filters and EQ
@@ -249,10 +249,10 @@ Some methods in common use err by about as much as the signal itself over a wide
 
 ### 2.8 Sources
 
-- **Note lanes and control lanes** output what lies on their lanes (DESIGN §3.3): notes with the meaning of UMP, and sequences of breakpoints in a value space.
+- **Note lanes and control lanes** output what lies on their lanes (DESIGN §3.3): notes with all that they hold (DESIGN §4.4), and sequences of breakpoints in a value space.
 - **Test signals:** sine, sweep (linear or logarithmic), impulse, square wave and the like. Periodic waveforms are sums of the harmonics up to the Nyquist frequency, so that nothing folds. An impulse sent through a graph also checks delay compensation, by the times at which it arrives on each path.
 - **Noise:** white, pink and brown. The distribution, and the filter that approximates pink noise, can be set.
-- **The metronome** clicks along the tempo map and the time signature, with other sounds for the first beat of a bar. Its edges decide where it goes, to the headphones of the player alone for instance (DESIGN §3.8).
+- **The metronome** clicks along the tempo and the metre that it goes by, with a sound of its own for each level of the groups of a bar, or for each of their names (DESIGN §4.3). Its edges decide where it goes, to the headphones of the player alone for instance (DESIGN §3.8).
 - **The simple sampler (later)** plays media by notes.
 
 ### 2.9 Routing and structure

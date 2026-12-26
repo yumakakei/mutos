@@ -8,7 +8,8 @@
 
 //! The engine of MUTOS (docs/DESIGN.md §5, §6.2). It compiles the graph into a schedule off the
 //! audio thread, hands the schedule to the audio thread, runs it on worker threads as the graph's
-//! dependencies allow, and takes the old schedule back to free it off the audio thread. Its output
-//! depends neither on the timing of the threads nor on the length of the host's blocks.
+//! dependencies allow, and takes the old schedule back to free it off the audio thread. Whatever the
+//! timing of the threads and the length of the host's blocks, its output lies within the bounds of
+//! the errors that the nodes promise.
 //!
 //! Nothing is here yet: the crate is filled in milestone M3 (docs/DESIGN.md §14).
