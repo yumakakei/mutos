@@ -275,6 +275,55 @@ impl Project {
         Ok(scope)
     }
 
+    /// Makes edits as they have been made before, in another copy of the project or before the project was lost. Whether anything
+    /// is wrong then is not looked at, as it was so there. What comes back may have a number that has been given before.
+    ///
+    /// # Errors
+    ///
+    /// Where an edit cannot be made, as in another project, or where the files could not tell what it leaves. Then none is made.
+    pub fn follow(&mut self, edits: &mut [Edit]) -> Result<Scope, Refused> {
+        let mut new = Vec::new();
+        for edit in &*edits {
+            let mut own = Vec::new();
+            edit.numbers(&mut own)?;
+            new.try_reserve(own.len())?;
+            new.extend(own.into_iter().map(|id| (edit.space(), id)));
+        }
+        new.sort_unstable();
+        new.dedup();
+        let last = new.iter().map(|(_, id)| *id).max().filter(|last| *last >= self.next);
+        let next = last.map_or(Ok(self.next), |last| last.next().ok_or(Refused::Number(last)))?;
+        // How often something has each of these numbers already. In files that someone has written it may be more than once.
+        let count = |project: &Self, (space, id): &(Space, Id)| project.count(*space, *id);
+        let mut before = Vec::new();
+        before.try_reserve_exact(new.len())?;
+        before.extend(
+            new.iter()
+                .map(|new| if new.1 < self.next { count(self, new) } else { 0 }),
+        );
+        let mut scope = Scope::default();
+        for at in 0..edits.len() {
+            let own = &mut edits[at..=at];
+            scope.add(self, own);
+            if let Err(refused) = own.iter_mut().try_for_each(|edit| self.exchange(edit)) {
+                self.take_back(&mut edits[..at]);
+                return Err(refused);
+            }
+            scope.add(self, own);
+        }
+        let mut twice = new
+            .iter()
+            .zip(before)
+            .filter(|(new, before)| count(self, new) > (*before).max(1));
+        let followed = twice.next().map_or(Ok(()), |((_, id), _)| Err(Refused::Number(*id)));
+        if let Err(refused) = followed.and_then(|()| self.check_telling(edits)) {
+            self.take_back(edits);
+            return Err(refused);
+        }
+        self.next = next;
+        Ok(scope)
+    }
+
     /// Makes the edits up to the first that cannot be made, and tells how many have been made then, or which number is the next
     /// one afterwards.
     fn make(&mut self, edits: &mut [Edit], scope: &mut Scope) -> Result<Id, (usize, Refused)> {

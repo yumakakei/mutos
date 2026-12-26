@@ -47,6 +47,13 @@ mutos-timeline = { path = "../../crates/mutos-timeline" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
+name = "deeds"
+path = "fuzz_targets/deeds.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "edits"
 path = "fuzz_targets/edits.rs"
 test = false

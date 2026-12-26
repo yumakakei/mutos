@@ -18,7 +18,7 @@ use crate::edit::{Changes, Edit};
 use crate::project::Project;
 
 /// Where something has its number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Space {
     Graph,
     Timeline,
@@ -121,6 +121,51 @@ fn of_each<T>(all: &mut Vec<Id>, changes: &Changes<Id, T>, within: impl Fn(&mut 
         within(all, thing)?;
     }
     Ok(())
+}
+
+impl Project {
+    /// How many things have this number, in the graph or in the timeline.
+    pub(crate) fn count(&self, space: Space, id: Id) -> usize {
+        let one = usize::from;
+        match space {
+            Space::Graph => {
+                let definitions = self.graph.definitions.entries().iter();
+                let networks = definitions.map(|(_, definition)| &definition.network);
+                let of = |network: &Network| {
+                    let rows = network.nodes.entries().iter().flat_map(|(_, node)| &node.rows);
+                    one(network.nodes.get(&id).is_some()) + rows.filter(|row| **row == id).count()
+                };
+                let own = one(self.graph.definitions.get(&id).is_some()) + of(&self.graph.network);
+                own + networks.map(of).sum::<usize>()
+            }
+            Space::Timeline => {
+                let all = &self.timeline;
+                let own = [
+                    all.scales.get(&id).is_some(),
+                    all.steps.get(&id).is_some(),
+                    all.rows.get(&id).is_some(),
+                    all.statements.get(&id).is_some(),
+                    all.guides.get(&id).is_some(),
+                    all.lanes.get(&id).is_some(),
+                ];
+                let within = all.lanes.entries().iter().map(|(_, lane)| match &lane.content {
+                    Content::Notes(notes) => {
+                        let layers = notes.layers.entries().iter();
+                        let notes_of = layers.map(|(_, layer)| one(layer.notes.get(&id).is_some()));
+                        one(notes.layers.get(&id).is_some()) + notes_of.sum::<usize>()
+                    }
+                    Content::Control(_) => 0,
+                    Content::Audio(audio) => {
+                        let clips = audio.clips.entries().iter();
+                        let takes = clips.map(|(_, clip)| one(clip.takes.get(&id).is_some()));
+                        one(audio.clips.get(&id).is_some()) + takes.sum::<usize>()
+                    }
+                    Content::Marks(marks) => one(marks.get(&id).is_some()),
+                });
+                own.into_iter().map(one).sum::<usize>() + within.sum::<usize>()
+            }
+        }
+    }
 }
 
 /// All numbers of a project, in order.

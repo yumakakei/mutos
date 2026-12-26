@@ -9,7 +9,7 @@
 //! What a file has beside what this version of MUTOS knows (docs/DESIGN.md §11.2): lines and attributes of a later version, of
 //! scripts and of users, and comments. They stay where they are, however often the file is read and written.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt::{self, Write as _};
 use std::hash::Hash;
 
@@ -353,6 +353,24 @@ impl Kept {
     pub fn numbers(&self) -> impl Iterator<Item = Id> {
         let lines = self.blocks.values().flatten().flatten();
         lines.filter_map(|(_, line)| id(line.split_whitespace().nth(1)?).ok())
+    }
+
+    /// Takes what is kept of other lines in, in the place of what was kept of the same ones.
+    pub(crate) fn join(&mut self, other: Self) -> Result<(), TryReserveError> {
+        // Comments before all else belong to no thing.
+        let Self {
+            before,
+            blocks,
+            attributes,
+            ..
+        } = other;
+        self.before.try_reserve(before.len())?;
+        self.before.extend(before);
+        self.blocks.try_reserve(blocks.len())?;
+        self.blocks.extend(blocks);
+        self.attributes.try_reserve(attributes.len())?;
+        self.attributes.extend(attributes);
+        Ok(())
     }
 
     /// Whether anything is kept of a line.

@@ -252,6 +252,7 @@ Every change to a project, be it to the graph, the timeline, the settings, the m
 
 - Many entries are changed in one pass through their table. To take 100,000 notes out of a million takes a tenth of a second so, and some twelve minutes one by one (on an i7-1360P), as each that goes from the middle moves all behind it.
 - **A project in which something is wrong can be edited all the same.** Files can be edited by hand (§11.5) and may then hold several mistakes. As long as one is left, a step may leave something wrong too, so that they are put right one after the other. Where all is right, no step makes anything wrong.
+- **A copy of the project can follow a step,** as those of the other processes do (§8.4), and as a lost project does while it is recovered (§11.11). Whether something is wrong afterwards is not checked once more, as it was so in the first copy. A step that does not fit to the copy, as it is one of another project, is refused as a whole.
 - **What no file can tell is refused, whatever else is wrong with the project:** a name for something that the graph does not have, a sound without a sample rate above 0, or a second date of creation. The file would lose it, or could not be read any more.
 - The operations are inputs of fuzzing as they are (the arbitrary sequences of edit operations of §13.1). A step is compared with a plain way of making it on a copy, entry by entry with a check of everything: it is made or refused alike, and to the same end. What is undone is exactly as it was.
 
@@ -2628,6 +2629,41 @@ Neither the crash of a process nor a power failure is to lose the work. The rele
 - **An operation is written after it has been applied.** Written first, an operation that crashes the core process while it is applied would remain in the journal, and every recovery would crash. Written after, it never enters the journal, and the recovery goes back to right before it.
 - **Nothing is ever appended to an old journal.** After a recovery, a new journal is made. Operations written behind an end that was cut off could not be read.
 
+#### How a step is told
+
+**The contents of an entry are lines of text, the same as in the files of the project (§11.3, §11.4).** So what reads and writes the files serves the journal too, and people can read what was done.
+
+```
+made "Two notes for one"
+notes #1 #11
+-note #13
++  note #64 1 1/4 F4 velocity=0.55
++  note #65 5/4 1/4 F4 velocity=0.55
+```
+
+- The first line tells what was done: `made` with the name of the step, and with the number of its gesture where it belongs to one (`movement=7`, §3.6), `undone`, or `redone`.
+- Each operation begins with a line that names its table, and that in which this lies. Below it stand the lines of what comes to stand there, with `+` before them, and what goes, with `-`: no more than the kind and the number, the name or the place. They stand in the order of these keys.
+- What is undone is told by the values that come back, and not just as "undone". So it can be followed where the step was made before the journal began.
+- What a thing has that MUTOS does not know (§11.3) is told with it, so that it comes back with the thing.
+- **Each operation has one form.** MUTOS tells what it has read once more, and takes only lines that come out the same. So no line is read as something else than it tells, and none is passed over.
+
+| First line | What the operation changes |
+| --- | --- |
+| `nodes`, `edges` | The uppermost network, or with `of=#40` that of a definition |
+| `node-rows #8`, `settings #8` | The rows and the settings of a node, with `of` as well |
+| `definitions`, `inputs #40`, `outputs #40`, `parameters #40` | The definitions of subgraphs, and the ports and parameters of one |
+| `names`, `places` | The names of nodes, rows and definitions (`name #8 "Piano"`), and the places of nodes |
+| `scales`, `steps`, `rows`, `guides`, `statements`, `by` | What `scales.txt` and `guides.txt` hold |
+| `order`, `project`, `work`, `media`, `states` | What `canvas.txt`, `settings.txt`, `meta.txt` and the manifest hold |
+| `lanes` | Whole lanes. The number of each stands behind `=` (`=lane #3`), and all of its file follows |
+| `lane-name #1`, `lane-by #1` | The name and the icon of a lane, and the guides by which it goes |
+| `layers #1`, `layer-choices #1` | The layers of a lane of notes, and which of them is heard |
+| `notes #1 #11`, `controls #1 #11`, `control-points #1 #11 0 change/64` | The notes and the controls of a layer, and the points of one of these |
+| `points #2`, `marks #59` | The points of a lane of a control, and the marks of a lane of marks |
+| `clips #3` | The clips of a lane of audio |
+| `frame #3 #30`, `takes #3 #30`, `take-choices #3 #30` | Of a clip, its place, ends, level and fades; its takes; and which of them is heard |
+| `clip-controls #3 #30`, `clip-points #3 #30 levels` | What a clip has for other lanes, and the points of its level, or of what it has for one of these (`values #2`) |
+
 #### What can be lost
 
 | What happened | What is lost |
@@ -2893,7 +2929,7 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **Input from external devices:** MIDI and UMP messages, and the results of negotiating formats with audio devices.
 - **The cache of prerendering:** the files in the cache's folder are taken as inputs that other processes can rewrite. Reading checks the key against the hash of the file, and what does not match is not used but made again (§5.2). The index of the cache and every chunk of BW64 are fuzzed.
 - **The boundaries between the core process, the audio process and the UI process (§8.4, §8.5):** edit operations, their copies, the hashes that compare them, and connecting again after a restart. Messages of types that may not be sent, answers of an old generation or not asked for, and starting the core process with arbitrary file descriptors and environment variables.
-- **The recovery journal (§11.11):** entries that are cut off, broken, out of order, or from another journal.
+- **The recovery journal (§11.11):** entries that are cut off, broken, out of order, or from another journal. The lines that tell of steps: a copy of the project follows any steps by them, and has the same files after each; and any other lines are refused, or lead to a project that can be written and read.
 - **The names and kinds of files (§11.13):** paths that lead outside, links, named pipes, devices, reserved names, names that clash by normalization.
 - **The strings that are shown (§11.13):** tags of markup, control characters, characters that change the direction, escape sequences, extremely long names.
 - **Nesting and expansion (§13.3):** extremely deep nesting, subgraphs that grow exponentially.

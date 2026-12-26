@@ -292,7 +292,7 @@ fn put_into(lane: &mut Lane, edit: &Edit) -> bool {
 }
 
 /// All numbers of the graph, and all of the timeline, each as often as something has it.
-fn numbers(project: &Project) -> [Vec<Id>; 2] {
+pub fn numbers(project: &Project) -> [Vec<Id>; 2] {
     let of_network = |network: &Network| -> Vec<Id> {
         let nodes = network.nodes.entries().iter();
         nodes

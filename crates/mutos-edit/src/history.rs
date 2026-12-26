@@ -172,12 +172,30 @@ impl History {
     /// # Errors
     ///
     /// Where [`Project::apply`] refuses it.
-    pub fn make(&mut self, project: &mut Project, mut step: Step, kinds: &dyn Kinds) -> Result<Scope, Refused> {
+    pub fn make(&mut self, project: &mut Project, step: Step, kinds: &dyn Kinds) -> Result<Scope, Refused> {
+        self.make_by(project, step, |project, edits| project.apply(edits, kinds))
+    }
+
+    /// Makes a step as it has been made before, in another copy of the project or before the project was lost.
+    ///
+    /// # Errors
+    ///
+    /// Where [`Project::follow`] refuses it.
+    pub fn follow(&mut self, project: &mut Project, step: Step) -> Result<Scope, Refused> {
+        self.make_by(project, step, Project::follow)
+    }
+
+    fn make_by(
+        &mut self,
+        project: &mut Project,
+        mut step: Step,
+        by: impl Fn(&mut Project, &mut [Edit]) -> Result<Scope, Refused>,
+    ) -> Result<Scope, Refused> {
         let scope = loop {
             // The step takes the place of one that had been undone, if there is any.
             let more = usize::from(self.made == self.steps.len());
             let room = self.steps.try_reserve(more).map_err(Refused::from);
-            match room.and_then(|()| project.apply(&mut step.edits, kinds)) {
+            match room.and_then(|()| by(project, &mut step.edits)) {
                 Err(Refused::Memory) if self.forget() => {}
                 made => break made?,
             }
@@ -214,6 +232,51 @@ impl History {
     #[must_use]
     pub fn next_to_redo(&self) -> Option<&str> {
         self.steps.get(self.made).map(|step| step.name.as_str())
+    }
+
+    /// The edits by which the last step would be undone, in the order in which they are made then; none where there is no step.
+    #[must_use]
+    pub fn undoing(&self) -> Option<impl Iterator<Item = &Edit>> {
+        let step = self.steps.get(self.made.checked_sub(1)?)?;
+        Some(step.edits.iter().rev())
+    }
+
+    /// Those by which the step would be made again that was undone last; none where there is no such step.
+    #[must_use]
+    pub fn redoing(&self) -> Option<impl Iterator<Item = &Edit>> {
+        self.steps.get(self.made).map(|step| step.edits.iter())
+    }
+
+    /// Undoes a step by the edits by which it has been undone before, in another copy of the project or before the project was
+    /// lost. Where it is not the last one of this history, as it was made before that began, all that this has is given up, as
+    /// it does not fit to what is there then.
+    ///
+    /// # Errors
+    ///
+    /// Where [`Project::follow`] refuses the edits.
+    pub fn undo_by(&mut self, project: &mut Project, edits: Vec<Edit>) -> Result<Scope, Refused> {
+        let is_last = self.undoing().is_some_and(|own| own.eq(&edits));
+        let undone = if is_last { self.undo(project) } else { None };
+        undone.map_or_else(|| self.beside(project, edits), Ok)
+    }
+
+    /// The same of a step that was undone and is made again.
+    ///
+    /// # Errors
+    ///
+    /// Likewise.
+    pub fn redo_by(&mut self, project: &mut Project, edits: Vec<Edit>) -> Result<Scope, Refused> {
+        let is_next = self.redoing().is_some_and(|own| own.eq(&edits));
+        let redone = if is_next { self.redo(project) } else { None };
+        redone.map_or_else(|| self.beside(project, edits), Ok)
+    }
+
+    /// Makes edits of which this history knows nothing.
+    fn beside(&mut self, project: &mut Project, mut edits: Vec<Edit>) -> Result<Scope, Refused> {
+        let scope = project.follow(&mut edits)?;
+        self.steps.clear();
+        self.made = 0;
+        Ok(scope)
     }
 
     /// Undoes the last step and tells what that concerns; none where there is no step.

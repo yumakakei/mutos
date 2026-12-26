@@ -15,10 +15,10 @@
 
 use std::fmt::Write as _;
 
-use mutos_edit::{History, Project, Step};
+use mutos_edit::{Edit, History, Project, Step};
 use mutos_graph::{Digest, Table};
 use mutos_hash::sha512;
-use mutos_project::{Document, File, Manifest, Unread, Written};
+use mutos_project::{Deed, Document, File, Manifest, Unread, Written};
 
 #[path = "../properties/mod.rs"]
 pub mod files;
@@ -189,6 +189,229 @@ pub fn work(document: &mut Document, notices: usize, hand: &mut Hand<'_>) -> Cou
     assert!(ended == begun, "something is left of what was undone");
     document.project.next = next;
     counts
+}
+
+/// A copy of a project, which is read from its files.
+pub fn copy_of(document: &Document) -> Document {
+    let Written { manifest, texts, .. } = document.write().expect("memory for small files");
+    Document::read(manifest, texts).expect("a project").document
+}
+
+/// The edits of something that is done.
+fn edits_of(deed: &Deed) -> &[Edit] {
+    match deed {
+        Deed::Made(step) => &step.edits,
+        Deed::Undone(edits) | Deed::Redone(edits) => edits,
+    }
+}
+
+/// Does to a project what a hand does, while a copy of it hears of that in lines and follows. After each of these things, both
+/// have the same files, byte by byte. From time to time, the copy is a new one, which has no history.
+pub fn follow(document: &mut Document, hand: &mut Hand<'_>) -> Counts {
+    let mut copy = copy_of(document);
+    let (mut history, mut its, mut counts) = (History::default(), History::default(), Counts::default());
+    // How many copies there have been before this one.
+    let mut old = 0;
+    while let Some(which) = hand.next(10) {
+        let (told, edits) = match which {
+            9 => {
+                (copy, its, old) = (copy_of(document), History::default(), old + 1);
+                continue;
+            }
+            6 => {
+                let told = document.told_undone(&history).expect("memory for some lines");
+                let edits = format!("{:?}", history.undoing().map(Iterator::collect::<Vec<_>>));
+                assert_eq!(history.undo(&mut document.project).is_some(), told.is_some());
+                counts.undone += usize::from(told.is_some());
+                (told, edits)
+            }
+            7 => {
+                let told = document.told_redone(&history).expect("memory for some lines");
+                let edits = format!("{:?}", history.redoing().map(Iterator::collect::<Vec<_>>));
+                assert_eq!(history.redo(&mut document.project).is_some(), told.is_some());
+                (told, edits)
+            }
+            _ => {
+                // Some movements go on while a new copy is made. It knows their steps from there on, and not by the same names.
+                let movement = [None, Some(old), Some(u64::MAX - old), Some(1 << 40)][which % 4];
+                let is_across = if movement == Some(1 << 40) { "~" } else { "" };
+                let name = format!("「{}」 \"b\"{is_across}", counts.made);
+                let edits = hand.step(&document.project);
+                let step = Step { name, edits, movement };
+                let told = document.told(&step).expect("memory for some lines");
+                let edits = format!("{:?}", Some(&step.edits));
+                let is_made = history.make(&mut document.project, step, &TestKinds).is_ok();
+                counts.made += usize::from(is_made);
+                counts.refused += usize::from(!is_made);
+                (is_made.then_some(told), edits)
+            }
+        };
+        let Some(told) = told else { continue };
+        let deed = copy.hear(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+        if document.project.check(&TestKinds).is_ok() {
+            assert_eq!(format!("{:?}", Some(edits_of(&deed))), edits, "{told}");
+        }
+        deed.follow(&mut copy, &mut its)
+            .unwrap_or_else(|refused| panic!("{refused:?} of\n{told}"));
+        let (own, other) = (document.write(), copy.write());
+        assert!(own.is_ok() && own == other, "the files differ after\n{told}");
+        // What the copy can undo is what was done last, as far as it has heard of it.
+        for (own, other) in [
+            (history.next_to_undo(), its.next_to_undo()),
+            (history.next_to_redo(), its.next_to_redo()),
+        ] {
+            let is_unknown = old > 0 && other.is_none_or(|other| other.ends_with('~'));
+            assert!(is_unknown || own == other, "{own:?} is not {other:?} after\n{told}");
+        }
+    }
+    // The copy goes back as far as it can, and forth again.
+    let last = copy.write().expect("memory for small files");
+    let undone = std::iter::from_fn(|| its.undo(&mut copy.project)).count();
+    (0..undone).for_each(|_| assert!(its.redo(&mut copy.project).is_some()));
+    assert!(
+        copy.write() == Ok(last),
+        "something is otherwise after all has been undone and made again"
+    );
+    counts
+}
+
+/// Lines that may tell of something that is done, or not. A project that follows them comes back from its files.
+pub fn hear(document: &mut Document, told: &str) -> bool {
+    let Ok(deed) = document.hear(told) else {
+        return false;
+    };
+    let is_done = deed.follow(document, &mut History::default()).is_ok();
+    let Written { manifest, texts, .. } = document.write().expect("memory for small files");
+    let notices = Document::read(manifest, texts).expect("a project").notices.len();
+    comes_back(document, notices);
+    is_done
+}
+
+/// How the edits of each table are told, on the song, by the names of their kinds.
+const EVERY_TABLE: [(&str, &str); 38] = [
+    (
+        "Nodes",
+        "nodes\n-node #10\n+node #64 mixer\n+  row #65\n+  set level#65 -3.0\n",
+    ),
+    ("Nodes", "nodes of=#40\n-node #41\n+  node #64 gain\n"),
+    ("NodeRows", "node-rows #8\n+  row #9\n+  row #64\n"),
+    (
+        "Settings",
+        "settings #8\n+  set level -3.0\n-set level#9\n+  set shape curve:\n+    point 0.0 1.0\n",
+    ),
+    ("Edges", "edges\n+edge #1.out #6.in\n-edge #7.in#8\n"),
+    ("Edges", "edges of=#40\n+  edge #40.in #41.in\n-edge #40.out\n"),
+    (
+        "Definitions",
+        "definitions\n-definition #40\n+definition #64\n+  input in audio stereo\n+  node #65 gain\n",
+    ),
+    ("Inputs", "inputs #40\n-input in\n+  input more notes\n"),
+    ("Outputs", "outputs #40\n+  output more audio\n-output out\n"),
+    (
+        "Parameters",
+        "parameters #40\n+  parameter more whole default=2\n-parameter order\n",
+    ),
+    ("Scales", "scales\n-scale #50\n+scale #64 name=\"a\"\n+  up 0.0 1\n"),
+    (
+        "Steps",
+        "steps\n-steps #52\n+steps #64 level name=\"a\"\n+  value -3.0\n",
+    ),
+    ("Rows", "rows\n-row #53\n+row #64 #50 0,2,1\n"),
+    ("Statements", "statements\n-statement #57\n+statement #64 #53 plus=2\n"),
+    ("Guides", "guides\n-guide #54\n+tempo #64\n+  point 0 120.0\n"),
+    ("GoesBy", "by\n-by tempo\n+by chord #64\n"),
+    ("Order", "order\n+lanes #2 #1\n"),
+    (
+        "Lanes",
+        "lanes\n-lane #2\n=lane #64\n+mutos lane 1\n+\n+lane #64 control level\n+point 0 -3.0\n",
+    ),
+    ("LaneName", "lane-name #1\n+lane name=\"a b\" icon=piano\n"),
+    ("LaneGoesBy", "lane-by #1\n+by tempo #64\n-by tuning\n+by key none\n"),
+    (
+        "Layers",
+        "layers #1\n-layer #11\n+layer #64\n+  note #65 0 1 C4 velocity=0.5\n",
+    ),
+    ("LayerChoices", "layer-choices #1\n+use 4 #20\n-use 16\n"),
+    (
+        "Notes",
+        "notes #1 #11\n-note #12\n+  note #64 0 1/2 - key=snare velocity=0.5\n+    mark finger 3\n",
+    ),
+    (
+        "LayerControls",
+        "controls #1 #11\n+  control 0 bend\n+    point 0 0.5\n-control 0 change/64\n",
+    ),
+    (
+        "LayerPoints",
+        "control-points #1 #11 0 change/64\n-point 4\n+    point 5 1.0 line 0.0\n",
+    ),
+    (
+        "LayerPoints",
+        "control-points #1 #11 2 cutoff log/Hz\n+    point 5 800.0\n",
+    ),
+    ("Points", "points #2\n+point 1 800.0\n-point 16\n"),
+    (
+        "Clips",
+        "clips #3\n-clip #35\n+clip #64 second 1/2 anchor=0 from=0 to=1 level=0.0\n",
+    ),
+    (
+        "Frame",
+        "frame #3 #30\n+clip #30 beat 8 anchor=0 from=0 to=12 level=-3.0 in=1/10,power\n",
+    ),
+    ("Takes", "takes #3 #30\n-take #31\n"),
+    (
+        "TakeChoices",
+        "take-choices #3 #30\n+  use 3 #32 fade=1/50,power\n-use 5\n",
+    ),
+    (
+        "ClipControls",
+        "clip-controls #3 #30\n+  values #2\n+    point 0 1000.0\n-values #64\n",
+    ),
+    ("ClipPoints", "clip-points #3 #30 levels\n+    point 1 -1.0\n-point 2\n"),
+    (
+        "ClipPoints",
+        "clip-points #3 #30 values #2\n-point 0\n+    point 1 1000.0\n",
+    ),
+    ("Marks", "marks #59\n-mark #60\n+mark #64 0 4 section \"A\"\n"),
+    ("Names", "names\n+name #6 \"a \\\"b\\\"\"\n-name #8\n"),
+    ("Places", "places\n+place #6 0.0 -1.5\n-place #7\n"),
+    ("Project", "project\n+set rate 96000\n-set title\n"),
+];
+
+/// The same with some whose hashes are long.
+pub fn examples() -> Vec<(&'static str, String)> {
+    let own = "0a".repeat(64);
+    let others = [
+        (
+            "Media",
+            format!("media\n+medium sha512-{own} audio/wav name=\"a.wav\" channels=2 frames=10 rate=48000\n-medium sha512-{}\n", "b0".repeat(64)),
+        ),
+        ("States", format!("states\n+state sha512-{own}\n-state sha512-{}\n", "b0".repeat(64))),
+        (
+            "Work",
+            "work\n+title \"a\" lang=en x-by=1\n+  x-more 1\n+author \"b\" role=\"composer\"\n+created 1999-12-31T23:59:59Z\n"
+                .to_owned(),
+        ),
+    ];
+    let all = EVERY_TABLE.into_iter().map(|(kind, told)| (kind, told.to_owned()));
+    all.chain(others).collect()
+}
+
+/// The property that the fuzz target `deeds` holds. Of what stands before the first byte 0, the first byte tells to which project
+/// something is done, and the others what is done, while a copy follows. What stands behind it, are lines that tell of more.
+pub fn deeds(bytes: &[u8]) -> bool {
+    let (done, told) = match bytes.iter().position(|byte| *byte == 0) {
+        Some(at) => (&bytes[..at], &bytes[at + 1..]),
+        None => (bytes, &[][..]),
+    };
+    let (which, done) = done.split_first().map_or((0, done), |(first, rest)| (*first, rest));
+    let mut document = if which % 2 == 0 {
+        let (manifest, texts) = song().sealed().expect("a manifest");
+        Document::read(manifest, texts).expect("a project").document
+    } else {
+        begun()
+    };
+    follow(&mut document, &mut Hand::new(done));
+    told.is_empty() || hear(&mut document, &String::from_utf8_lossy(told))
 }
 
 /// The property that the fuzz target holds. Of what stands between two bytes 0, the first tells what is done, and each other is

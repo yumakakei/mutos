@@ -35,21 +35,71 @@ pub struct Document {
     pub project: Project,
     /// The number of the project's timeline.
     timeline: Number,
-    kept: Beside,
+    pub(crate) kept: Beside,
     others: Table<File, Other>,
 }
 
 /// What this version does not know of the files that it does. That of a thing that is gone stays here, for it may come back.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Beside {
-    manifest: Kept,
-    graph: Kept,
-    scales: Kept,
-    canvas: Kept,
-    settings: Kept,
-    meta: Kept,
-    guides: Kept,
-    lanes: Table<Id, Kept>,
+pub(crate) struct Beside {
+    pub(crate) manifest: Kept,
+    pub(crate) graph: Kept,
+    pub(crate) scales: Kept,
+    pub(crate) canvas: Kept,
+    pub(crate) settings: Kept,
+    pub(crate) meta: Kept,
+    pub(crate) guides: Kept,
+    pub(crate) lanes: Table<Id, Kept>,
+}
+
+impl Beside {
+    /// What is not known of a lane alone.
+    pub(crate) fn of_lane(id: Id, kept: Kept) -> Result<Self, TryReserveError> {
+        let mut beside = Self::default();
+        beside.lanes.insert(id, kept)?;
+        Ok(beside)
+    }
+
+    /// The numbers that lines which are not known have.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = Id> {
+        let Self {
+            manifest,
+            graph,
+            scales,
+            canvas,
+            settings,
+            meta,
+            guides,
+            lanes,
+        } = self;
+        let files = [manifest, graph, scales, canvas, settings, meta, guides];
+        let lanes = lanes.entries().iter().map(|(_, kept)| kept);
+        files.into_iter().chain(lanes).flat_map(Kept::numbers)
+    }
+
+    /// Takes what is not known of some things in, in the place of what was not known of them before.
+    pub(crate) fn join(&mut self, other: Self) -> Result<(), TryReserveError> {
+        self.manifest.join(other.manifest)?;
+        self.graph.join(other.graph)?;
+        self.scales.join(other.scales)?;
+        self.canvas.join(other.canvas)?;
+        self.settings.join(other.settings)?;
+        self.meta.join(other.meta)?;
+        self.guides.join(other.guides)?;
+        for (id, kept) in other.lanes.into_entries() {
+            match self.lanes.get_mut(&id) {
+                Some(own) => own.join(kept)?,
+                None => _ = self.lanes.insert(id, kept)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The same of whole lanes: of each, what is not known of all its file.
+    pub(crate) fn join_lanes(&mut self, other: Self) -> Result<(), TryReserveError> {
+        let mut lanes = other.lanes.into_entries().into_iter();
+        lanes.try_for_each(|(id, kept)| self.lanes.insert(id, kept).map(|_| ()))
+    }
 }
 
 /// A file that is not read: of a kind that this version does not know, with a lane of such a sort, or of a second timeline. Or
@@ -226,11 +276,8 @@ impl Document {
             Refused::Number(id) => Unread::Number(id),
             _ => Unread::Memory,
         })?;
-        if let Some(last) = document.unknown().max()
-            && last >= document.project.next
-        {
-            document.project.next = last.next().ok_or(Unread::Number(last))?;
-        }
+        let unknown = document.unknown().max();
+        document.pass(unknown).map_err(Unread::Number)?;
         let notices = reading.notices;
         Ok(Found { document, notices })
     }
@@ -332,23 +379,19 @@ impl Document {
     /// The numbers of what the files may hold that this version does not know. What tells of one of these may be right, though no
     /// such thing is found.
     pub fn unknown(&self) -> impl Iterator<Item = Id> {
-        let Beside {
-            manifest,
-            graph,
-            scales,
-            canvas,
-            settings,
-            meta,
-            guides,
-            lanes,
-        } = &self.kept;
-        let files = [manifest, graph, scales, canvas, settings, meta, guides];
-        let kept = files.into_iter().chain(lanes.entries().iter().map(|(_, kept)| kept));
         let others = self.others.entries().iter().filter_map(|(file, _)| match file {
             File::Lane(_, id) => Some(*id),
             _ => None,
         });
-        kept.flat_map(Kept::numbers).chain(others)
+        self.kept.numbers().chain(others)
+    }
+
+    /// The next number that is given is none of these.
+    pub(crate) fn pass(&mut self, unknown: Option<Id>) -> Result<(), Id> {
+        if let Some(last) = unknown.filter(|last| *last >= self.project.next) {
+            self.project.next = last.next().ok_or(last)?;
+        }
+        Ok(())
     }
 
     /// Writes all files: of the same project always the same bytes.

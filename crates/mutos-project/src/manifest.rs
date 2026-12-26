@@ -272,6 +272,20 @@ impl Reader for Place {
     }
 }
 
+/// The media and the states of some lines as a manifest has them, and what is not known of them.
+pub(crate) type Stored = (Table<Digest, Medium>, Table<Digest, ()>, Kept);
+
+pub(crate) fn stored(text: &str) -> Result<Read<Stored>, Wrong> {
+    let mut place = Place::default();
+    place.read_all(text, "project")?;
+    let mut end = || {
+        let (media, states) = (place.media.take()?, place.states.take()?);
+        let keeper = std::mem::take(&mut place.keeper);
+        Ok(keeper.finish(|kept| (media, states, kept))?)
+    };
+    end().map_err(|stop: Stop| stop.at(text.lines().count()))
+}
+
 /// How the last line begins, which has the digest of all before it.
 const END: &str = "end ";
 

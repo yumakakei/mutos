@@ -12,12 +12,13 @@
 use std::collections::{BTreeMap, TryReserveError};
 use std::fmt::{self, Debug};
 
+use mutos_edit::{History, Refused};
 use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
 use mutos_project::folder::{Folder, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{
-    CanvasFile, Document, Fault, File, GraphFile, GuidesFile, Kept, LIBRARY, LaneFile, Manifest, MetaFile, Numbering,
-    Read, ScalesFile, SettingsFile, Unread, Written, Wrong,
+    CanvasFile, Deed, Document, Fault, File, GraphFile, GuidesFile, Kept, LIBRARY, LaneFile, Manifest, MetaFile,
+    Numbering, Read, ScalesFile, SettingsFile, Unread, Written, Wrong,
 };
 use mutos_timeline::Medium;
 
@@ -127,31 +128,27 @@ const SMALL: [(&str, &[u8]); 11] = [
     ("x-notes.txt", b"\xFF"),
 ];
 
+/// That project with other files in the place of some.
+fn small(changes: &[(&str, &[u8])]) -> (Manifest, Table<File, Vec<u8>>) {
+    let texts = SMALL.iter().map(|(path, bytes)| {
+        let change = changes.iter().find(|(own, _)| own == path);
+        let bytes = change.map_or(*bytes, |(_, bytes)| *bytes);
+        ((*path).to_owned(), bytes.to_vec())
+    });
+    let missing = "timelines/1/lanes/7.txt";
+    let texts = texts.chain([(missing.to_owned(), Vec::new())]);
+    let manifest = "mutos project 1\nnext #6\nx-more\n".to_owned();
+    let texts = texts.collect();
+    let (manifest, texts) = Parts { manifest, texts }.sealed().expect("a manifest");
+    let there = texts.entries().iter().filter(|(file, _)| file.to_string() != missing);
+    let texts = Table::of(there.cloned().collect()).expect("different files");
+    (manifest, texts)
+}
+
 #[test]
 fn a_whole_project_is_read_and_written_with_any_memory() {
-    let parts = |changes: &[(&str, &[u8])]| {
-        let texts = SMALL.iter().map(|(path, bytes)| {
-            let change = changes.iter().find(|(own, _)| own == path);
-            ((*path).to_owned(), change.map_or(*bytes, |(_, bytes)| *bytes).to_vec())
-        });
-        let texts = texts.chain([("timelines/1/lanes/7.txt".to_owned(), Vec::new())]);
-        let manifest = "mutos project 1\nnext #6\nx-more\n".to_owned();
-        let (manifest, texts) = Parts {
-            manifest,
-            texts: texts.collect(),
-        }
-        .sealed()
-        .expect("a manifest");
-        // The last lane is missing.
-        let there = texts
-            .entries()
-            .iter()
-            .filter(|(file, _)| file.to_string() != "timelines/1/lanes/7.txt");
-        let texts = Table::of(there.cloned().collect()).expect("different files");
-        (manifest, texts)
-    };
     let read = |changes: &[(&str, &[u8])]| {
-        let parts = parts(changes);
+        let parts = small(changes);
         whatever_is_refused(&format!("{changes:?}"), || {
             let (manifest, texts) = with_all(|| parts.clone());
             match Document::read(manifest, texts) {
@@ -166,6 +163,53 @@ fn a_whole_project_is_read_and_written_with_any_memory() {
     whatever_is_refused("a small project", || found.document.write().ok());
     let wrong = read(&[("graph.txt", b"mutos graph 2\n"), ("meta.txt", b"\xFF")]);
     assert!(matches!(wrong, Err(Unread::Wrong(wrong)) if wrong.len() == 2));
+}
+
+/// The examples tell of things of another project. What does not fit to this one is refused, and that is told as well.
+#[test]
+fn what_is_done_is_told_heard_and_followed_with_any_memory() {
+    let parts = small(&[]);
+    let begun = || {
+        with_all(|| {
+            let (manifest, texts) = parts.clone();
+            Document::read(manifest, texts).expect("a project").document
+        })
+    };
+    let before = begun().write().expect("memory");
+    let mut done = 0;
+    for (kind, told) in documents::examples() {
+        let made = format!("made \"a\" movement=1\n{told}");
+        let undone = format!("undone\n{told}");
+        let hear = |document: &mut Document, told: &str| match document.hear(told) {
+            Err(Wrong {
+                what: Fault::Memory, ..
+            }) => None,
+            heard => Some(heard.unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"))),
+        };
+        let heard = whatever_is_refused(&made, || hear(&mut begun(), &made));
+        let Deed::Made(step) = heard else { panic!("a step") };
+        let document = begun();
+        assert_eq!(whatever_is_refused(kind, || document.told(&step).ok()), made);
+        for told in [&made, &undone] {
+            let (is_done, _) = whatever_is_refused(told, || {
+                let (mut document, mut history) = (begun(), History::default());
+                let deed = with_all(|| hear(&mut document, told)).expect("memory");
+                match deed.follow(&mut document, &mut history) {
+                    Err(Refused::Memory) => {
+                        with_all(|| assert_eq!(document.write().as_ref(), Ok(&before)));
+                        None
+                    }
+                    followed => {
+                        let undone = document.told_undone(&history).ok()?;
+                        let files = with_all(|| document.write()).expect("memory");
+                        Some((followed.is_ok(), (undone, files)))
+                    }
+                }
+            });
+            done += usize::from(is_done);
+        }
+    }
+    assert!(done > 20, "{done}");
 }
 
 /// A folder whose own memory is always there.

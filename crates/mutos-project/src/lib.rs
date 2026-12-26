@@ -17,6 +17,7 @@
 
 mod canvas;
 mod document;
+mod edits;
 pub mod folder;
 mod graph;
 mod guides;
@@ -34,6 +35,7 @@ mod words;
 
 pub use canvas::CanvasFile;
 pub use document::{Document, Found, Unread, Written};
+pub use edits::Deed;
 pub use graph::GraphFile;
 pub use guides::GuidesFile;
 pub use kept::{Kept, Notice, Read};

@@ -91,6 +91,17 @@ fn port(word: &str) -> Result<(Id, Slot), Fault> {
     Ok((id(node)?, slot(port)?))
 }
 
+/// The port into which an edge leads, in the network of a definition or in the uppermost one. An output port of the definition
+/// has the number of that.
+pub(crate) fn sink(word: &str, own: Option<Id>) -> Result<Sink, Fault> {
+    let (id, slot) = port(word)?;
+    if Some(id) == own {
+        Ok(Sink::Output(plain(slot)?))
+    } else {
+        Ok(Sink::Node(id, slot))
+    }
+}
+
 /// The name of a port that has no row.
 fn plain(slot: Slot) -> Result<Name, Fault> {
     if slot.row.is_some() {
@@ -258,16 +269,12 @@ impl Place {
 
     fn edge(&mut self, at: At<'_>, mut words: Words<'_>) -> Result<(), Stop> {
         self.end_node()?;
-        let (source, sink) = (words.read(port)?, words.read(port)?);
-        let unknown = attributes(words, |_, _| Ok(false))?;
         let own = self.around();
+        let (source, sink) = (words.read(port)?, words.read(|word| sink(word, own))?);
+        let unknown = attributes(words, |_, _| Ok(false))?;
         let source = match source {
             (id, slot) if Some(id) == own => Source::Input(plain(slot)?),
             (id, slot) => Source::Node(id, slot),
-        };
-        let sink = match sink {
-            (id, slot) if Some(id) == own => Sink::Output(plain(slot)?),
-            (id, slot) => Sink::Node(id, slot),
         };
         let told = format_args!("edge {sink:?}");
         self.keeper.told(own.map_or(0, |_| 1), at, (own, told), unknown)?;
@@ -629,7 +636,7 @@ impl fmt::Display for Begins<'_> {
 }
 
 /// Where it ends. An output port of the definition takes what goes out.
-struct Ends<'a>(Option<Id>, &'a Sink);
+pub(crate) struct Ends<'a>(pub(crate) Option<Id>, pub(crate) &'a Sink);
 
 impl fmt::Display for Ends<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
