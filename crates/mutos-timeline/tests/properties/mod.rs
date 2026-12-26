@@ -207,6 +207,13 @@ fn fractions(input: &mut Input<'_>) {
         assert_eq!(i128::from(times), first.div_euclid(second));
         holds("the rest of x by y", Some(rest), first.rem_euclid(second), both);
     }
+    // As a double-double the difference keeps its digits, however close the two are. The reckoning here errs by as much.
+    let apart = values::whole(first - second) / values::whole(both);
+    let off = (x.minus(y) - apart).hi.abs();
+    assert!(
+        off <= apart.hi.abs() * 2.0_f64.powi(-101),
+        "{x:?} - {y:?} is off by {off:e}"
+    );
     let wide = x.to_double_double();
     if x.denominator() < 1 << 30 && x.numerator().abs() < 1 << 50 {
         assert_eq!(Rational::nearest(wide), Some(x), "a simple fraction comes back");

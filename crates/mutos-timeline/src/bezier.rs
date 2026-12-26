@@ -11,6 +11,8 @@
 
 use mutos_math::dd::DoubleDouble;
 
+use crate::Rational;
+
 /// A handle of a curve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Handle {
@@ -39,6 +41,18 @@ pub(crate) struct Place {
 impl Place {
     pub(crate) fn new(t: DoubleDouble) -> Self {
         Self { t, rest: ONE - t }
+    }
+
+    /// That of a number between two others on the straight way from the one to the other. What has passed and what is left
+    /// each come from the fractions, so that either keeps its digits, however near the number lies to an end.
+    pub(crate) fn between(from: Rational, at: Rational, to: Rational) -> Self {
+        let whole = to.minus(from);
+        let [t, rest] = [at.minus(from), to.minus(at)].map(|part| {
+            let part = part / whole;
+            // The quotient may be rounded to more than all of it.
+            if below(part, ONE) { part } else { ONE }
+        });
+        Self { t, rest }
     }
 }
 

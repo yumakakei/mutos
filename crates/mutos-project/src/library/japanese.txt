@@ -1,0 +1,133 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales and tunings of Japanese music. The notes of the koto are named by their strings.
+//
+// Where the scales are from:
+//
+// Uemura, after Koizumi: Uemura Yukio on Koizumi Fumio’s theory of scales, Tokyo University of the Arts.
+// https://www.geidai.ac.jp/labs/koizumi/results/lecture1_uemura.pdf
+// Duran 2023: Stephen Ithel Duran, dissertation, Kyoto City University of Arts.
+// https://kcua.repo.nii.ac.jp/record/2000290/files/m5303.pdf
+// Gottschewski 2024: Hermann Gottschewski, University of Tokyo.
+// https://deutsch.c.u-tokyo.ac.jp/~Gottschewski/history/2024/onkai.pdf
+// Mionokai: The tunings of the koto, string by string. https://shamisen.info/instrument/tuning_koto2/
+
+scale #1 name="Min’yō scale" also="民謡音階" source="Uemura, after Koizumi" note="Two min’yō tetrachords (Koizumi’s kind I), a whole tone apart; nuclear notes 1, 4 and 5."
+  up 0.0 1
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+scale #2 name="Miyako-bushi scale" also="都節音階" source="Uemura, after Koizumi" note="Two miyako-bushi tetrachords (Koizumi’s kind II), a whole tone apart; nuclear notes 1, 4 and 5."
+  up 0.0 1
+  up 1.0 b2
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+scale #3 name="Ritsu scale" also="律音階" source="Uemura, after Koizumi" note="Two ritsu tetrachords (Koizumi’s kind III), a whole tone apart; nuclear notes 1, 4 and 5."
+  up 0.0 1
+  up 2.0 2
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+scale #4 name="Ryūkyū scale" also="琉球音階, Okinawan scale" source="Uemura, after Koizumi" note="Two ryūkyū tetrachords (Koizumi’s kind IV), a whole tone apart; nuclear notes 1, 4 and 5."
+  up 0.0 1
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 11.0 7
+scale #5 name="Ritsu" also="律, 律旋" source="Duran 2023" note="The seven notes in the theory of court music; ♭3 and ♭7 are added to the five 1 2 4 5 6. The ritsu modes of today: Hyōjō (E), Ōshikichō (A), Banshikichō (B)."
+  up 0.0 1 name="宮"
+  up 2.0 2 name="商"
+  up 3.0 b3 name="嬰商"
+  up 5.0 4 name="角"
+  up 7.0 5 name="徴"
+  up 9.0 6 name="羽"
+  up 10.0 b7 name="嬰羽"
+scale #6 name="Ryo" also="呂, 呂旋" source="Duran 2023" note="The seven notes in the theory of court music (Ryōjin hishō kudenshū); ♯4 and 7 are added to the five 1 2 3 5 6."
+  up 0.0 1 name="宮"
+  up 2.0 2 name="商"
+  up 4.0 3 name="角"
+  up 6.0 #4 name="変徴"
+  up 7.0 5 name="徴"
+  up 9.0 6 name="羽"
+  up 11.0 7 name="変宮"
+scale #7 name="Ryo mode of tōgaku" also="半呂半律" source="Duran 2023" note="What is called ryo in the six modes of today: Ichikotsuchō (D), Sōjō (G), Taishikichō (E). The old theory calls it half ryo, half ritsu."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #8 name="Yō scale" also="陽音階" source="Gottschewski 2024"
+  up 0.0 1
+  up 2.0 2
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+  down 9.0 6
+  down 7.0 5
+  down 5.0 4
+  down 2.0 2
+  down 0.0 1
+scale #9 name="In scale" also="陰音階" source="Gottschewski 2024" note="The same music as the miyako-bushi scale, told with its ascent."
+  up 0.0 1
+  up 1.0 b2
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+  down 8.0 b6
+  down 7.0 5
+  down 5.0 4
+  down 1.0 b2
+  down 0.0 1
+scale #10 name="Hirajōshi" also="平調子" source="Mionokai" note="Koto tuning from string 1 (D): D G A B♭ D E♭ G A B♭ D E♭ G A. From string 2 (G) it reads 1 2 ♭3 5 ♭6, as some Western books give it."
+  up 0.0 1 name="一"
+  up 1.0 b2 name="六"
+  up 5.0 4 name="七"
+  up 7.0 5 name="八"
+  up 8.0 b6 name="九"
+scale #11 name="Kumoijōshi" also="雲井調子" source="Mionokai" note="Koto tuning from string 1 (D): D G A♭ C D E♭ G A♭ C D E♭ G A. The highest string is 5 and not ♭5."
+  up 0.0 1 name="一"
+  up 1.0 b2 name="六"
+  up 5.0 4 name="七"
+  up 6.0 b5 name="八"
+  up 10.0 b7 name="九"
+scale #12 name="Hon-kumoijōshi" also="本雲井調子" source="Mionokai" note="Kumoijōshi with the highest string also a semitone lower, so that every octave is alike."
+  up 0.0 1 name="一"
+  up 1.0 b2 name="六"
+  up 5.0 4 name="七"
+  up 6.0 b5 name="八"
+  up 10.0 b7 name="九"
+scale #13 name="Nakazorajōshi" also="中空調子" source="Mionokai" note="Koto tuning from string 1 (D): D G A B♭ D E F A B♭ D E F A. The second string is a 4 (G) that no other octave has. Schools give the name to different tunings."
+  up 0.0 1 name="一"
+  up 2.0 2 name="六"
+  up 3.0 b3 name="七"
+  up 7.0 5 name="八"
+  up 8.0 b6 name="九"
+scale #14 name="Kokinjōshi" also="古今調子" source="Mionokai" note="Koto tuning from string 1 (D): D G A C D E♭ G A C D E♭ G A; the second string is tuned like the seventh."
+  up 0.0 1 name="一"
+  up 1.0 b2 name="六"
+  up 5.0 4 name="七"
+  up 7.0 5 name="八"
+  up 10.0 b7 name="九"
+scale #15 name="Nogijōshi" also="乃木調子" source="Mionokai" note="Koto tuning from string 1 (D): D G A B D E G A B D E G A."
+  up 0.0 1 name="一"
+  up 2.0 2 name="六"
+  up 5.0 4 name="七"
+  up 7.0 5 name="八"
+  up 9.0 6 name="九"
+scale #16 name="Gakujōshi" also="楽調子, 青葉調子, 新雁金調子" source="Mionokai" note="Koto tuning from string 1 (D): D G A C D E G A C D E G A."
+  up 0.0 1 name="一"
+  up 2.0 2 name="六"
+  up 5.0 4 name="七"
+  up 7.0 5 name="八"
+  up 10.0 b7 name="九"

@@ -8,7 +8,7 @@ scale #46 name="自然短音階"
   up 7.0 5
   up 8.0 b6
   up 10.0 b7
-scale #47 name="長音階"
+scale #47 name="長音階" also="メジャー, イオニア旋法"
   up 0.0 1
   up 2.0 2
   up 4.0 3
@@ -16,7 +16,7 @@ scale #47 name="長音階"
   up 7.0 5
   up 9.0 6
   up 11.0 7
-scale #48 name="ラースト" period=none
+scale #48 name="ラースト" period=none source="MaqamWorld" note="第 7 音は，下るときに低くなる．"
   up 0.0 1
   up 2.0 2
   up 3.5 (-0.5,half-flat)3

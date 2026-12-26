@@ -278,6 +278,7 @@ impl Input<'_> {
                 up,
                 down,
                 period,
+                ..Scale::default()
             }
         })
     }
@@ -827,6 +828,20 @@ fn controls(input: &mut Input<'_>) {
             None => {}
         }
     }
+    let look = |at: Beats| {
+        let got = points.value_at(&space, at);
+        let Some(((from, point), next)) = values::around(&points, at) else {
+            return assert_eq!(got, None);
+        };
+        let got = got.expect("a value where there are points");
+        match next {
+            Some((next, _)) if *from < at && !told.contains_key(from) => {
+                assert!(space.holds(&got), "{got:?} at {at:?} of {points:?}");
+                values::is_between(&space, point, values::parts([from.0, at.0, next.0]), &got);
+            }
+            _ => assert_eq!(got, point.value),
+        }
+    };
     for _ in 0..4 {
         let within = points.0.entries().first().filter(|_| input.byte() < 192);
         let at = match (within, points.0.entries().last()) {
@@ -839,20 +854,15 @@ fn controls(input: &mut Input<'_>) {
             }
             _ => Beats(input.fraction()),
         };
-        let got = points.value_at(&space, at);
-        let Some(((from, point), next)) = values::around(&points, at) else {
-            assert_eq!(got, None);
-            continue;
-        };
-        let got = got.expect("a value where there are points");
-        match next {
-            Some((next, _)) if *from < at && !told.contains_key(from) => {
-                let part = at.0.minus(from.0) / next.0.minus(from.0);
-                assert!(space.holds(&got), "{got:?} at {at:?} of {points:?}");
-                values::is_between(&space, point, part, &got);
-            }
-            _ => assert_eq!(got, point.value),
-        }
+        look(at);
+    }
+    // Right beside both ends of each way, where next to nothing of it has passed or is left.
+    let little = Rational::new(1, 1 << 60).expect("a fraction");
+    for ends in points.0.entries().windows(2) {
+        let [from, next] = [ends[0].0, ends[1].0];
+        let little = next.checked_sub(from).and_then(|way| way.checked_mul(little));
+        let beside = little.map(|little| [from.checked_add(little), next.checked_sub(little)]);
+        beside.into_iter().flatten().flatten().for_each(look);
     }
 }
 
@@ -870,7 +880,7 @@ fn fades(input: &mut Input<'_>) {
     if !fade_is_one(&fade) {
         return;
     }
-    let part = after.0.to_double_double() / fade.length.0.to_double_double();
+    let parts = values::parts([Rational::ZERO, after.0, fade.length.0]);
     let one = |x: f64| Value::Number(Real::new(x).expect("a number"));
     let way = match fade.shape {
         FadeShape::Straight => Way::Straight { to: one(1.0) },
@@ -878,7 +888,7 @@ fn fades(input: &mut Input<'_>) {
         FadeShape::EqualPower => {
             // The square of the sine of an angle by the cosine of twice as much. A half of 2⁻⁵³ of the factor, and 2⁻⁹⁰, are
             // what is promised, and the steps here err by less.
-            let (cosine, _) = cos_sin_2pi_dd(part.scaled(-1));
+            let (cosine, _) = cos_sin_2pi_dd(parts[0].scaled(-1));
             let square = (DoubleDouble::from_f64(1.0) - cosine).scaled(-1);
             let factor = DoubleDouble::from_f64(factor);
             let off = (factor * factor - square).hi.abs();
@@ -887,7 +897,7 @@ fn fades(input: &mut Input<'_>) {
         }
     };
     let point = ControlPoint { value: one(0.0), way };
-    values::is_between(&Space::Linear(Unit::One), &point, part, &one(factor));
+    values::is_between(&Space::Linear(Unit::One), &point, parts, &one(factor));
 }
 
 /// Whether a fade has no fault.

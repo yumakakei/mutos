@@ -54,7 +54,7 @@ pub use notes::{
 pub use pitch::{Letter, Pitch, Spelling};
 pub use rational::Rational;
 pub use rows::{Form, Member, Row, RowFault, Statement, Steps};
-pub use scale::{Degree, Interval, Motion, Nearest, Scale, ScaleFault};
+pub use scale::{About, Degree, Interval, Motion, Nearest, Scale, ScaleFault};
 pub use signs::{Sign, Signs};
 pub use tempo::{TempoMap, TempoPoint};
 pub use time::{Beats, SamplePosition, Seconds};

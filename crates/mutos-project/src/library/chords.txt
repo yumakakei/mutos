@@ -1,0 +1,484 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Chords. Their other names are the symbols that follow the letter of the root.
+//
+// Where the scales are from:
+//
+// MusicXML 4.0: W3C, MusicXML 4.0, the kinds of chords.
+// https://www.w3.org/2021/06/musicxml40/musicxml-reference/data-types/kind-value/
+// MMA: Musical MIDI Accompaniment, the table of its chords.
+// https://sources.debian.org/data/main/m/mma/21.09-1/MMA/chordtable.py
+// Wikipedia: List of chords: https://en.wikipedia.org/wiki/List_of_chords
+// Wikipedia: Augmented sixth chord: https://en.wikipedia.org/wiki/Augmented_sixth_chord
+// Wikipedia: Harmonic seventh chord: https://en.wikipedia.org/wiki/Harmonic_seventh_chord
+// Ragajunglism: Jazz Chord Formulas. https://ragajunglism.org/guitar/jazz-chord-formulas
+// Wikipedia: Jazz chord: https://en.wikipedia.org/wiki/Jazz_chord
+// Wikipedia: Altered scale: https://en.wikipedia.org/wiki/Altered_scale
+// Acevedo and Rush: Stefanie Acevedo and Toby W. Rush, Music Theory 21c, Quartal Harmony.
+// https://tobyrush.com/book/text/twc/twc04.html
+// Wikipedia: So What chord: https://en.wikipedia.org/wiki/So_What_chord
+// Wikipedia: Mystic chord: https://en.wikipedia.org/wiki/Mystic_chord
+
+scale #1 name="Major triad" also="maj, M" source="MusicXML 4.0" note="The root alone is its usual symbol."
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+scale #2 name="Minor triad" also="m, min, -" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+scale #3 name="Augmented triad" also="+, aug" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+scale #4 name="Diminished triad" also="°, dim, m(b5)" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 6.0 b5
+scale #5 name="Major triad with flat fifth" also="(b5)" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 6.0 b5
+scale #6 name="Power chord" also="5" source="MusicXML 4.0"
+  up 0.0 1
+  up 7.0 5
+scale #7 name="Suspended fourth" also="sus4, sus" source="MusicXML 4.0"
+  up 0.0 1
+  up 5.0 4
+  up 7.0 5
+scale #8 name="Suspended second" also="sus2" source="MusicXML 4.0"
+  up 0.0 1
+  up 2.0 2
+  up 7.0 5
+scale #9 name="Major sixth" also="6, maj6, M6" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 9.0 6
+scale #10 name="Minor sixth" also="m6, min6" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 9.0 6
+scale #11 name="Major sixth with ninth" also="6/9, 69, 6(add9)" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 9.0 6
+  up 14.0 9
+scale #12 name="Minor sixth with ninth" also="m6/9, m69, m6(add9)" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 9.0 6
+  up 14.0 9
+scale #13 name="Italian sixth" also="It+6" source="Wikipedia: Augmented sixth chord" note="Above ♭6 of the key."
+  up 0.0 1
+  up 4.0 3
+  up 10.0 #6
+scale #14 name="French sixth" also="Fr+6" source="Wikipedia: Augmented sixth chord" note="Above ♭6 of the key."
+  up 0.0 1
+  up 4.0 3
+  up 6.0 #4
+  up 10.0 #6
+scale #15 name="German sixth" also="Ger+6" source="Wikipedia: Augmented sixth chord" note="Above ♭6 of the key."
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 #6
+scale #16 name="Dominant seventh" also="7" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+scale #17 name="Major seventh" also="maj7, M7, Δ7, Δ" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 11.0 7
+scale #18 name="Minor seventh" also="m7, min7, -7" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 10.0 b7
+scale #19 name="Minor triad with major seventh" also="m(maj7), mM7, -Δ7" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 11.0 7
+scale #20 name="Half-diminished seventh" also="ø7, ø, m7b5" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 6.0 b5
+  up 10.0 b7
+scale #21 name="Diminished seventh" also="°7, dim7" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 6.0 b5
+  up 9.0 bb7
+scale #22 name="Augmented seventh" also="+7, aug7, 7#5" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+  up 10.0 b7
+scale #23 name="Augmented major seventh" also="maj7#5, +M7, M7#5" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+  up 11.0 7
+scale #24 name="Dominant seventh with flat fifth" also="7b5" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 6.0 b5
+  up 10.0 b7
+scale #25 name="Major seventh with flat fifth" also="maj7b5, M7b5" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 6.0 b5
+  up 11.0 7
+scale #26 name="Diminished triad with major seventh" also="°maj7, dim(maj7)" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 3.0 b3
+  up 6.0 b5
+  up 11.0 7
+scale #27 name="Dominant seventh, suspended fourth" also="7sus4, 7sus" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+scale #28 name="Dominant seventh, suspended second" also="7sus2" source="MMA"
+  up 0.0 1
+  up 2.0 2
+  up 7.0 5
+  up 10.0 b7
+scale #29 name="Dominant seventh with sixth" also="7/6, 7(6)" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #30 name="Harmonic seventh" also="4:5:6:7" source="Wikipedia: Harmonic seventh chord" note="The 4th to the 7th harmonic."
+  up 0.0 1
+  up 3.863137138648348 3 name="5/4"
+  up 7.019550008653874 5 name="3/2"
+  up 9.68825906469125 b7 name="7/4"
+scale #31 name="Major triad with added second" also="add2" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 7.0 5
+scale #32 name="Major triad with added ninth" also="add9" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 14.0 9
+scale #33 name="Minor triad with added ninth" also="m(add9)" source="MMA"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 14.0 9
+scale #34 name="Major triad with added eleventh" also="add11, add4" source="Ragajunglism"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 17.0 11
+scale #35 name="Dominant ninth" also="9" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+scale #36 name="Major ninth" also="maj9, M9, Δ9" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 11.0 7
+  up 14.0 9
+scale #37 name="Minor ninth" also="m9, min9, -9" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+scale #38 name="Minor triad with major seventh and ninth" also="m(maj9), mM7(add9)" source="MMA"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 11.0 7
+  up 14.0 9
+scale #39 name="Half-diminished ninth" also="ø9, m9b5" source="MMA"
+  up 0.0 1
+  up 3.0 b3
+  up 6.0 b5
+  up 10.0 b7
+  up 14.0 9
+scale #40 name="Half-diminished seventh with flat ninth" also="m7b5b9" source="MMA"
+  up 0.0 1
+  up 3.0 b3
+  up 6.0 b5
+  up 10.0 b7
+  up 13.0 b9
+scale #41 name="Dominant ninth, suspended fourth" also="9sus4, 9sus, sus9" source="MMA"
+  up 0.0 1
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+scale #42 name="Augmented ninth" also="9#5, aug9, +9" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+  up 10.0 b7
+  up 14.0 9
+scale #43 name="Dominant ninth with flat fifth" also="9b5" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 6.0 b5
+  up 10.0 b7
+  up 14.0 9
+scale #44 name="Augmented major ninth" also="maj9#5, aug9M7, +9M7" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+  up 11.0 7
+  up 14.0 9
+scale #45 name="Dominant seventh with flat ninth" also="7b9, 7(-9)" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 13.0 b9
+scale #46 name="Dominant seventh with sharp ninth" also="7#9, 7+9, Hendrix chord" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 15.0 #9
+scale #47 name="Dominant seventh with flat fifth and flat ninth" also="7b5b9" source="Wikipedia: Jazz chord"
+  up 0.0 1
+  up 4.0 3
+  up 6.0 b5
+  up 10.0 b7
+  up 13.0 b9
+scale #48 name="Dominant seventh with flat fifth and sharp ninth" also="7b5#9" source="Wikipedia: Jazz chord"
+  up 0.0 1
+  up 4.0 3
+  up 6.0 b5
+  up 10.0 b7
+  up 15.0 #9
+scale #49 name="Dominant seventh with sharp fifth and flat ninth" also="7#5b9, aug7b9" source="Wikipedia: Jazz chord"
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+  up 10.0 b7
+  up 13.0 b9
+scale #50 name="Dominant seventh with sharp fifth and sharp ninth" also="7#5#9, aug7#9" source="Wikipedia: Jazz chord"
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+  up 10.0 b7
+  up 15.0 #9
+scale #51 name="Altered dominant" also="7alt, alt" source="Wikipedia: Altered scale" note="All alterations at once. A player takes one of ♭5 and ♯5, and one of ♭9 and ♯9."
+  up 0.0 1
+  up 4.0 3
+  up 8.0 #5
+  up 10.0 b7
+  up 13.0 b9
+  up 15.0 #9
+  up 18.0 #11
+scale #52 name="Dominant seventh with sharp eleventh" also="7#11, 7+11" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 18.0 #11
+scale #53 name="Dominant seventh with flat thirteenth" also="7b13" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 20.0 b13
+scale #54 name="Dominant seventh with flat ninth and sharp eleventh" also="7b9#11" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 13.0 b9
+  up 18.0 #11
+scale #55 name="Dominant seventh with sharp ninth and sharp eleventh" also="7#9#11" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 15.0 #9
+  up 18.0 #11
+scale #56 name="Dominant seventh with sharp ninth and flat thirteenth" also="7#9b13" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 15.0 #9
+  up 20.0 b13
+scale #57 name="Dominant seventh, suspended fourth, flat ninth" also="7b9sus4, 7susb9" source="MMA"
+  up 0.0 1
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+  up 13.0 b9
+scale #58 name="Dominant eleventh" also="11" source="MusicXML 4.0" note="Players often leave out the third."
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+  up 17.0 11
+scale #59 name="Major eleventh" also="maj11, M11" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 11.0 7
+  up 14.0 9
+  up 17.0 11
+scale #60 name="Minor eleventh" also="m11, min11, -11" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+  up 17.0 11
+scale #61 name="Half-diminished eleventh" also="m11b5" source="MMA"
+  up 0.0 1
+  up 3.0 b3
+  up 6.0 b5
+  up 10.0 b7
+  up 14.0 9
+  up 17.0 11
+scale #62 name="Dominant ninth with sharp eleventh" also="9#11, augmented eleventh" source="Wikipedia: List of chords"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+  up 18.0 #11
+scale #63 name="Major seventh with sharp eleventh" also="maj7#11, M7#11, Δ#11, Lydian chord" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 11.0 7
+  up 18.0 #11
+scale #64 name="Major ninth with sharp eleventh" also="maj9#11, M9#11" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 11.0 7
+  up 14.0 9
+  up 18.0 #11
+scale #65 name="Dominant thirteenth" also="13" source="MusicXML 4.0" note="Often played without the ninth and the eleventh."
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+  up 17.0 11
+  up 21.0 13
+scale #66 name="Major thirteenth" also="maj13, M13, Δ13" source="MusicXML 4.0"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 11.0 7
+  up 14.0 9
+  up 17.0 11
+  up 21.0 13
+scale #67 name="Minor thirteenth" also="m13, min13, -13" source="MusicXML 4.0"
+  up 0.0 1
+  up 3.0 b3
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+  up 17.0 11
+  up 21.0 13
+scale #68 name="Dominant thirteenth, suspended fourth" also="13sus4, 13sus" source="MMA"
+  up 0.0 1
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+  up 14.0 9
+  up 21.0 13
+scale #69 name="Thirteenth with flat ninth" also="13b9" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 13.0 b9
+  up 21.0 13
+scale #70 name="Thirteenth with sharp ninth" also="13#9" source="MMA"
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 15.0 #9
+  up 21.0 13
+scale #71 name="Thirteenth with sharp eleventh" also="13#11" source="MMA" note="The ninth may be added."
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 10.0 b7
+  up 18.0 #11
+  up 21.0 13
+scale #72 name="Major thirteenth with sharp eleventh" also="maj13#11, M13#11" source="MMA" note="The ninth may be added."
+  up 0.0 1
+  up 4.0 3
+  up 7.0 5
+  up 11.0 7
+  up 18.0 #11
+  up 21.0 13
+scale #73 name="Thirteenth, suspended fourth, flat ninth" also="13b9sus4, 13susb9" source="MMA"
+  up 0.0 1
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+  up 13.0 b9
+  up 21.0 13
+scale #74 name="Quartal, three notes" also="quartal triad" source="Acevedo and Rush" note="Fourths one on another."
+  up 0.0 1
+  up 5.0 4
+  up 10.0 b7
+scale #75 name="Quartal, four notes" also="quartal tetrad" source="Acevedo and Rush" note="Fourths one on another."
+  up 0.0 1
+  up 5.0 4
+  up 10.0 b7
+  up 15.0 b10
+scale #76 name="So What chord" source="Wikipedia: So What chord" note="Three fourths and a major third."
+  up 0.0 1
+  up 5.0 4
+  up 10.0 b7
+  up 15.0 b10
+  up 19.0 12
+scale #77 name="Quintal, three notes" also="quintal triad" source="Acevedo and Rush" note="Fifths one on another."
+  up 0.0 1
+  up 7.0 5
+  up 14.0 9
+scale #78 name="Quintal, four notes" also="quintal tetrad" source="Acevedo and Rush" note="Fifths one on another."
+  up 0.0 1
+  up 7.0 5
+  up 14.0 9
+  up 21.0 13
+scale #79 name="Mystic chord" also="Prometheus chord" source="Wikipedia: Mystic chord" note="Of Scriabin: perfect, augmented and diminished fourths one on another."
+  up 0.0 1
+  up 6.0 #4
+  up 10.0 b7
+  up 16.0 10
+  up 21.0 13
+  up 26.0 16
+scale #80 name="Tristan chord" source="MusicXML 4.0" note="Of Wagner, above its lowest note."
+  up 0.0 1
+  up 6.0 #4
+  up 10.0 #6
+  up 15.0 #9

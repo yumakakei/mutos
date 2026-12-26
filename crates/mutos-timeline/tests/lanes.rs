@@ -132,8 +132,8 @@ fn scale(notes: &[(i32, f64)]) -> Scale {
     Scale {
         name: "eine Tonart".to_owned(),
         up: notes.iter().map(degree).collect(),
-        down: Vec::new(),
         period: Real::new(12.0),
+        ..Scale::default()
     }
 }
 

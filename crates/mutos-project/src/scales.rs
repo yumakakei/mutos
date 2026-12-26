@@ -12,7 +12,7 @@
 use std::fmt::{self, Write as _};
 
 use mutos_graph::{Id, Real, Table};
-use mutos_timeline::{Degree, Row, Scale, Steps};
+use mutos_timeline::{About, Degree, Row, Scale, Steps};
 
 use crate::kept::{Keeper, Kept, Read, Unknown, attributes, once};
 use crate::music::{Above, Listed, interval, list};
@@ -66,7 +66,8 @@ impl Place {
         Ok(())
     }
 
-    /// A thing with a number, and what is known of its attributes: its name, and the period of a scale.
+    /// A thing with a number, and what is known of its attributes: its name, and of a scale its period and what there is to say
+    /// of it.
     fn thing(&mut self, kind: &str, at: (usize, Words<'_>), mut words: Words<'_>) -> Result<(), Stop> {
         let own = self.numbers.read(&mut words)?;
         let (of, order) = match kind {
@@ -75,20 +76,36 @@ impl Place {
             _ => (None, None),
         };
         let (mut called, mut repeats) = (None, None);
+        let (mut also, mut source, mut note) = (None, None, None);
+        let is_scale = kind == "scale";
         let unknown = attributes(words, |attribute, value| match attribute {
             "name" => once(&mut called, text(value)?),
-            "period" if kind == "scale" => once(&mut repeats, period(value)?),
+            "period" if is_scale => once(&mut repeats, period(value)?),
+            "also" if is_scale => once(&mut also, text(value)?),
+            "source" if is_scale => once(&mut source, text(value)?),
+            "note" if is_scale => once(&mut note, text(value)?),
             _ => Ok(false),
         })?;
         self.keeper.thing(0, at, own, unknown)?;
         let (line, name) = (at.0, called.unwrap_or_default());
-        let (up, down, values) = (Vec::new(), Vec::new(), Vec::new());
         match (of, order) {
-            (Some(space), _) => self.open = Some((own, line, Open::Steps(Steps { name, space, values }))),
+            (Some(space), _) => {
+                let values = Vec::new();
+                self.open = Some((own, line, Open::Steps(Steps { name, space, values })));
+            }
             (_, Some((of, order))) => self.rows.push(own, line, Row { name, of, order })?,
             _ => {
-                let period = repeats.unwrap_or_else(|| Real::new(12.0));
-                self.open = Some((own, line, Open::Scale(Scale { name, up, down, period })));
+                let scale = Scale {
+                    name,
+                    about: About {
+                        also: also.unwrap_or_default(),
+                        source: source.unwrap_or_default(),
+                        note: note.unwrap_or_default(),
+                    },
+                    period: repeats.unwrap_or_else(|| Real::new(12.0)),
+                    ..Scale::default()
+                };
+                self.open = Some((own, line, Open::Scale(scale)));
             }
         }
         Ok(())
@@ -223,6 +240,12 @@ impl ScalesFile {
                 Some(period) => write!(page, " period={}", Decimal(period.get())),
                 None => page.write_str(" period=none"),
             }?;
+            let About { also, source, note } = &scale.about;
+            for (attribute, says) in [("also", also), ("source", source), ("note", note)] {
+                if !says.is_empty() {
+                    write!(page, " {attribute}={}", Quoted(says))?;
+                }
+            }
             self.kept.end(&mut page, Some(*id), "")?;
             for (kind, notes) in [("up", &scale.up), ("down", &scale.down)] {
                 for (at, degree) in notes.iter().enumerate() {

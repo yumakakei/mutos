@@ -1,0 +1,58 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// The modes of Jewish prayer and of klezmer.
+//
+// Where the scales are from:
+//
+// Wikipedia: Nusach (Jewish music): https://en.wikipedia.org/wiki/Nusach_(Jewish_music)
+
+scale #1 name="Ahava Rabbah" also="Ahavah Rabbah, Freygish" source="Wikipedia: Nusach (Jewish music)" note="On D: D E♭ F♯ G A B♭ C. In klezmer tunes the sixth below the tonic is 6."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #2 name="Mi Sheberach" also="Mi Shebeirach, Misheberakh, Altered Dorian" source="Wikipedia: Nusach (Jewish music)" note="On D: D E F G♯ A B C. In klezmer the seventh is 7 below the tonic, and 4 alternates with ♯4."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #3 name="Magein Avot" also="Magen Avot, Mogen Ovos" source="Wikipedia: Nusach (Jewish music)" note="On D: D E F G A B♭ C. ♭2 and ♭5 occur at times."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #4 name="Yishtabach" also="Yishtabakh" source="Wikipedia: Nusach (Jewish music)" note="Magein Avot with the second lowered; the fifth is often lowered too."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #5 name="Adonai Malakh" period=none also="Adonai Malach, Adonoy Molokh" source="Wikipedia: Nusach (Jewish music)" note="A major scale whose seventh and tenth are lowered, so that it does not repeat at the octave; below the tonic the seventh is 7."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+  up 12.0 8
+  up 14.0 9
+  up 15.0 b10

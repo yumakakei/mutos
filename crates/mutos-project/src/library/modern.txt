@@ -1,0 +1,185 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales of composers and theorists since the end of the 19th century.
+//
+// Where the scales are from:
+//
+// Papadopoulos 2014: Athanase Papadopoulos, Mathematics and group theory in music. https://arxiv.org/abs/1407.5757
+// Wikipedia: Mode of limited transposition: https://en.wikipedia.org/wiki/Mode_of_limited_transposition
+// Wikipedia: Mystic chord: https://en.wikipedia.org/wiki/Mystic_chord
+// Ring: Ian Ring, The Exciting Universe of Music Theory. https://ianring.com/musictheory/scales/
+// Wikipedia: Tritone scale: https://en.wikipedia.org/wiki/Tritone_scale
+// Tcherepnin: Alexander Tcherepnin, Basic Elements of My Musical Language. http://www.tcherepnin.com/alex/basic_elem1.htm
+// Hutchinson: Robert Hutchinson, Music Theory for the 21st-Century Classroom, University of Puget Sound.
+// https://musictheory.pugetsound.edu/mt21c/JazzScales.html
+// Lendvai: Ernő Lendvai, Bartók’s Style. https://www.mi.sanu.ac.rs/vismath/lend/b6.htm
+// Busoni 1911: Ferruccio Busoni, Sketch of a New Esthetic of Music.
+// https://www.gutenberg.org/files/31799/31799-h/31799-h.htm
+
+scale #1 name="Messiaen, mode 1" also="mode of limited transposition no. 1, whole tone" source="Papadopoulos 2014" note="It has 2 transpositions."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 8.0 #5
+  up 10.0 b7
+scale #2 name="Messiaen, mode 2" also="mode of limited transposition no. 2, octatonic" source="Papadopoulos 2014" note="It has 3 transpositions."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #3 name="Messiaen, mode 3" also="mode of limited transposition no. 3" source="Papadopoulos 2014" note="It has 4 transpositions."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+  up 11.0 7
+scale #4 name="Messiaen, mode 4" also="mode of limited transposition no. 4" source="Papadopoulos 2014" note="It has 6 transpositions."
+  up 0.0 1
+  up 1.0 b2
+  up 2.0 2
+  up 5.0 4
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #5 name="Messiaen, mode 5" also="mode of limited transposition no. 5" source="Papadopoulos 2014" note="It has 6 transpositions."
+  up 0.0 1
+  up 1.0 b2
+  up 5.0 4
+  up 6.0 #4
+  up 7.0 5
+  up 11.0 7
+scale #6 name="Messiaen, mode 6" also="mode of limited transposition no. 6" source="Papadopoulos 2014" note="It has 6 transpositions."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 6.0 #4
+  up 8.0 #5
+  up 10.0 #6
+  up 11.0 7
+scale #7 name="Messiaen, mode 7" also="mode of limited transposition no. 7" source="Wikipedia: Mode of limited transposition" note="It has 6 transpositions."
+  up 0.0 1
+  up 1.0 b2
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+  up 9.0 6
+  up 11.0 7
+scale #8 name="Prometheus" also="mystic, Scriabin" source="Wikipedia: Mystic chord" note="The notes of Scriabin’s chord in Prometheus."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 9.0 6
+  up 10.0 b7
+scale #9 name="Prometheus Neapolitan" source="Ring" note="Prometheus with a flat second."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 6.0 #4
+  up 9.0 6
+  up 10.0 b7
+scale #10 name="Tritone" also="Petrushka chord as a scale" source="Wikipedia: Tritone scale" note="The major triads on 1 and ♭5."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 6.0 b5
+  up 7.0 5
+  up 10.0 b7
+scale #11 name="Two-semitone tritone" source="Wikipedia: Tritone scale" note="In Slonimsky’s Thesaurus of Scales and Melodic Patterns. Messiaen’s mode 5 from another note."
+  up 0.0 1
+  up 1.0 b2
+  up 2.0 2
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+scale #12 name="Tcherepnin’s nine-step scale" also="Tcherepnin, augmented nine" source="Tcherepnin" note="Three tetrachords of semitone, tone and semitone, on 1, 3 and ♭6."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 9.0 6
+  up 11.0 7
+scale #13 name="Hexatonic" also="augmented (semitone first), six-tone symmetrical, Lendvai’s 1:3 model, Ode to Napoleon hexachord" source="Hutchinson" note="A semitone and a minor third in turn."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 8.0 #5
+  up 9.0 6
+scale #14 name="Lendvai’s 1:5 model" source="Lendvai" note="A semitone and a fourth in turn, in Bartók."
+  up 0.0 1
+  up 1.0 #1
+  up 6.0 #4
+  up 7.0 5
+scale #15 name="Busoni, example 2" source="Busoni 1911" note="One of the eight that he prints of his 113 scales, without a name."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 b4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #16 name="Busoni, example 3" source="Busoni 1911" note="One of the eight that he prints of his 113 scales, without a name."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 9.0 6
+  up 11.0 7
+scale #17 name="Busoni, example 4" source="Busoni 1911" note="One of the eight that he prints of his 113 scales, without a name."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 4.0 b4
+  up 6.0 b5
+  up 9.0 6
+  up 11.0 7
+scale #18 name="Busoni, example 6" source="Busoni 1911" note="One of the eight that he prints of his 113 scales, without a name."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 4.0 b4
+  up 7.0 5
+  up 10.0 #6
+  up 11.0 7
+scale #19 name="Busoni, example 7" source="Busoni 1911" note="One of the eight that he prints of his 113 scales, without a name."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 4.0 b4
+  up 8.0 #5
+  up 9.0 6
+  up 11.0 7
+scale #20 name="Busoni, example 8" source="Busoni 1911" note="One of the eight that he prints of his 113 scales, without a name."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 6.0 #4
+  up 8.0 #5
+  up 9.0 6
+  up 10.0 b7

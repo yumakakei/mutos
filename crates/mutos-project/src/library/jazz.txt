@@ -1,0 +1,134 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales that jazz plays over chords.
+//
+// Where the scales are from:
+//
+// Aebersold 2010: Jamey Aebersold, The Scale Syllabus. https://www.jazzbooks.com/mm5/download/FREE-scale-syllabus.pdf
+// Wikipedia: Bebop scale: https://en.wikipedia.org/wiki/Bebop_scale
+
+scale #1 name="Altered" also="diminished whole tone, altered dominant, Pomeroy, Ravel" source="Aebersold 2010" note="Over C7alt, C7(♯9). 7th mode of the ascending melodic minor, written as dominant chords have it."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 #2
+  up 4.0 3
+  up 6.0 #4
+  up 8.0 #5
+  up 10.0 b7
+scale #2 name="Lydian dominant" also="acoustic, overtone, Lydian ♭7, Mixolydian ♯4" source="Aebersold 2010" note="Over C7(♯11). 4th mode of the ascending melodic minor; Lendvai calls it acoustic in Bartók."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #3 name="Lydian augmented" also="Lydian ♯5" source="Aebersold 2010" note="Over Cmaj7(♯5,♯11). 3rd mode of the ascending melodic minor."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 8.0 #5
+  up 9.0 6
+  up 11.0 7
+scale #4 name="Locrian ♮2" also="Locrian ♯2, half diminished ♯2, Aeolian ♭5" source="Aebersold 2010" note="Over Cm9♭5. 6th mode of the ascending melodic minor."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 10.0 b7
+scale #5 name="Half-whole diminished" also="octatonic (semitone first), dominant diminished" source="Aebersold 2010" note="Over C7(♭9), C13(♭9)."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 #2
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #6 name="Whole-half diminished" also="octatonic (whole tone first), diminished" source="Aebersold 2010" note="Over Cdim7."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 9.0 6
+  up 11.0 7
+scale #7 name="Whole tone" source="Aebersold 2010" note="Over C7(♯5)."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 8.0 #5
+  up 10.0 b7
+scale #8 name="Augmented" also="symmetrical augmented, minor-third half-step scale" source="Aebersold 2010" note="Over Cmaj7."
+  up 0.0 1
+  up 3.0 #2
+  up 4.0 3
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #9 name="Bebop dominant" source="Aebersold 2010" note="Over C7, C7sus4."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+  up 11.0 7
+scale #10 name="Bebop major" also="major sixth diminished (Barry Harris)" source="Aebersold 2010" note="Over Cmaj7, C6."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 #5
+  up 9.0 6
+  up 11.0 7
+scale #11 name="Bebop minor" also="bebop Dorian" source="Aebersold 2010" note="Over Cm7."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #12 name="Bebop melodic minor" also="bebop minor no. 2, minor sixth diminished (Barry Harris)" source="Aebersold 2010" note="Over Cm6."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 #5
+  up 9.0 6
+  up 11.0 7
+scale #13 name="Bebop harmonic minor" also="bebop natural minor" source="Wikipedia: Bebop scale" note="Over II–V–I in a minor key."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+  up 11.0 7
+scale #14 name="Bebop half diminished" source="Aebersold 2010" note="Over Cm7♭5. Other scales go by this name too."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7

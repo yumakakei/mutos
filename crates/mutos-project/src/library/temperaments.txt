@@ -1,0 +1,439 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Tunings of twelve notes for keyboards, by the fifths that they make narrow or wide. C is the root.
+//
+// Where the scales are from:
+//
+// Barbour 1951: J. Murray Barbour, Tuning and Temperament. https://archive.org/details/tuningtemperamen00barb
+// Benson 2008: David J. Benson, Music: A Mathematical Offering.
+// https://homepages.abdn.ac.uk/d.j.benson/pages/html/music.pdf
+// Wikipedia: Vallotti temperament: https://en.wikipedia.org/wiki/Vallotti_temperament
+// Wikipedia: Young temperament: https://en.wikipedia.org/wiki/Young_temperament
+// Lehman 2005: Bradley Lehman, Bach’s extraordinary temperament: our Rosetta Stone, Early Music 33.
+// https://doi.org/10.1093/em/cah037
+// Beebe: Carey Beebe Harpsichords, Technical Library. https://hpschd.nu/tech/tmp/barnes.html
+// Gann: Historical Tunings: Kyle Gann, An Introduction to Historical Tunings. https://www.kylegann.com/histune.html
+
+scale #1 name="Quarter-comma meantone" also="Aron 1523" source="Barbour 1951" note="Fifths from E♭ to G♯, each 1/4 of a syntonic comma narrow. The major thirds are pure."
+  up 0.0 1
+  up 0.7604899926346093 #1
+  up 1.931568569324174 2
+  up 3.102647146013739 b3
+  up 3.863137138648348 3
+  up 5.034215715337913 4
+  up 5.794705707972522 #4
+  up 6.965784284662087 5
+  up 7.726274277296696 #5
+  up 8.897352853986261 6
+  up 10.068431430675826 b7
+  up 10.828921423310435 7
+scale #2 name="Third-comma meantone" also="Salinas" source="Barbour 1951" note="Fifths from E♭ to G♯, each 1/3 of a syntonic comma narrow. The minor thirds are pure."
+  up 0.0 1
+  up 0.6350366366537726 #1
+  up 1.8957247533296493 2
+  up 3.156412870005526 b3
+  up 3.7914495066592986 3
+  up 5.052137623335176 4
+  up 5.687174259988948 #4
+  up 6.947862376664824 5
+  up 7.582899013318597 #5
+  up 8.843587129994473 6
+  up 10.104275246670351 b7
+  up 10.739311883324124 7
+scale #3 name="2/7-comma meantone" also="Zarlino" source="Barbour 1951" note="Fifths from E♭ to G♯, each 2/7 of a syntonic comma narrow."
+  up 0.0 1
+  up 0.7067242686428221 #1
+  up 1.9162069338979493 2
+  up 3.1256895991530764 b3
+  up 3.8324138677958985 3
+  up 5.041896533051025 4
+  up 5.748620801693847 #4
+  up 6.958103466948975 5
+  up 7.664827735591797 #5
+  up 8.874310400846923 6
+  up 10.08379306610205 b7
+  up 10.790517334744873 7
+scale #4 name="Fifth-comma meantone" also="Verheijen, Rossi" source="Barbour 1951" note="Fifths from E♭ to G♯, each 1/5 of a syntonic comma narrow."
+  up 0.0 1
+  up 0.8357620062231113 #1
+  up 1.9530748589208888 2
+  up 3.0703877116186664 b3
+  up 3.9061497178417777 3
+  up 5.0234625705395555 4
+  up 5.859224576762667 #4
+  up 6.9765374294604445 5
+  up 7.812299435683555 #5
+  up 8.929612288381334 6
+  up 10.046925141079111 b7
+  up 10.882687147302223 7
+scale #5 name="Sixth-comma meantone" also="Silbermann" source="Barbour 1951" note="Fifths from E♭ to G♯, each 1/6 of a syntonic comma narrow."
+  up 0.0 1
+  up 0.885943348615446 #1
+  up 1.9674123853186989 2
+  up 3.048881422021952 b3
+  up 3.9348247706373978 3
+  up 5.0162938073406504 4
+  up 5.902237155956096 #4
+  up 6.9837061926593496 5
+  up 7.8696495412747955 #5
+  up 8.951118577978049 6
+  up 10.032587614681301 b7
+  up 10.918530963296748 7
+scale #6 name="Werckmeister III" also="Werckmeister I (III), correct temperament no. 1" source="Barbour 1951" note="Of 1691. The fifths C–G–D–A and B–F♯ are 1/4 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9022499567306291 #1
+  up 1.9217999653845033 2
+  up 2.9413499740383773 b3
+  up 3.9022499567306292 3
+  up 4.980449991346126 4
+  up 5.882699948076755 #4
+  up 6.9608999826922515 5
+  up 7.921799965384503 #5
+  up 8.882699948076755 6
+  up 9.960899982692252 b7
+  up 10.921799965384503 7
+scale #7 name="Werckmeister IV" also="Werckmeister II (IV), correct temperament no. 2" source="Barbour 1951" note="Of 1691. The fifths C–G, D–A, E–B, F♯–C♯ and B♭–F are 1/3 of a Pythagorean comma narrow, G♯–D♯ and E♭–B♭ as much wide, the others pure."
+  up 0.0 1
+  up 0.8240499221151324 #1
+  up 1.9608999826922517 2
+  up 2.9413499740383773 b3
+  up 3.9217999653845035 3
+  up 4.980449991346126 4
+  up 5.882699948076755 #4
+  up 6.941349974038378 5
+  up 7.843599930769007 #5
+  up 8.902249956730628 6
+  up 10.039100017307748 b7
+  up 10.86314993942288 7
+scale #8 name="Werckmeister V" also="Werckmeister III (V), correct temperament no. 3" source="Barbour 1951" note="Of 1691. The fifths D–A–E, F♯–C♯–G♯ and F–C are 1/4 of a Pythagorean comma narrow, G♯–D♯ as much wide, the others pure."
+  up 0.0 1
+  up 0.9608999826922516 #1
+  up 2.0391000173077485 2
+  up 3.0 b3
+  up 3.9608999826922515 3
+  up 5.0391000173077485 4
+  up 6.0 #4
+  up 7.019550008653874 5
+  up 7.921799965384503 #5
+  up 9.0 6
+  up 10.019550008653875 b7
+  up 10.980449991346125 7
+scale #9 name="Werckmeister VI" also="Werckmeister IV (VI), Septenarius" source="Barbour 1951" note="Of 1691, by lengths of a string of 196 parts. D has 176 of them, as is printed, though 175 may be meant."
+  up 0.0 1
+  up 0.9066123960861219 #1 name="98/93"
+  up 1.8633387057349315 2 name="49/44"
+  up 2.9806515584327093 b3 name="196/165"
+  up 3.9516915030355184 3 name="49/39"
+  up 4.980449991346126 4 name="4/3"
+  up 5.94922525670041 #4 name="196/139"
+  up 6.975442110933095 5 name="196/131"
+  up 7.926162404739996 #5 name="49/31"
+  up 8.932141494381645 6 name="196/117"
+  up 10.000201567086583 b7 name="98/55"
+  up 10.971241511689392 7 name="49/26"
+scale #10 name="Kirnberger II" source="Barbour 1951" note="The fifths D–A and A–E share the syntonic comma, and A is his 270/161, where others take the mean. F♯–D♭ is a schisma narrow, the others are pure."
+  up 0.0 1
+  up 0.9022499567306291 b2 name="256/243"
+  up 2.0391000173077485 2 name="9/8"
+  up 2.9413499740383773 b3 name="32/27"
+  up 3.863137138648348 3 name="5/4"
+  up 4.980449991346126 4 name="4/3"
+  up 5.902237155956096 #4 name="45/32"
+  up 7.019550008653874 5 name="3/2"
+  up 7.921799965384503 b6 name="128/81"
+  up 8.950784627234567 6 name="270/161"
+  up 9.960899982692252 b7 name="16/9"
+  up 10.882687147302223 7 name="15/8"
+scale #11 name="Kirnberger III" source="Benson 2008" note="Of 1779. The fifths C–G–D–A–E are 1/4 of a syntonic comma narrow, F♯–D♭ a schisma, the others pure."
+  up 0.0 1
+  up 0.9022499567306291 b2
+  up 1.931568569324174 2
+  up 2.9413499740383773 b3
+  up 3.863137138648348 3
+  up 4.980449991346126 4
+  up 5.902237155956096 #4
+  up 6.965784284662087 5
+  up 7.921799965384503 b6
+  up 8.897352853986261 6
+  up 9.960899982692252 b7
+  up 10.882687147302223 7
+scale #12 name="Vallotti" also="Vallotti-Tartini" source="Wikipedia: Vallotti temperament" note="The usual form. The fifths F–C–G–D–A–E–B are 1/6 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9413499740383775 #1
+  up 1.9608999826922517 2
+  up 2.9804499913461258 b3
+  up 3.9217999653845035 3
+  up 5.019550008653874 4
+  up 5.921799965384503 #4
+  up 6.980449991346126 5
+  up 7.9608999826922515 #5
+  up 8.941349974038378 6
+  up 10.0 b7
+  up 10.902249956730628 7
+scale #13 name="Vallotti, his own form" source="Wikipedia: Vallotti temperament" note="After Barbieri. The fifths F–C–G–D–A–E–B are 1/6 of a syntonic comma narrow, B♭–F a schisma, the others pure."
+  up 0.0 1
+  up 0.9576309806044955 #1
+  up 1.9674123853186989 2
+  up 2.996730997912244 b3
+  up 3.9348247706373978 3
+  up 5.0162938073406504 4
+  up 5.938080971950622 #4
+  up 6.9837061926593496 5
+  up 7.97718098925837 #5
+  up 8.951118577978049 6
+  up 10.016281006566118 b7
+  up 10.918530963296748 7
+scale #14 name="Young I" also="Young 1800 (first)" source="Wikipedia: Young temperament" note="The fifths C–G–D–A–E are 3/16 of a syntonic comma narrow, F♯–C♯–G♯–E♭–B♭ pure, and the other four alike."
+  up 0.0 1
+  up 0.9389014226661935 #1
+  up 1.9584514313200676 2
+  up 2.9780014399739416 b3
+  up 3.916902862640135 3
+  up 4.998775724313908 4
+  up 5.919351414012319 #4
+  up 6.979225715660034 5
+  up 7.958451431320068 #5
+  up 8.937677146980102 6
+  up 9.997551448627815 b7
+  up 10.918127138326227 7
+scale #15 name="Young II" also="Vallotti-Young, Young 1800 (second)" source="Barbour 1951" note="The fifths C–G–D–A–E–B–F♯ are 1/6 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9022499567306291 b2
+  up 1.9608999826922517 2
+  up 2.9413499740383773 b3
+  up 3.9217999653845035 3
+  up 4.980449991346126 4
+  up 5.882699948076755 b5
+  up 6.980449991346126 5
+  up 7.921799965384503 b6
+  up 8.941349974038378 6
+  up 9.960899982692252 b7
+  up 10.902249956730628 7
+scale #16 name="Neidhardt I" also="Neidhardt for a village (1724), Neidhardt for a small town (1732)" source="Barbour 1951" note="The fifths C–G–D–A–E are 1/6 of a Pythagorean comma narrow, E–B–F♯ and G♯–E♭–B♭ 1/12, the others pure."
+  up 0.0 1
+  up 0.9413499740383775 #1
+  up 1.9608999826922517 2
+  up 2.9608999826922515 b3
+  up 3.9217999653845035 3
+  up 4.980449991346126 4
+  up 5.921799965384503 #4
+  up 6.980449991346126 5
+  up 7.9608999826922515 #5
+  up 8.941349974038378 6
+  up 9.960899982692252 b7
+  up 10.921799965384503 7
+scale #17 name="Neidhardt II" also="Neidhardt for a small town (1724)" source="Barbour 1951" note="The fifths C–G–D–A are 1/6 of a Pythagorean comma narrow, A–E, B–F♯–C♯–G♯ and B♭–F–C 1/12, the others pure."
+  up 0.0 1
+  up 0.9608999826922516 #1
+  up 1.9608999826922517 2
+  up 2.9804499913461258 b3
+  up 3.9413499740383773 3
+  up 5.0 4
+  up 5.9608999826922515 #4
+  up 6.980449991346126 5
+  up 7.9608999826922515 #5
+  up 8.941349974038378 6
+  up 10.0 b7
+  up 10.960899982692252 7
+scale #18 name="Neidhardt III" also="Neidhardt for a large town (1724)" source="Benson 2008" note="The fifths C–G–D–A are 1/6 of a Pythagorean comma narrow, A–E, B–F♯–C♯–G♯ and E♭–B♭–F 1/12, the others pure."
+  up 0.0 1
+  up 0.9608999826922516 #1
+  up 1.9608999826922517 2
+  up 2.9804499913461258 b3
+  up 3.9413499740383773 3
+  up 4.980449991346126 4
+  up 5.9608999826922515 #4
+  up 6.980449991346126 5
+  up 7.9608999826922515 #5
+  up 8.941349974038378 6
+  up 9.980449991346125 b7
+  up 10.960899982692252 7
+scale #19 name="Kellner" also="Kellner’s “Bach”" source="Benson 2008" note="Of 1975. The fifths C–G–D–A–E and B–F♯ are 1/5 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9022499567306291 #1
+  up 1.9452599757691522 2
+  up 2.9413499740383773 b3
+  up 3.8905199515383044 3
+  up 4.980449991346126 4
+  up 5.882699948076755 #4
+  up 6.972629987884576 5
+  up 7.921799965384503 #5
+  up 8.917889963653728 6
+  up 9.960899982692252 b7
+  up 10.910069960192178 7
+scale #20 name="Lehman’s “Bach”" also="Bach/Lehman 1722" source="Lehman 2005" note="Of 2005, by a disputed reading of a drawing on the title page of The Well-Tempered Clavier. The fifths F–C–G–D–A–E are 1/6 of a Pythagorean comma narrow, C♯–G♯–D♯–A♯ 1/12, A♯–F is 1/12 wide, the others are pure."
+  up 0.0 1
+  up 0.9804499913461259 #1
+  up 1.9608999826922517 2
+  up 2.9804499913461258 b3
+  up 3.9217999653845035 3
+  up 5.019550008653874 4
+  up 5.9608999826922515 #4
+  up 6.980449991346126 5
+  up 7.980449991346126 #5
+  up 8.941349974038378 6
+  up 9.980449991346125 b7
+  up 10.941349974038378 7
+scale #21 name="Barnes’s “Bach”" also="Bach/Barnes" source="Beebe" note="Of 1979. The fifths F–C–G–D–A–E and B–F♯ are 1/6 of a Pythagorean comma narrow, the others pure. Benson prints it a fifth higher."
+  up 0.0 1
+  up 0.9413499740383775 #1
+  up 1.9608999826922517 2
+  up 2.9804499913461258 b3
+  up 3.9217999653845035 3
+  up 5.019550008653874 4
+  up 5.921799965384503 #4
+  up 6.980449991346126 5
+  up 7.9608999826922515 #5
+  up 8.941349974038378 6
+  up 10.0 b7
+  up 10.941349974038378 7
+scale #22 name="Kelletat’s “Bach”" source="Benson 2008" note="Of 1966. The fifth C–G is 1/12 of a Pythagorean comma narrow, G–D–A–E are 1/4, E–B is 1/6, the others are pure."
+  up 0.0 1
+  up 0.9022499567306291 #1
+  up 1.9608999826922517 2
+  up 2.9413499740383773 b3
+  up 3.882699948076755 3
+  up 4.980449991346126 4
+  up 5.882699948076755 #4
+  up 7.0 5
+  up 7.921799965384503 #5
+  up 8.921799965384503 6
+  up 9.960899982692252 b7
+  up 10.86314993942288 7
+scale #23 name="Bendeler I" source="Barbour 1951" note="The fifths C–G–D and B–F♯ are 1/3 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9022499567306291 #1
+  up 1.882699948076755 2
+  up 2.9413499740383773 b3
+  up 3.9217999653845035 3
+  up 4.980449991346126 4
+  up 5.882699948076755 #4
+  up 6.941349974038378 5
+  up 7.921799965384503 #5
+  up 8.902249956730628 6
+  up 9.960899982692252 b7
+  up 10.941349974038378 7
+scale #24 name="Bendeler II" source="Barbour 1951" note="The fifths C–G, D–A and F♯–C♯ are 1/3 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9022499567306291 #1
+  up 1.9608999826922517 2
+  up 2.9413499740383773 b3
+  up 3.9217999653845035 3
+  up 4.980449991346126 4
+  up 5.9608999826922515 #4
+  up 6.941349974038378 5
+  up 7.921799965384503 #5
+  up 8.902249956730628 6
+  up 9.960899982692252 b7
+  up 10.941349974038378 7
+scale #25 name="Bendeler III" source="Barbour 1951" note="The fifths C–G–D, E–B and G♯–D♯ are 1/4 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9608999826922516 #1
+  up 1.9217999653845033 2
+  up 2.9413499740383773 b3
+  up 3.9608999826922515 3
+  up 4.980449991346126 4
+  up 5.941349974038378 #4
+  up 6.9608999826922515 5
+  up 7.980449991346126 #5
+  up 8.941349974038378 6
+  up 9.960899982692252 b7
+  up 10.921799965384503 7
+scale #26 name="Lambert" source="Benson 2008" note="Of 1774. The fifths F–C–G–D–A–E–B–F♯ are 1/7 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 0.9357642572801277 #1
+  up 1.9720714162087511 2
+  up 2.974864274587876 b3
+  up 3.9441428324175023 3
+  up 5.013964291895625 4
+  up 5.916214248626254 #4
+  up 6.986035708104375 5
+  up 7.9553142659340015 #5
+  up 8.958107124313127 6
+  up 9.99441428324175 b7
+  up 10.930178540521878 7
+scale #27 name="Barca" source="Benson 2008" note="Of 1786. The fifths C–G–D–A–E–B–F♯ are 1/6 of a syntonic comma narrow, G♯–E♭ a schisma, the others pure."
+  up 0.0 1
+  up 0.9217871646099707 #1
+  up 1.9674123853186989 2
+  up 2.9413499740383773 b3
+  up 3.9348247706373978 3
+  up 4.980449991346126 4
+  up 5.902237155956096 #4
+  up 6.9837061926593496 5
+  up 7.941337173263845 #5
+  up 8.951118577978049 6
+  up 9.960899982692252 b7
+  up 10.918530963296748 7
+scale #28 name="Mercadier" source="Barbour 1951" note="The fifths C–G–D–A–E are 1/6 of a syntonic comma narrow, E–B–F♯–C♯–G♯ 1/12, F–C a schisma, the others pure."
+  up 0.0 1
+  up 0.9397090726072331 #1
+  up 1.9674123853186989 2
+  up 2.960887181917719 b3
+  up 3.9348247706373978 3
+  up 4.999987199225467 4
+  up 5.938080971950622 #4
+  up 6.9837061926593496 5
+  up 7.941337173263845 #5
+  up 8.951118577978049 6
+  up 9.980437190571593 b7
+  up 10.93645287129401 7
+scale #29 name="Grammateus" source="Barbour 1951" note="Of 1518. The fifths B–F♯ and B♭–F are 1/2 of a Pythagorean comma narrow, the others pure."
+  up 0.0 1
+  up 1.0195500086538742 #1
+  up 2.0391000173077485 2
+  up 3.0586500259616227 b3
+  up 4.078200034615497 3
+  up 4.980449991346126 4
+  up 6.0 #4
+  up 7.019550008653874 5
+  up 8.039100017307748 #5
+  up 9.058650025961622 6
+  up 10.078200034615497 b7
+  up 11.097750043269372 7
+scale #30 name="Rameau’s modified meantone" source="Barbour 1951" note="By Barbour’s reading of what Rameau tells vaguely. The fifths B♭–F–C–G–D–A–E–B are 1/4 of a syntonic comma narrow, B–F♯–C♯–G♯ pure, and G♯–D♯–B♭ share the rest."
+  up 0.0 1
+  up 0.8680214406181835 #1
+  up 1.931568569324174 2
+  up 2.9780014399739416 b3
+  up 3.863137138648348 3
+  up 5.034215715337913 4
+  up 5.84847143196431 #4
+  up 6.965784284662087 5
+  up 7.887571449272058 #5
+  up 8.897352853986261 6
+  up 10.068431430675826 b7
+  up 10.828921423310435 7
+scale #31 name="Pythagorean" source="Barbour 1951" note="Pure fifths from E♭ to G♯. The wolf is G♯–E♭."
+  up 0.0 1
+  up 1.1368500605771192 #1 name="2187/2048"
+  up 2.0391000173077485 2 name="9/8"
+  up 2.9413499740383773 b3 name="32/27"
+  up 4.078200034615497 3 name="81/64"
+  up 4.980449991346126 4 name="4/3"
+  up 6.117300051923245 #4 name="729/512"
+  up 7.019550008653874 5 name="3/2"
+  up 8.156400069230994 #5 name="6561/4096"
+  up 9.058650025961622 6 name="27/16"
+  up 9.960899982692252 b7 name="16/9"
+  up 11.097750043269372 7 name="243/128"
+scale #32 name="Pythagorean, with A♭" source="Gann: Historical Tunings" note="Pure fifths from A♭ to C♯. The wolf is C♯–A♭."
+  up 0.0 1
+  up 1.1368500605771192 #1 name="2187/2048"
+  up 2.0391000173077485 2 name="9/8"
+  up 2.9413499740383773 b3 name="32/27"
+  up 4.078200034615497 3 name="81/64"
+  up 4.980449991346126 4 name="4/3"
+  up 6.117300051923245 #4 name="729/512"
+  up 7.019550008653874 5 name="3/2"
+  up 7.921799965384503 b6 name="128/81"
+  up 9.058650025961622 6 name="27/16"
+  up 9.960899982692252 b7 name="16/9"
+  up 11.097750043269372 7 name="243/128"

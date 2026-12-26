@@ -1,0 +1,271 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales of Turkish makams, in commas of 53 to the octave, after Arel, Ezgi and Uzdilek. A makam is more than a scale: it
+// has its course and its stresses. Played heights differ. The signs are those that the notes have on the usual root. T is a
+// step of 9 commas, K one of 8, S of 5, B of 4 and A of 12.
+//
+// Where the scales are from:
+//
+// Güler and Göktaş 2020: Emirhan Güler and Uğur Göktaş, Inonu University Journal of Culture and Art 6(2), 72–85.
+// https://dergipark.org.tr/en/download/article-file/1431859
+// EKSD: https://www.eksd.org.tr/makamlar/
+// Between Frets, after Signell and Ederer: Bastian Kuberek, Between Frets, which cites Signell, Makam (1977), and Ederer’s
+// dissertation (2011). https://betweenfrets.com/turkish-makam/
+
+scale #1 name="Çargâh" source="Güler and Göktaş 2020" note="T T B T T T B; güçlü on 5. Arel’s basic scale, hardly found in the repertoire."
+  up 0.0 1
+  up 2.0377358490566038 2
+  up 4.0754716981132075 3
+  up 4.981132075471698 4
+  up 7.018867924528302 5
+  up 9.056603773584905 6
+  up 11.09433962264151 7
+scale #2 name="Bûselik" source="Güler and Göktaş 2020" note="Bûselik pentachord and Kürdî tetrachord on 5: T B T T B T T; güçlü on 5."
+  up 0.0 1 name="Dügâh"
+  up 2.0377358490566038 2 name="Bûselik"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 7.9245283018867925 b6 name="Acem"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #3 name="Bûselik with Hicaz" source="EKSD" note="The other form, with the Hicaz tetrachord (S A S) on 5; Signell’s example, as Between Frets cites it, keeps the sixth at 35 commas."
+  up 0.0 1 name="Dügâh"
+  up 2.0377358490566038 2 name="Bûselik"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 8.150943396226415 (-0.7735849056603774)6 name="Dik Acem"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Nim Şehnaz"
+scale #4 name="Kürdî" source="Güler and Göktaş 2020" note="Kürdî tetrachord and Bûselik pentachord on 4: B T T T B T T; güçlü on 4."
+  up 0.0 1 name="Dügâh"
+  up 0.9056603773584906 (-1.1320754716981132,kucuk-mucenneb-flat)2 name="Kürdî"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 7.9245283018867925 b6 name="Acem"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #5 name="Rast" source="Güler and Göktaş 2020" note="Rast pentachord and Rast tetrachord on 5: T K S T T K S; going down Acem for Eviç. Güçlü on 5. Recordings have Segâh at 16.1 to 16.6 commas."
+  up 0.0 1 name="Rast"
+  up 2.0377358490566038 2 name="Dügâh"
+  up 3.849056603773585 (-0.22641509433962265,koma-flat)3 name="Segâh"
+  up 4.981132075471698 4 name="Çârgâh"
+  up 7.018867924528302 5 name="Nevâ"
+  up 9.056603773584905 6 name="Hüseynî"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Eviç"
+  down 9.962264150943396 b7 name="Acem"
+  down 9.056603773584905 6 name="Hüseynî"
+  down 7.018867924528302 5 name="Nevâ"
+  down 4.981132075471698 4 name="Çârgâh"
+  down 3.849056603773585 (-0.22641509433962265,koma-flat)3 name="Segâh"
+  down 2.0377358490566038 2 name="Dügâh"
+  down 0.0 1 name="Rast"
+scale #6 name="Uşşak" source="Güler and Göktaş 2020" note="Uşşak tetrachord and Bûselik pentachord on 4: K S T T B T T; güçlü on 4. Recordings have the second at about 130 to 142 cents."
+  up 0.0 1 name="Dügâh"
+  up 1.8113207547169812 (-0.22641509433962265,koma-flat)2 name="Segâh"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 7.9245283018867925 b6 name="Acem"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #7 name="Hüseynî" source="Güler and Göktaş 2020" note="Hüseynî pentachord and Uşşak tetrachord on 5: K S T T K S T; güçlü on 5."
+  up 0.0 1 name="Dügâh"
+  up 1.8113207547169812 (-0.22641509433962265,koma-flat)2 name="Segâh"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 8.830188679245284 (-0.09433962264150944)6 name="Eviç"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #8 name="Muhayyer" source="Between Frets, after Signell and Ederer" note="The notes of Hüseynî, begun from the octave downwards."
+  up 0.0 1 name="Dügâh"
+  up 1.8113207547169812 (-0.22641509433962265,koma-flat)2 name="Segâh"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 8.830188679245284 (-0.09433962264150944)6 name="Eviç"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #9 name="Nevâ" source="EKSD" note="Uşşak tetrachord and Rast pentachord on 4: the notes of Hüseynî with the güçlü on 4."
+  up 0.0 1 name="Dügâh"
+  up 1.8113207547169812 (-0.22641509433962265,koma-flat)2 name="Segâh"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 8.830188679245284 (-0.09433962264150944)6 name="Eviç"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #10 name="Hicaz" source="Güler and Göktaş 2020" note="Hicaz tetrachord and Rast pentachord on 4: S A S T K S T; güçlü on 4."
+  up 0.0 1 name="Dügâh"
+  up 1.1320754716981132 (-0.9056603773584906,bakiye-flat)2 name="Dik Kürdî"
+  up 3.849056603773585 (-0.09433962264150944)3 name="Nim Hicaz"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 8.830188679245284 (-0.09433962264150944)6 name="Eviç"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #11 name="Hümâyûn" source="Between Frets, after Signell and Ederer" note="Hicaz tetrachord and Bûselik pentachord on 4; güçlü on 4."
+  up 0.0 1 name="Dügâh"
+  up 1.1320754716981132 (-0.9056603773584906,bakiye-flat)2 name="Dik Kürdî"
+  up 3.849056603773585 (-0.09433962264150944)3 name="Nim Hicaz"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 7.9245283018867925 b6 name="Acem"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #12 name="Uzzâl" source="Between Frets, after Signell and Ederer" note="Hicaz pentachord and Uşşak tetrachord on 5: the notes of Hicaz with the güçlü on 5."
+  up 0.0 1 name="Dügâh"
+  up 1.1320754716981132 (-0.9056603773584906,bakiye-flat)2 name="Dik Kürdî"
+  up 3.849056603773585 (-0.09433962264150944)3 name="Nim Hicaz"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 8.830188679245284 (-0.09433962264150944)6 name="Eviç"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #13 name="Zirgüleli Hicaz" also="Zengüle" source="Between Frets, after Signell and Ederer" note="Hicaz pentachord and Hicaz tetrachord on 5: S A S T S A S; güçlü on 5."
+  up 0.0 1 name="Dügâh"
+  up 1.1320754716981132 (-0.9056603773584906,bakiye-flat)2 name="Dik Kürdî"
+  up 3.849056603773585 (-0.09433962264150944)3 name="Nim Hicaz"
+  up 4.981132075471698 4 name="Nevâ"
+  up 7.018867924528302 5 name="Hüseynî"
+  up 8.150943396226415 (-0.7735849056603774)6 name="Dik Acem"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Nim Şehnaz"
+scale #14 name="Karcığar" source="EKSD" note="Uşşak tetrachord and Hicaz pentachord on 4: K S T S A S T; güçlü on 4."
+  up 0.0 1 name="Dügâh"
+  up 1.8113207547169812 (-0.22641509433962265,koma-flat)2 name="Segâh"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.981132075471698 4 name="Nevâ"
+  up 6.113207547169812 (-0.9056603773584906,bakiye-flat)5 name="Hisar"
+  up 8.830188679245284 (-0.09433962264150944)6 name="Eviç"
+  up 9.962264150943396 b7 name="Gerdâniye"
+scale #15 name="Sûznâk" also="Basit Suzinak" source="Between Frets, after Signell and Ederer" note="Rast pentachord and Hicaz tetrachord on 5: T K S T S A S; güçlü on 5."
+  up 0.0 1 name="Rast"
+  up 2.0377358490566038 2 name="Dügâh"
+  up 3.849056603773585 (-0.22641509433962265,koma-flat)3 name="Segâh"
+  up 4.981132075471698 4 name="Çârgâh"
+  up 7.018867924528302 5 name="Nevâ"
+  up 8.150943396226415 (-0.9056603773584906,bakiye-flat)6 name="Hisar"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Eviç"
+scale #16 name="Zirgüleli Sûznâk" source="Between Frets, after Signell and Ederer" note="Zirgüleli Hicaz on Rast; güçlü on 5."
+  up 0.0 1 name="Rast"
+  up 1.1320754716981132 (-0.9056603773584906,bakiye-flat)2 name="Zirgüle"
+  up 3.849056603773585 (-0.22641509433962265,koma-flat)3 name="Segâh"
+  up 4.981132075471698 4 name="Çârgâh"
+  up 7.018867924528302 5 name="Nevâ"
+  up 8.150943396226415 (-0.9056603773584906,bakiye-flat)6 name="Hisar"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Eviç"
+scale #17 name="Hicazkâr" source="Between Frets, after Signell and Ederer" note="Zirgüleli Hicaz on Rast, begun from the octave downwards."
+  up 0.0 1 name="Rast"
+  up 1.1320754716981132 (-0.9056603773584906,bakiye-flat)2 name="Zirgüle"
+  up 3.849056603773585 (-0.22641509433962265,koma-flat)3 name="Segâh"
+  up 4.981132075471698 4 name="Çârgâh"
+  up 7.018867924528302 5 name="Nevâ"
+  up 8.150943396226415 (-0.9056603773584906,bakiye-flat)6 name="Hisar"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Eviç"
+scale #18 name="Şedaraban" also="Şedd-i Arabân" source="Between Frets, after Signell and Ederer" note="Zirgüleli Hicaz on Yegâh."
+  up 0.0 1
+  up 1.1320754716981132 (-0.9056603773584906,bakiye-flat)2
+  up 3.849056603773585 (-0.09433962264150944)3
+  up 4.981132075471698 4
+  up 7.018867924528302 5
+  up 8.150943396226415 (-0.9056603773584906,bakiye-flat)6
+  up 10.867924528301886 (-0.09433962264150944)7
+scale #19 name="Sûzidil" source="Between Frets, after Signell and Ederer" note="Zirgüleli Hicaz on Hüseynî Aşîrân."
+  up 0.0 1
+  up 1.1320754716981132 (-0.7735849056603774)2
+  up 3.849056603773585 (-0.09433962264150944)3
+  up 4.981132075471698 4
+  up 7.018867924528302 5
+  up 8.150943396226415 (-0.7735849056603774)6
+  up 10.867924528301886 (-0.09433962264150944)7
+scale #20 name="Evcârâ" source="Between Frets, after Signell and Ederer" note="On Irak; Zirgüleli Hicaz there, with augmented seconds of 13 commas: 5 13 4 9 5 13 4."
+  up 0.0 1
+  up 1.1320754716981132 (-0.9056603773584906)2
+  up 4.0754716981132075 3
+  up 4.981132075471698 (-0.1320754716981132)4
+  up 7.018867924528302 5
+  up 8.150943396226415 (-0.9056603773584906)6
+  up 11.09433962264151 7
+scale #21 name="Nihavend" source="Between Frets, after Signell and Ederer" note="Bûselik on Rast; with the Hicaz tetrachord on 5 instead, 6 and 7 stand at 36 and 48 commas. Güçlü on 5."
+  up 0.0 1 name="Rast"
+  up 2.0377358490566038 2 name="Dügâh"
+  up 2.943396226415094 (-1.1320754716981132,kucuk-mucenneb-flat)3 name="Kürdî"
+  up 4.981132075471698 4 name="Çârgâh"
+  up 7.018867924528302 5 name="Nevâ"
+  up 7.9245283018867925 (-1.1320754716981132,kucuk-mucenneb-flat)6 name="Nim Hisar"
+  up 9.962264150943396 b7 name="Acem"
+scale #22 name="Sultânîyegâh" source="Between Frets, after Signell and Ederer" note="Bûselik on Yegâh with the seventh raised, as Signell gives it; begun from the octave downwards."
+  up 0.0 1 name="Yegâh"
+  up 2.0377358490566038 2 name="Hüseynî Aşîrân"
+  up 2.943396226415094 b3 name="Acem Aşîrân"
+  up 4.981132075471698 4 name="Rast"
+  up 7.018867924528302 5 name="Dügâh"
+  up 7.9245283018867925 (-1.1320754716981132,kucuk-mucenneb-flat)6 name="Kürdî"
+  up 10.867924528301886 (-0.09433962264150944)7
+scale #23 name="Kürdîlihicazkâr" source="Between Frets, after Signell and Ederer" note="Kürdî on Rast, begun from the octave downwards; the compound form opens with the notes of Hicazkâr."
+  up 0.0 1 name="Rast"
+  up 0.9056603773584906 (-1.1320754716981132,kucuk-mucenneb-flat)2 name="Nim Zirgüle"
+  up 2.943396226415094 (-1.1320754716981132,kucuk-mucenneb-flat)3 name="Kürdî"
+  up 4.981132075471698 4 name="Çârgâh"
+  up 7.018867924528302 5 name="Nevâ"
+  up 7.9245283018867925 (-1.1320754716981132,kucuk-mucenneb-flat)6 name="Nim Hisar"
+  up 9.962264150943396 b7 name="Acem"
+scale #24 name="Acemaşîrân" source="Between Frets, after Signell and Ederer" note="Çargâh on Acem Aşîrân, begun from the octave downwards."
+  up 0.0 1 name="Acem Aşîrân"
+  up 2.0377358490566038 2 name="Rast"
+  up 4.0754716981132075 3 name="Dügâh"
+  up 4.981132075471698 (-0.1320754716981132)4 name="Kürdî"
+  up 7.018867924528302 5 name="Çârgâh"
+  up 9.056603773584905 6 name="Nevâ"
+  up 11.09433962264151 7 name="Hüseynî"
+scale #25 name="Mahur" source="Between Frets, after Signell and Ederer" note="Çargâh on Rast, begun from the octave downwards; as played, 3 and 7 stand a comma lower (17 and 48)."
+  up 0.0 1 name="Rast"
+  up 2.0377358490566038 2 name="Dügâh"
+  up 4.0754716981132075 3 name="Bûselik"
+  up 4.981132075471698 4 name="Çârgâh"
+  up 7.018867924528302 5 name="Nevâ"
+  up 9.056603773584905 6 name="Hüseynî"
+  up 11.09433962264151 (0.1320754716981132)7 name="Mahur"
+scale #26 name="Nikriz" source="Between Frets, after Signell and Ederer" note="Nikriz pentachord (T S A S) and Rast tetrachord on 5; with the Bûselik tetrachord instead, the seventh is Acem at 44 commas. Güçlü on 5."
+  up 0.0 1 name="Rast"
+  up 2.0377358490566038 2 name="Dügâh"
+  up 3.169811320754717 (-0.9056603773584906,bakiye-flat)3 name="Dik Kürdî"
+  up 5.886792452830188 (0.9056603773584906,bakiye-sharp)4 name="Nim Hicaz"
+  up 7.018867924528302 5 name="Nevâ"
+  up 9.056603773584905 6 name="Hüseynî"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Eviç"
+scale #27 name="Nev’eser" source="EKSD" note="Nikriz pentachord and Hicaz tetrachord on 5; güçlü on 5."
+  up 0.0 1 name="Rast"
+  up 2.0377358490566038 2 name="Dügâh"
+  up 3.169811320754717 (-0.9056603773584906,bakiye-flat)3 name="Dik Kürdî"
+  up 5.886792452830188 (0.9056603773584906,bakiye-sharp)4 name="Nim Hicaz"
+  up 7.018867924528302 5 name="Nevâ"
+  up 8.150943396226415 (-0.9056603773584906,bakiye-flat)6 name="Hisar"
+  up 10.867924528301886 (-0.09433962264150944)7 name="Eviç"
+scale #28 name="Segâh" source="EKSD" note="Segâh pentachord (S T K T) and Hicaz tetrachord on 5 (S A B, with 13 commas for A). On Segâh, 17 commas above Rast; güçlü on 3."
+  up 0.0 1 name="Segâh"
+  up 1.1320754716981132 (-0.7735849056603774)2 name="Çârgâh"
+  up 3.169811320754717 (-0.7735849056603774)3 name="Nevâ"
+  up 4.981132075471698 4 name="Dik Hisar"
+  up 7.018867924528302 (0.1320754716981132)5 name="Eviç"
+  up 8.150943396226415 (-0.7735849056603774)6 name="Gerdâniye"
+  up 11.09433962264151 (0.1320754716981132)7 name="Sünbüle"
+scale #29 name="Hüzzam" source="EKSD" note="Hüzzam pentachord (S T S A) and Hicaz tetrachord on 5 (S A B, with 13 commas for A). On Segâh; güçlü on 3. Recordings have the fourth at about 20.5 commas."
+  up 0.0 1 name="Segâh"
+  up 1.1320754716981132 (-0.7735849056603774)2 name="Çârgâh"
+  up 3.169811320754717 (-0.7735849056603774)3 name="Nevâ"
+  up 4.30188679245283 (-0.6792452830188679)4 name="Hisar"
+  up 7.018867924528302 (0.1320754716981132)5 name="Eviç"
+  up 8.150943396226415 (-0.7735849056603774)6 name="Gerdâniye"
+  up 11.09433962264151 (0.1320754716981132)7 name="Sünbüle"
+scale #30 name="Sabâ" period=none source="Between Frets, after Signell and Ederer" note="Sabâ tetrachord (K S S) and Zirgüleli Hicaz on 3, whose eighth is not the octave of the karar. Güçlü on 3. The fifth stands at 30 or 31 commas; Hicaz (the fourth) is played higher than 18."
+  up 0.0 1 name="Dügâh"
+  up 1.8113207547169812 (-0.22641509433962265,koma-flat)2 name="Segâh"
+  up 2.943396226415094 b3 name="Çârgâh"
+  up 4.0754716981132075 (-0.9056603773584906,bakiye-flat)4
+  up 6.7924528301886795 (-0.22641509433962265,koma-flat)5
+  up 7.9245283018867925 b6 name="Acem"
+  up 9.962264150943396 b7 name="Gerdâniye"
+  up 11.09433962264151 (-0.9056603773584906,bakiye-flat)8
+  up 13.81132075471698 (-0.22641509433962265,koma-flat)9
+  up 14.943396226415095 b10

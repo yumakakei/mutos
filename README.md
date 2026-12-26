@@ -46,7 +46,7 @@ A note has any pitch, by its name or by a number, with the sign of any tradition
 
 `mutos-graph` holds the graph: nodes, the edges between their typed ports, and subgraphs, one in another as deep as one likes. It checks that types and channel layouts fit and that no signal goes round for ever, without expanding the subgraphs, and expands them.
 
-`mutos-project` reads and writes the files of a project: text in lines, easy to edit by hand, for the graph, the lanes, the scales and all else, and a manifest with the SHA-512 hash of every file, which `mutos-hash` computes. What it does not know in a file, such as what a later version has added, it keeps and writes back. Saving a project as a folder is to follow.
+`mutos-project` reads and writes the files of a project: text in lines, easy to edit by hand, for the graph, the lanes, the scales and all else, and a manifest with the SHA-512 hash of every file, which `mutos-hash` computes. What it does not know in a file, such as what a later version has added, it keeps and writes back. It brings a library of more than 500 scales, chords and tunings from many traditions, each with where it is from. Saving a project as a folder is to follow.
 
 Apart from `mutos-tools`, the other 13 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 

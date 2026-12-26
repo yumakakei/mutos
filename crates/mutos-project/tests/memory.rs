@@ -12,8 +12,8 @@
 use std::fmt::Debug;
 
 use mutos_project::{
-    CanvasFile, Fault, GraphFile, GuidesFile, LaneFile, Manifest, MetaFile, Numbering, Read, ScalesFile, SettingsFile,
-    Wrong,
+    CanvasFile, Fault, GraphFile, GuidesFile, LIBRARY, LaneFile, Manifest, MetaFile, Numbering, Read, ScalesFile,
+    SettingsFile, Wrong,
 };
 
 mod properties;
@@ -70,6 +70,20 @@ fn is_file(text: &str) -> bool {
 fn a_song_is_read_and_written_with_any_memory() {
     assert!(SONG.into_iter().all(is_file));
     assert!(is_file(include_str!("data/song/manifest.txt")));
+}
+
+#[test]
+fn the_library_is_read_with_any_memory() {
+    // The melakartas are made by a rule, and the least of the files stands for all.
+    for name in ["Melakartas", "Modes of Jewish music"] {
+        let group = LIBRARY.iter().find(|group| group.name == name).expect("a group");
+        whatever_is_refused(name, || match group.scales() {
+            Err(Wrong {
+                what: Fault::Memory, ..
+            }) => None,
+            scales => Some(scales.expect("scales")),
+        });
+    }
 }
 
 #[test]

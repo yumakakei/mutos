@@ -149,6 +149,18 @@ fn the_song_means_what_it_says() {
     // The first note is the last but one of the row, which is turned and read backwards.
     assert_eq!(timeline.number_of(note(12).rows[0]), Some(3));
     assert_eq!(timeline.goes_by.get(&Role::Key), Some(&id(54)));
+    // What there is to say of scales.
+    let about = |number| &timeline.scales.get(&id(number)).expect("a scale").about;
+    assert!(about(47).names().eq(["メジャー", "イオニア旋法"]) && about(47).source.is_empty());
+    assert_eq!(
+        (about(48).source.as_str(), about(48).names().count()),
+        ("MaqamWorld", 0)
+    );
+    assert!(about(48).note.starts_with("第 7 音"));
+    // Of a list and of a row nothing is told but their names: what else stands there is of a later version.
+    let file = "mutos scales 1\n\nsteps #1 linear/beats source=\"a\"\n  value 1.0\nrow #2 #1 0 also=\"b\" note=\"c\"\n";
+    let read = ScalesFile::read(file).expect("scales");
+    assert_eq!((read.file.write().as_deref(), read.notices.len()), (Ok(file), 2));
 }
 
 /// The kinds of nodes of the song: what they take and give. The instrument is a plugin, of which this version knows nothing.

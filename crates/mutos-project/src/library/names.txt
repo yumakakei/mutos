@@ -1,0 +1,146 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales that books of the West call by the names of peoples, of places and of composers. Most of these names tell little
+// of where the scales are played.
+//
+// Where the scales are from:
+//
+// Wikipedia: Double harmonic scale: https://en.wikipedia.org/wiki/Double_harmonic_scale
+// Wikipedia: Hungarian minor scale: https://en.wikipedia.org/wiki/Hungarian_minor_scale
+// Wikipedia: Neapolitan scale: https://en.wikipedia.org/wiki/Neapolitan_scale
+// Wikipedia: Major Locrian scale: https://en.wikipedia.org/wiki/Major_Locrian_scale
+// Ring: Ian Ring, The Exciting Universe of Music Theory. https://ianring.com/musictheory/scales/
+// Dannreuther 1905: Edward Dannreuther, The Romantic Period, Oxford History of Music VI, p. 223.
+// https://archive.org/details/oxfordhistoryofm06hadoiala
+// Wikipedia: Persian scale: https://en.wikipedia.org/wiki/Persian_scale
+// Wikipedia: Hungarian major scale: https://en.wikipedia.org/wiki/Hungarian_major_scale
+// Moore: John Moore, The Flamenco Key, UC San Diego. https://pages.ucsd.edu/~moore/solbul.pdf
+
+scale #1 name="Double harmonic major" also="double harmonic, Byzantine, Ionian ♭2 ♭6" source="Wikipedia: Double harmonic scale" note="The name is in Stetina, The Ultimate Scale Book (1999), p. 59."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #2 name="Hungarian minor" also="double harmonic minor, harmonic minor ♯4" source="Wikipedia: Hungarian minor scale" note="The name is in Kahan, In Search of New Scales (2009), p. 39."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #3 name="Neapolitan minor" source="Wikipedia: Neapolitan scale" note="In Burrows, How to Read Music (1999), p. 90, and Blatter, Revisiting Music Theory (2012), p. 87."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #4 name="Neapolitan major" source="Wikipedia: Neapolitan scale" note="In Burrows, How to Read Music (1999), p. 90, and Blatter, Revisiting Music Theory (2012), p. 89."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #5 name="Leading whole tone" also="Lydian augmented ♯6" source="Wikipedia: Major Locrian scale" note="2nd mode of the Neapolitan major. The name is in Rechberger, Scales and Modes Around the World."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 8.0 #5
+  up 10.0 #6
+  up 11.0 7
+scale #6 name="Lydian minor" also="Lydian dominant ♭6" source="Ring" note="4th mode of the Neapolitan major. The name is in Rechberger, Scales and Modes Around the World."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #7 name="Major Locrian" also="Locrian major, Arabian" source="Wikipedia: Major Locrian scale" note="5th mode of the Neapolitan major. Christiansen, Complete Guitar Scale Dictionary (2003), p. 41, calls it Arabian."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 10.0 b7
+scale #8 name="Enigmatic" also="scala enigmatica" source="Dannreuther 1905" note="In Verdi’s Ave Maria."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 6.0 #4
+  up 8.0 #5
+  up 10.0 #6
+  up 11.0 7
+  down 11.0 7
+  down 10.0 #6
+  down 8.0 #5
+  down 5.0 4
+  down 4.0 3
+  down 1.0 b2
+  down 0.0 1
+scale #9 name="Persian" also="double harmonic major ♭5" source="Wikipedia: Persian scale" note="A Western name, in Sternal, Guitar: Total Scales (2005), p. 156, and Stetina, The Ultimate Scale Book (1999), p. 61."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 11.0 7
+scale #10 name="Oriental" also="Hungarian minor inverse" source="Ring" note="A Western name, in Rechberger, Scales and Modes Around the World. 2nd mode of the Hungarian minor; Busoni prints it too."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 6.0 b5
+  up 9.0 6
+  up 10.0 b7
+scale #11 name="Hungarian major" also="Lydian dominant ♯2" source="Wikipedia: Hungarian major scale" note="The name is in Rechberger, Scales and Modes Around the World."
+  up 0.0 1
+  up 3.0 #2
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #12 name="Romanian major" also="Mixolydian ♭2 ♯4, Petrushka" source="Ring" note="The name is in Rechberger, Scales and Modes Around the World."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #13 name="Eight-tone Spanish" also="Esplá’s scale, Spanish octatonic" source="Ring" note="In Rechberger, Scales and Modes Around the World, as “Espla 8 Tone Spanish”."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 10.0 b7
+scale #14 name="Flamenco mode" also="Modo flamenco" source="Moore" note="Phrygian on E (por arriba) or A (por medio); ♭3 and 3 are alternatives, and the chord on the tonic is major. The seventh is raised at need."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7

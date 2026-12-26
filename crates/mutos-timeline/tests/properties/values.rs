@@ -266,9 +266,32 @@ fn told(off: f64, allowed: f64) {
     assert!(off <= allowed, "off by {off:e}, not {allowed:e}");
 }
 
-/// Looks whether a value that a control without a fault has in a part of the way from a point to the next is what comes of
-/// the definition, to within what the crate promises.
-pub fn is_between(space: &Space, point: &ControlPoint, part: DoubleDouble, got: &Value) {
+/// An integer: each half of 64 bits exactly, and the sum of the two rounded once.
+pub fn whole(n: i128) -> DoubleDouble {
+    let size = n.unsigned_abs();
+    let [high, low] = [size >> 64, size & u128::from(u64::MAX)].map(DoubleDouble::from_u128);
+    let size = high.scaled(64) + low;
+    if n < 0 { -size } else { size }
+}
+
+/// The parts of the way from one fraction to the last that have passed at the second and that are left there. The difference
+/// of two of them is an exact integer over the product of their denominators, and so each part is known to within what a few
+/// steps in double-double err by of itself, however small it is.
+pub fn parts([from, at, next]: [Rational; 3]) -> [DoubleDouble; 2] {
+    let numerator = |one: Rational, other: Rational| {
+        let [(p, q), (r, s)] = [one, other].map(|x| (i128::from(x.numerator()), i128::from(x.denominator())));
+        whole(p * s - r * q)
+    };
+    let under = |x: Rational| whole(x.denominator().into());
+    let way = numerator(next, from) * under(at);
+    let passed = numerator(at, from) * under(next) / way;
+    [passed, numerator(next, at) * under(from) / way]
+}
+
+/// Looks whether a value that a control without a fault has where these parts of the way from a point to the next have passed
+/// and are left ([`parts`]) is what comes of the definition, to within what the crate promises.
+pub fn is_between(space: &Space, point: &ControlPoint, parts: [DoubleDouble; 2], got: &Value) {
+    let [part, left] = parts;
     match (&point.value, &point.way, got) {
         (value, Way::Hold, got) => assert_eq!(value, got),
         (Value::Number(from), Way::Straight { to: Value::Number(to) }, Value::Number(got)) => {
@@ -276,10 +299,10 @@ pub fn is_between(space: &Space, point: &ControlPoint, part: DoubleDouble, got: 
             match space {
                 Space::Logarithmic(_) => {
                     let [low, high] = [from, to].map(logarithm);
-                    power_is(got, (ONE - part) * low + part * high, from.max(to), 0.0);
+                    power_is(got, left * low + part * high, from.max(to), 0.0);
                 }
                 Space::Angle => angle(from, to, part, got),
-                _ => straight([from, to], exponent(largest(&[from, to])), part, got),
+                _ => straight([from, to], exponent(largest(&[from, to])), parts, got),
             }
         }
         (Value::Number(from), Way::Curve { handles, to }, Value::Number(got)) => {
@@ -296,7 +319,7 @@ pub fn is_between(space: &Space, point: &ControlPoint, part: DoubleDouble, got: 
             let ends = [from.get(), to.get()];
             match handles {
                 None => {
-                    let line = |[from, to]: [DoubleDouble; 2], part| (ONE - part) * from + part * to;
+                    let line = |[from, to]: [DoubleDouble; 2], _| left * from + part * to;
                     swell(ends, [part, part], line, got.get());
                 }
                 Some(handles) => {
@@ -313,14 +336,14 @@ pub fn is_between(space: &Space, point: &ControlPoint, part: DoubleDouble, got: 
             let [from, to, got] = [from, to, got].map(reals);
             let k = exponent(largest(&from).max(largest(&to)));
             for ((from, to), got) in from.into_iter().zip(to).zip(got) {
-                straight([from, to], k, part, got);
+                straight([from, to], k, parts, got);
             }
         }
         (Value::Position(from), Way::Around { to }, Value::Position(got)) => {
             let Value::Position(to) = to else {
                 panic!("a place goes to {to:?}");
             };
-            around_the_listener([from, to, got].map(reals), part);
+            around_the_listener([from, to, got].map(reals), parts);
         }
         (Value::Orientation(from), Way::Straight { to }, Value::Orientation(got)) => {
             let Value::Orientation(to) = to else {
@@ -333,11 +356,11 @@ pub fn is_between(space: &Space, point: &ControlPoint, part: DoubleDouble, got: 
 }
 
 /// A place whose direction turns evenly, and whose distance goes evenly.
-fn around_the_listener([from, to, got]: [[f64; 3]; 3], part: DoubleDouble) {
+fn around_the_listener([from, to, got]: [[f64; 3]; 3], [part, left]: [DoubleDouble; 2]) {
     let k = exponent(largest(&from).max(largest(&to)));
     let [(a, near), (b, far)] = [from, to].map(|place| unit(place, k).expect("a direction"));
     let (direction, errs) = turned(&a, &b, part);
-    let distance = (ONE - part) * near + part * far;
+    let distance = left * near + part * far;
     let most = wide(f64::MAX).scaled(-k).hi;
     let off = direction.iter().zip(got).map(|(axis, got)| {
         // What would be beyond the largest number is that number.
@@ -350,7 +373,7 @@ fn around_the_listener([from, to, got]: [[f64; 3]; 3], part: DoubleDouble) {
         wide(got).scaled(-k) - exact
     });
     let off = off.fold(ZERO, |sum, off| sum + off * off).sqrt().hi;
-    told(off, (power(-52) + errs) * distance.hi + 2.0 * power(-1074 - k));
+    told(off, (power(-52) + errs) * distance.hi + power(-1074 - k));
 }
 
 fn orientation([from, to, got]: [[f64; 4]; 3], part: DoubleDouble) {
@@ -390,9 +413,9 @@ fn steepest<const N: usize>(values: &[DoubleDouble; N]) -> f64 {
 }
 
 /// A number on a straight way, reckoned over 2ᵏ.
-fn straight(ends: [f64; 2], k: i32, part: DoubleDouble, got: f64) {
+fn straight(ends: [f64; 2], k: i32, [part, left]: [DoubleDouble; 2], got: f64) {
     let [from, to] = ends.map(|end| wide(end).scaled(-k));
-    let off = (wide(got).scaled(-k) - ((ONE - part) * from + part * to)).hi.abs();
+    let off = (wide(got).scaled(-k) - (left * from + part * to)).hi.abs();
     told(off, half_unit(got, k) + 2.0 * (promised() + own()));
 }
 

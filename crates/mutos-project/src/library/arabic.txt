@@ -1,0 +1,415 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales of Arabic maqamat. A maqam is more than a scale: it has its turns, its stresses and its ways to other ones. Its
+// quarter tones are signs, and are played at other heights too. The notes tell which ajnas it has on which of its notes,
+// and on which note it is usually played.
+//
+// Where the scales are from:
+//
+// MaqamWorld: https://www.maqamworld.com/en/maqam.php
+
+scale #1 name="Rast" source="MaqamWorld" note="Jins Rast on 1; going up Upper Rast (tonic on 8), going down Nahawand on 5. On C."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.5 (-0.5,half-flat)7
+  down 10.0 b7
+  down 9.0 6
+  down 7.0 5
+  down 5.0 4
+  down 3.5 (-0.5,half-flat)3
+  down 2.0 2
+  down 0.0 1
+scale #2 name="Kirdan" source="MaqamWorld" note="Rast on 1, Upper Rast below 8; the notes of Rast, begun from the octave downwards."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.5 (-0.5,half-flat)7
+scale #3 name="Sazkar" source="MaqamWorld" note="Kirdan whose second is raised in some passages: 2 and ♯2 are alternatives."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 #2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.5 (-0.5,half-flat)7
+scale #4 name="Suznak" source="MaqamWorld" note="Rast on 1, Hijaz on 5."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #5 name="Suzdalara" source="MaqamWorld" note="Rast on 1, Nahawand on 5."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #6 name="Mahur" source="MaqamWorld" note="Rast on 1, Upper ‘Ajam below 8."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #7 name="Nairuz" source="MaqamWorld" note="Rast on 1, Bayati on 5; on C."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,half-flat)6
+  up 10.0 b7
+scale #8 name="Yakah" source="MaqamWorld" note="An old form of Nairuz, on G: the same notes above the tonic."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,half-flat)6
+  up 10.0 b7
+scale #9 name="Dalanshin" period=none source="MaqamWorld" note="Rast on 1, Upper Rast, and above it Saba Dalanshin round the octave, so that 9 and 10 are not those of the octave below; the source draws it downwards."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.5 (-0.5,half-flat)7
+  up 12.0 8
+  up 13.0 b9
+  up 16.0 10
+scale #10 name="Bayati" source="MaqamWorld" note="Bayati on 1, Nahawand on 4; with Rast on 4 instead, the sixth is half-flat. On D."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #11 name="Muhayyar" source="MaqamWorld" note="Bayati that begins at the octave; often Rast on 4 going up. For the way down the source names only the other ajnas of Bayati; Nahawand on 4 is taken here."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,half-flat)6
+  up 10.0 b7
+  down 10.0 b7
+  down 8.0 b6
+  down 7.0 5
+  down 5.0 4
+  down 3.0 b3
+  down 1.5 (-0.5,half-flat)2
+  down 0.0 1
+scale #12 name="Bayati Shuri" source="MaqamWorld" note="Bayati on 1, Hijaz on 4."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 9.0 6
+  up 10.0 b7
+scale #13 name="Husayni" source="MaqamWorld" note="Bayati on 1, with the stress on 5. The source writes the sixth both half-flat and flat, and does not tell when."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,half-flat)6
+  up 10.0 b7
+scale #14 name="Saba" period=none source="MaqamWorld" note="Saba on 1, Hijaz on 3, Nikriz on 6; with ‘Ajam on 6 instead, the eighth is 8. The octave of the tonic is not a note of the first form."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.0 b3
+  up 4.0 b4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+  up 11.0 b8
+  up 14.0 9
+  up 15.0 b10
+scale #15 name="Saba Zamzam" period=none source="MaqamWorld" note="As Saba, with ♭2; with ‘Ajam on 6 instead of Nikriz, the eighth is 8."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 b4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+  up 11.0 b8
+  up 14.0 9
+  up 15.0 b10
+scale #16 name="Hijaz" source="MaqamWorld" note="Hijaz on 1, Nahawand on 4; with Rast on 4 instead, the sixth is half-flat. On D."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #17 name="Zanjaran" source="MaqamWorld" note="Hijaz on 1, ‘Ajam on 4."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #18 name="Hijazkar" source="MaqamWorld" note="Hijaz on 1, Nikriz on 4, Hijazkar round the octave; on C."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #19 name="Shadd ‘Araban" source="MaqamWorld" note="Hijazkar on G."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #20 name="Suzidil" source="MaqamWorld" note="Hijazkar on A."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #21 name="Shahnaz" source="MaqamWorld" note="Hijazkar on D."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #22 name="Kurd" source="MaqamWorld" note="Kurd on 1, Nahawand on 4; on D."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #23 name="Hijazkar Kurd" period=none source="MaqamWorld" note="Kurd on 1, Nahawand on 4 (with ♭7), and Hijazkar round the octave (with 7, ♭9 and 10)."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+  up 11.0 7
+  up 12.0 8
+  up 13.0 b9
+  up 16.0 10
+scale #24 name="Lami" source="MaqamWorld" note="Lami on 1, Kurd on 4."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 10.0 b7
+scale #25 name="Nahawand" source="MaqamWorld" note="Nahawand on 1; Hijaz on 5 going up, Kurd on 5 going down as the source draws it. On C."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+  down 10.0 b7
+  down 8.0 b6
+  down 7.0 5
+  down 5.0 4
+  down 3.0 b3
+  down 2.0 2
+  down 0.0 1
+scale #26 name="Farahfaza" source="MaqamWorld" note="Nahawand on G."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+  down 10.0 b7
+  down 8.0 b6
+  down 7.0 5
+  down 5.0 4
+  down 3.0 b3
+  down 2.0 2
+  down 0.0 1
+scale #27 name="Nahawand Murassa‘" source="MaqamWorld" note="Nahawand Murassa‘ on 1, Hijaz on 4."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 9.0 6
+  up 10.0 b7
+scale #28 name="‘Ushaq Masri" source="MaqamWorld" note="Nahawand on 1, Bayati on 5; on D."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,half-flat)6
+  up 10.0 b7
+scale #29 name="Nikriz" source="MaqamWorld" note="Nikriz on 1, Nahawand on 5; on C."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #30 name="Nawa Athar" source="MaqamWorld" note="Nikriz on 1, Hijazkar round the octave; on C."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #31 name="Athar Kurd" source="MaqamWorld" note="Athar Kurd on 1, Hijazkar round the octave."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 6.0 #4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #32 name="‘Ajam" source="MaqamWorld" note="‘Ajam on 1; Upper ‘Ajam below 8 going up, Nahawand on 5 going down as the source draws it."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+  down 10.0 b7
+  down 9.0 6
+  down 7.0 5
+  down 5.0 4
+  down 4.0 3
+  down 2.0 2
+  down 0.0 1
+scale #33 name="‘Ajam ‘Ushayran" source="MaqamWorld" note="‘Ajam on 1, Kurd on 3, Nahawand on 6; on B♭, drawn downwards."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #34 name="Shawq Afza" source="MaqamWorld" note="‘Ajam on 1, Hijaz on 5."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #35 name="Jiharkah" source="MaqamWorld" note="On F; Upper Rast below 8. The source marks 3 and 4 with arrows as played lower than written and gives no amount."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.5 (-0.5,half-flat)7
+scale #36 name="Sikah" source="MaqamWorld" note="On E half flat (E F G A B half flat C D): Sikah on 1, Upper Rast below 6, Rast on 6."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.5 (-0.5,half-flat)3
+  up 5.5 (0.5,half-sharp)4
+  up 7.0 5
+  up 8.5 (-0.5,half-flat)6
+  up 10.5 (-0.5,half-flat)7
+scale #37 name="Huzam" source="MaqamWorld" note="On E half flat (F G A♭ B C D): Sikah on 1, Hijaz on 3, Rast on 6."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.5 (-0.5,half-flat)3
+  up 4.5 (-0.5,half-flat)4
+  up 7.5 (0.5,half-sharp)5
+  up 8.5 (-0.5,half-flat)6
+  up 10.5 (-0.5,half-flat)7
+scale #38 name="Rahat al-Arwah" source="MaqamWorld" note="Huzam on B half flat."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.5 (-0.5,half-flat)3
+  up 4.5 (-0.5,half-flat)4
+  up 7.5 (0.5,half-sharp)5
+  up 8.5 (-0.5,half-flat)6
+  up 10.5 (-0.5,half-flat)7
+scale #39 name="Musta‘ar" source="MaqamWorld" note="On E half flat (F♯ G A B♭ C D): Musta‘ar on 1, Nahawand on 3, Rast on 6."
+  up 0.0 1
+  up 2.5 (0.5,half-sharp)2
+  up 3.5 (-0.5,half-flat)3
+  up 5.5 (0.5,half-sharp)4
+  up 6.5 (-0.5,half-flat)5
+  up 8.5 (-0.5,half-flat)6
+  up 10.5 (-0.5,half-flat)7
+scale #40 name="‘Iraq" source="MaqamWorld" note="On B half flat (C D E half flat F G A): Sikah on 1, Bayati on 3, Rast on 6."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 6.5 (-0.5,half-flat)5
+  up 8.5 (-0.5,half-flat)6
+  up 10.5 (-0.5,half-flat)7
+scale #41 name="Awj ‘Iraq" source="MaqamWorld" note="On B half flat (C D E♭ F♯ G A♯): Sikah on 1, Hijaz on 3, Sikah on 8; played from the octave down."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.5 (-0.5,half-flat)3
+  up 4.5 (-0.5,half-flat)4
+  up 7.5 (0.5,half-sharp)5
+  up 8.5 (-0.5,half-flat)6
+  up 11.5 (0.5,half-sharp)7
+scale #42 name="Bastanikar" period=none source="MaqamWorld" note="On B half flat (C D E half flat F G♭ A B♭ C D♭ E F): Sikah on 1, Saba on 3, Hijaz on 5, Nikriz on the eighth, which is B♭ and not the octave."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 6.5 (-0.5,half-flat)5
+  up 7.5 (-1.5,flat-and-a-half)6
+  up 10.5 (-0.5,half-flat)7
+  up 11.5 (-0.5,half-flat)8
+  up 13.5 (-0.5,half-flat)9
+  up 14.5 (-1.5,flat-and-a-half)10
+  up 17.5 (0.5,half-sharp)11
+  up 18.5 (-0.5,half-flat)12
+scale #43 name="Sikah Baladi" source="MaqamWorld" note="Only near: the source marks 2, 5 and ♭7 as lower and 3 and 6 as higher than written, gives no amounts and says that it can hardly be notated. On D; the note below the tonic is C♯."
+  up 0.0 1
+  up 1.5 (-0.5,half-flat)2
+  up 3.5 (-0.5,half-flat)3
+  up 5.0 4
+  up 6.5 (-0.5,half-flat)5
+  up 8.5 (-0.5,half-flat)6
+  up 10.0 b7

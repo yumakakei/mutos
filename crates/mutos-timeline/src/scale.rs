@@ -73,14 +73,35 @@ impl Degree {
     }
 }
 
+/// What there is to say of a scale. It is for people: nothing is computed by it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct About {
+    /// What else it is called, with a comma between one name and the next ([`Self::names`]).
+    pub also: String,
+    /// Where it is from: a book, a site, whoever measured it.
+    pub source: String,
+    /// What else there is to say.
+    pub note: String,
+}
+
+impl About {
+    /// The other names.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.also.split(',').map(str::trim).filter(|name| !name.is_empty())
+    }
+}
+
 /// Notes above a root.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Scale {
     /// What it is called.
     pub name: String,
+    /// What there is to say of it.
+    pub about: About,
     /// Its notes going up, at least one, in the order in which they are played: most rise, but some turn back on their way.
     pub up: Vec<Degree>,
-    /// Its notes going down, where they are others or in another order; without one, they are those going up.
+    /// Its notes going down, in the order in which they are played, where they are others or in another order; without one,
+    /// they are those going up. Where the scale repeats, those of the next period come after the last one, as they do going up.
     pub down: Vec<Degree>,
     /// After how many semitones all of it repeats: 12 for an octave. None where it does not, so that each note stands in it
     /// once.
@@ -160,9 +181,12 @@ impl Scale {
                 name: None,
             })
         };
-        let up = gathered((0..count.get()).map(degree))?;
-        let (down, period) = (Vec::new(), Real::new(period));
-        let scale = Self { name, up, down, period };
+        let scale = Self {
+            name,
+            up: gathered((0..count.get()).map(degree))?,
+            period: Real::new(period),
+            ..Self::default()
+        };
         scale.fault().is_none().then_some(scale)
     }
 
@@ -191,8 +215,8 @@ impl Scale {
         Some(Self {
             name,
             up: gathered((0..i64::from(count.get())).map(note))?,
-            down: Vec::new(),
             period: Real::finite(12.0),
+            ..Self::default()
         })
     }
 
@@ -244,8 +268,8 @@ impl Scale {
         Some(Self {
             name,
             up: gathered(up)?,
-            down: Vec::new(),
             period: self.period,
+            ..Self::default()
         })
     }
 
@@ -383,8 +407,15 @@ fn gathered<T>(items: impl Iterator<Item = Option<T>>) -> Option<Vec<T>> {
 fn on(root: &Spelling, interval: &Interval) -> (i64, f64) {
     let place = root.letter().place();
     let up = place + i64::from(interval.letters);
-    let natural = steps(up) - steps(place);
-    (up, root.alteration() + (interval.semitones() - natural))
+    // By how many semitones a major scale has it wider than the letters are apart without signs.
+    let wider = steps(interval.letters.into()) - (steps(up) - steps(place));
+    let (own, above) = (root.alteration(), interval.alteration.get());
+    let alteration = own + above + wider;
+    // The two amounts may have been rounded, and so may either sum, each by no more than one part in 2⁵³ of all of them. Where
+    // no more is left, the signs cancel: a comma less and a comma more are no sign.
+    let rounding = 2.0 * f64::EPSILON * (own.abs() + above.abs() + wider.abs());
+    let is_none = alteration.abs() < rounding;
+    (up, if is_none { 0.0 } else { alteration })
 }
 
 /// The sign that a note has by an interval above a root: that of the root an octave up, or that of the interval, where it
@@ -462,6 +493,7 @@ mod tests {
             up: degrees(up),
             down: degrees(down),
             period: Real::new(12.0),
+            ..Scale::default()
         }
     }
 
@@ -626,6 +658,48 @@ mod tests {
             .mode(1, String::new()),
             None
         );
+    }
+
+    #[test]
+    fn a_comma_less_and_a_comma_more_are_no_sign() {
+        let comma = 12.0 / 53.0;
+        let of = |notes: &[(i32, f64)]| {
+            let degree = |&(letters, alteration): &(i32, f64)| {
+                Degree::of(Interval::new(letters, alteration).expect("an interval"))
+            };
+            Scale {
+                up: notes.iter().map(degree).collect(),
+                ..Scale::default()
+            }
+        };
+        // The makam Segâh stands on B a comma lower, and has C, D and G as they are.
+        let segah = [
+            (0, 0.0),
+            (1, comma - 1.0),
+            (2, comma - 1.0),
+            (3, 0.0),
+            (4, 5.0 * comma - 1.0),
+            (5, comma - 1.0),
+            (6, 5.0 * comma - 1.0),
+        ];
+        let root = Spelling::new(Letter::B, -comma).expect("a note");
+        let signature = of(&segah).signature(&root);
+        let commas = signature.map(|sign| sign.map(|sign| (sign.alteration() / comma * 1e12).round() / 1e12));
+        let expected = [None, None, Some(-1.0), Some(4.0), None, Some(4.0), Some(-1.0)];
+        assert_eq!(commas, expected);
+        // However many commas they are, or thirds of a semitone; and a sign that is small stays.
+        for number in 1..=200 {
+            for part in [comma, 1.0 / 3.0, 0.1] {
+                let low = f64::from(number) * part;
+                let root = Spelling::new(Letter::E, -low).expect("a note");
+                assert_eq!(of(&[(1, low - 1.0)]).signature(&root)[3], None, "{number} times {part}");
+            }
+        }
+        // Each amount is rounded by itself: 7/3 less and 4/3 more make −1.0000000000000002.
+        let root = Spelling::new(Letter::E, -7.0 / 3.0).expect("a note");
+        assert_eq!(of(&[(1, 4.0 / 3.0)]).signature(&root)[3], None);
+        let small = of(&[(2, 1e-20)]).signature(&Spelling::C)[2].take();
+        assert!(small.is_some_and(|sign| sign.alteration().to_bits() == 1e-20_f64.to_bits()));
     }
 
     #[test]

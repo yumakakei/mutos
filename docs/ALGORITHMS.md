@@ -758,6 +758,8 @@ A control (DESIGN §4.4) has its values at points, and those between two of them
 
 **A swell is computed over its loudest level,** so that no amplitude is above 1, however loud or quiet it is. Next to silence, the amplitude is small, and what it errs by is the more in decibels. The bound is therefore one of the amplitude.
 
+**What has passed and what is left each come from the fractions.** The part $`1 - u`$ that is left is not taken from a rounded $`u`$, but divided from the exact difference of the two places. Taken from $`u`$, it would lose its digits near the end of the way. A position that comes from far away right up to the listener would then be off by more than the rounding of its distance there.
+
 All of this runs in double-double, on numbers divided by a power of 2, so that nothing overflows between the largest and the least number of binary64.
 
 | What | How far it may lie from the exact value |
@@ -765,10 +767,10 @@ All of this runs in double-double, on numbers divided by a power of 2, so that n
 | Numbers, levels and angles, and each axis of a position on a straight line | Half a unit in its last place, and $`2^{-88}`$ of the largest of the values between which it lies |
 | The same on a curve | As far from the value at a place within $`2^{-100}`$ of the segment |
 | Levels on a swell | As far from the level of an amplitude that lies within $`2^{-98}`$ of the largest one from the exact amplitude |
-| Positions around the listener, orientations | $`2^{-52}`$ of their size |
+| Positions around the listener, orientations | $`2^{-52}`$ of their size, and the least number of binary64 |
 
 - A turn is refused where the sum of its two directions is shorter than $`2^{-45}`$, as the rounding would then decide in which plane it lies.
-- The tests hold 852 values to these bounds, by mpmath at 400 bits, among them values at both ends of binary64.
+- The tests hold 1,184 values to these bounds, by mpmath at 400 bits, among them values at both ends of binary64, and at places $`2^{-59}`$ of the way from either point.
 
 ### 2.22 Names, heights and rows
 

@@ -1,0 +1,104 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales and tunings of Ethiopia, Uganda, Mozambique and Zimbabwe.
+//
+// Where the scales are from:
+//
+// Bishop 2019: Sarah Bishop, SB Musicology, after Kebede (1971) and Abate (2009). https://sbmusicology.com/rhythms.html
+// Database of Musical Scales: J. M. McBride, S. Passmore and T. Tlusty, Database of Musical Scales, under the MIT license
+// and CC BY 4.0. https://github.com/jomimc/DaMuSc
+
+scale #1 name="Tizita (major)" also="Tezeta" source="Bishop 2019" note="Ethiopia; as Kebede (1971) notates it. Traditional instruments are not tempered."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 7.0 5
+  up 9.0 6
+scale #2 name="Tizita (minor)" also="Tezeta minor" source="Bishop 2019" note="Ethiopia; as Abate (2009) notates it."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 7.0 5
+  up 8.0 b6
+scale #3 name="Bati (minor)" source="Bishop 2019" note="Ethiopia; as Kebede (1971) notates it. One bati that Weisser and Falceto (2013) measured has steps of 332 181 189 373 cents."
+  up 0.0 1
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+scale #4 name="Bati (major)" source="Bishop 2019" note="Ethiopia; as Abate (2009) notates it. One bati that Weisser and Falceto (2013) measured has steps of 380 133 203 403 cents."
+  up 0.0 1
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 11.0 7
+scale #5 name="Ambassel" source="Bishop 2019" note="Ethiopia; as Kebede (1971) notates it."
+  up 0.0 1
+  up 1.0 b2
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+scale #6 name="Anchihoye" also="Anchihoy" source="Bishop 2019" note="Ethiopia; as Kebede (1971) notates it."
+  up 0.0 1
+  up 1.0 b2
+  up 5.0 4
+  up 6.0 b5
+  up 10.0 b7
+scale #7 name="Anchihoye (Abate)" source="Bishop 2019" note="Ethiopia; as Abate (2009) notates it."
+  up 0.0 1
+  up 1.0 b2
+  up 5.0 4
+  up 6.0 b5
+  up 9.0 6
+scale #8 name="Ganda harp" period=none source="Database of Musical Scales" note="Uganda: eight strings tuned to nearly equal steps, five to the octave; measured by Wachsmann (1950). The numbers count the strings."
+  up 0.0 name="1"
+  up 2.39 name="2"
+  up 4.75 name="3"
+  up 7.13 name="4"
+  up 9.48 name="5"
+  up 11.92 name="6"
+  up 14.37 name="7"
+  up 16.87 name="8"
+scale #9 name="Ganda xylophone" source="Database of Musical Scales" note="Uganda; from Jones (1960), who gives a chosen portion taken to one octave and not the whole instrument."
+  up 0.0 name="1"
+  up 2.25 name="2"
+  up 4.67 name="3"
+  up 7.37 name="4"
+  up 9.7 name="5"
+scale #10 name="Chopi timbila" source="Database of Musical Scales" note="Mozambique: nearly seven equal steps; from Jones (1960), who gives a chosen portion taken to one octave. The last step is 174 cents."
+  up 0.0 name="1"
+  up 1.62 name="2"
+  up 3.31 name="3"
+  up 5.08 name="4"
+  up 6.82 name="5"
+  up 8.58 name="6"
+  up 10.26 name="7"
+scale #11 name="Shona mbira" period=none source="Database of Musical Scales" note="Zimbabwe: all pitches of one mbira from the lowest, measured by McNeil and Mitran (2008). The numbers count the pitches; the tonic is not told."
+  up 0.0 name="1"
+  up 3.23 name="2"
+  up 4.53 name="3"
+  up 6.57 name="4"
+  up 8.49 name="5"
+  up 10.3 name="6"
+  up 12.01 name="7"
+  up 13.83 name="8"
+  up 15.6 name="9"
+  up 16.87 name="10"
+  up 19.12 name="11"
+  up 20.93 name="12"
+  up 22.12 name="13"
+  up 24.21 name="14"
+  up 25.98 name="15"
+  up 27.91 name="16"
+  up 29.16 name="17"
+  up 31.06 name="18"
+  up 33.01 name="19"
+  up 34.36 name="20"
+  up 36.21 name="21"

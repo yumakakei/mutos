@@ -1,0 +1,127 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// Scales of the dastgahs and avazes of Persian music. Each is a repertoire, and more than a scale. The koron and the sori
+// are played at other heights too than a quarter tone.
+//
+// Where the scales are from:
+//
+// Between Frets, after Farhat: Bastian Kuberek, Between Frets, which cites Farhat, The Dastgāh Concept in Persian Music
+// (1990). https://betweenfrets.com/persian-dastgah/
+
+scale #1 name="Shur" source="Between Frets, after Farhat" note="Finalis 1 (on D: D E-koron F G A B♭ C). The fifth is moteghayyer and is mostly lowered to a koron going down. By Farhat’s mean steps: 0 135 295 499 703 793 cents."
+  up 0.0 1
+  up 1.5 (-0.5,koron)2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+  down 10.0 b7
+  down 8.0 b6
+  down 6.5 (-0.5,koron)5
+  down 5.0 4
+  down 3.0 b3
+  down 1.5 (-0.5,koron)2
+  down 0.0 1
+scale #2 name="Abu-ata" also="Abu Ata" source="Between Frets, after Farhat" note="The notes of Shur; stress on 4, phrases stop on 2. Farhat has no change of the fifth here; the table of Wikipedia writes it as a koron. By Farhat’s mean steps: 0 135 295 499 703 cents."
+  up 0.0 1
+  up 1.5 (-0.5,koron)2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #3 name="Dashti" source="Between Frets, after Farhat" note="The notes of Shur; stress on 5, which is moteghayyer and often lowered to a koron on the way down to 4. By Farhat’s mean steps: 0 135 295 499 703 793 997 cents."
+  up 0.0 1
+  up 1.5 (-0.5,koron)2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+  down 10.0 b7
+  down 8.0 b6
+  down 6.5 (-0.5,koron)5
+  down 5.0 4
+  down 3.0 b3
+  down 1.5 (-0.5,koron)2
+  down 0.0 1
+scale #4 name="Bayat-e Tork" also="Bayat-e Turk" source="Between Frets, after Farhat" note="On F: F G A B♭ C D E-koron. By Farhat’s mean steps: 0 204 408 498 702 cents, and E-koron 160 below the finalis."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.5 (-0.5,koron)7
+scale #5 name="Afshari" source="Between Frets, after Farhat" note="On C: C D E-koron F G A-koron B♭. The sixth is moteghayyer and rises to 6 at times. By Farhat’s mean steps: 0 204 339 499 703 838 998 cents."
+  up 0.0 1
+  up 2.0 2
+  up 3.5 (-0.5,koron)3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,koron)6
+  up 10.0 b7
+scale #6 name="Segah" source="Between Frets, after Farhat" note="On E-koron: E-koron F G A-koron B♭ C D. By Farhat’s mean steps: 0 160 364 499 659 863 cents; the seventh is from the table of Wikipedia, which has D or D-koron (♭7)."
+  up 0.0 1
+  up 1.5 (-0.5,koron)2
+  up 3.5 (-0.5,koron)3
+  up 5.0 4
+  up 6.5 (-0.5,koron)5
+  up 8.5 (-0.5,koron)6
+  up 10.5 (-0.5,koron)7
+scale #7 name="Chahargah" source="Between Frets, after Farhat" note="On C: C D-koron E F G A-koron B. Two like tetrachords n P m. By Farhat’s mean steps: 0 135 405 495 cents, and the same from 5."
+  up 0.0 1
+  up 1.5 (-0.5,koron)2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,koron)6
+  up 11.0 7
+scale #8 name="Homayun" also="Homayoun" source="Between Frets, after Farhat" note="On G: G A-koron B C D E♭ F. Below the finalis the sixth is E-koron. By Farhat’s mean steps: 0 135 405 495 699 789 cents."
+  up 0.0 1
+  up 1.5 (-0.5,koron)2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #9 name="Bayat-e Esfahan" also="Bayat-e Isfahan" source="Between Frets, after Farhat" note="On G: G A B♭ C D E-koron F-sori. In the modern form the seventh is 7 (F♯). By Farhat’s mean steps: 0 204 294 498 cents, F-sori 160 and E-koron 364 below the finalis."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,koron)6
+  up 10.5 (-0.5,koron)7
+scale #10 name="Nava" source="Between Frets, after Farhat" note="On G: G A B♭ C D E-koron F. By Farhat’s mean steps: 0 204 294 498 cents, F 204 and E-koron 364 below the finalis."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.5 (-0.5,koron)6
+  up 10.0 b7
+scale #11 name="Mahur" source="Between Frets, after Farhat" note="On C. Farhat has the seventh natural below the finalis and ♭7 (B♭) above it. By Farhat’s mean steps: 0 204 408 498 702 906 cents."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #12 name="Rast-Panjgah" source="Between Frets, after Farhat" note="On F, with the intervals of Mahur: the seventh natural below the finalis, ♭7 (E♭) above it."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7

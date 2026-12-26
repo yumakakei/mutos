@@ -1,0 +1,301 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// The modes of the major scale, of the harmonic and the melodic minor scale and of the harmonic major scale; scales of five
+// notes; and the blues.
+//
+// Where the scales are from:
+//
+// Aebersold 2010: Jamey Aebersold, The Scale Syllabus. https://www.jazzbooks.com/mm5/download/FREE-scale-syllabus.pdf
+// Hutchinson: Robert Hutchinson, Music Theory for the 21st-Century Classroom, University of Puget Sound.
+// https://musictheory.pugetsound.edu/mt21c/JazzScales.html
+// Wikipedia: Harmonic minor scale: https://en.wikipedia.org/wiki/Harmonic_minor_scale
+// Wikipedia: Jazz minor scale: https://en.wikipedia.org/wiki/Jazz_minor_scale
+// Wikipedia: Harmonic major scale: https://en.wikipedia.org/wiki/Harmonic_major_scale
+// Wikipedia: Pentatonic scale: https://en.wikipedia.org/wiki/Pentatonic_scale
+// Wikipedia: Blues scale: https://en.wikipedia.org/wiki/Blues_scale
+// Cutting 2018: Court B. Cutting, Microtonal Analysis of “Blue Notes” and the Blues Scale, Empirical Musicology Review 13.
+// https://doi.org/10.18061/emr.v13i1-2.6316
+
+scale #1 name="Major" also="Ionian" source="Aebersold 2010" note="Over C, Cmaj7."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #2 name="Dorian" source="Aebersold 2010" note="Over Cm7."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #3 name="Phrygian" source="Aebersold 2010" note="Over Cm7 with ♭9 and ♭6."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #4 name="Lydian" source="Aebersold 2010" note="Over Cmaj7(♯11)."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #5 name="Mixolydian" also="dominant seventh scale" source="Aebersold 2010" note="Over C7, C7sus4."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #6 name="Natural minor" also="Aeolian, pure minor" source="Aebersold 2010" note="Over Cm7 with ♭6."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #7 name="Locrian" also="half diminished" source="Aebersold 2010" note="Over Cm7♭5."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 10.0 b7
+scale #8 name="Harmonic minor" also="Aeolian ♮7" source="Hutchinson" note="Over Cm(maj7) with ♭6."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #9 name="Melodic minor" also="classical melodic minor" source="Hutchinson" note="Goes down as the natural minor."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+  down 10.0 b7
+  down 8.0 b6
+  down 7.0 5
+  down 5.0 4
+  down 3.0 b3
+  down 2.0 2
+  down 0.0 1
+scale #10 name="Harmonic major" also="Ionian ♭6" source="Aebersold 2010" note="Over Cmaj7 with ♭6."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.0 7
+scale #11 name="Locrian ♮6" source="Wikipedia: Harmonic minor scale" note="2nd mode of the harmonic minor."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 9.0 6
+  up 10.0 b7
+scale #12 name="Ionian ♯5" also="augmented major, Ionian augmented" source="Wikipedia: Harmonic minor scale" note="3rd mode of the harmonic minor."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 8.0 #5
+  up 9.0 6
+  up 11.0 7
+scale #13 name="Dorian ♯4" also="Ukrainian Dorian, Romanian minor, Dorian ♯11, altered Dorian, Lydian ♭3 ♭7" source="Wikipedia: Harmonic minor scale" note="4th mode of the harmonic minor."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #14 name="Phrygian dominant" also="Phrygian ♮3, Mixolydian ♭2 ♭6, Spanish Phrygian, Freygish" source="Wikipedia: Harmonic minor scale" note="5th mode of the harmonic minor; over C7(♭9)."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #15 name="Lydian ♯2" source="Wikipedia: Harmonic minor scale" note="6th mode of the harmonic minor; over Cmaj7."
+  up 0.0 1
+  up 3.0 #2
+  up 4.0 3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #16 name="Super-Locrian ♭♭7" also="Ultralocrian, altered diminished, superlocrian diminished" source="Wikipedia: Harmonic minor scale" note="7th mode of the harmonic minor."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 b4
+  up 6.0 b5
+  up 8.0 b6
+  up 9.0 bb7
+scale #17 name="Jazz minor" also="ascending melodic minor, Ionian ♭3" source="Wikipedia: Jazz minor scale" note="The same both ways; over Cm(maj7), Cm6."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #18 name="Dorian ♭2" also="Phrygian ♮6, Phrygian-Dorian" source="Wikipedia: Jazz minor scale" note="2nd mode of the ascending melodic minor."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #19 name="Mixolydian ♭6" also="Aeolian dominant, melodic major" source="Wikipedia: Jazz minor scale" note="5th mode of the ascending melodic minor; over C7 with ♭6."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #20 name="Super-Locrian" also="Locrian ♭4" source="Wikipedia: Jazz minor scale" note="7th mode of the ascending melodic minor: the altered scale, with seven letters."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 b4
+  up 6.0 b5
+  up 8.0 b6
+  up 10.0 b7
+scale #21 name="Dorian ♭5" also="Locrian ♮2 ♮6, heptatonic blues" source="Wikipedia: Harmonic major scale" note="2nd mode of the harmonic major."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 9.0 6
+  up 10.0 b7
+scale #22 name="Phrygian ♭4" also="Super-Locrian ♮5, altered dominant ♮5" source="Wikipedia: Harmonic major scale" note="3rd mode of the harmonic major."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 4.0 b4
+  up 7.0 5
+  up 8.0 b6
+  up 10.0 b7
+scale #23 name="Lydian ♭3" also="Lydian diminished, jazz minor ♯4" source="Wikipedia: Harmonic major scale" note="4th mode of the harmonic major."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 6.0 #4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #24 name="Mixolydian ♭2" source="Wikipedia: Harmonic major scale" note="5th mode of the harmonic major."
+  up 0.0 1
+  up 1.0 b2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+scale #25 name="Lydian ♯2 ♯5" source="Wikipedia: Harmonic major scale" note="6th mode of the harmonic major."
+  up 0.0 1
+  up 3.0 #2
+  up 4.0 3
+  up 6.0 #4
+  up 8.0 #5
+  up 9.0 6
+  up 11.0 7
+scale #26 name="Locrian ♭♭7" source="Wikipedia: Harmonic major scale" note="7th mode of the harmonic major."
+  up 0.0 1
+  up 1.0 b2
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 8.0 b6
+  up 9.0 bb7
+scale #27 name="Major pentatonic" source="Aebersold 2010" note="Over C, Cmaj7, C7; a tone below the root also over C7sus4."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 7.0 5
+  up 9.0 6
+scale #28 name="Suspended pentatonic" also="Egyptian" source="Wikipedia: Pentatonic scale" note="2nd mode of the major pentatonic."
+  up 0.0 1
+  up 2.0 2
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+scale #29 name="Blues minor pentatonic" also="Man Gong" source="Wikipedia: Pentatonic scale" note="3rd mode of the major pentatonic. It has five notes, and is not the blues scale."
+  up 0.0 1
+  up 3.0 b3
+  up 5.0 4
+  up 8.0 b6
+  up 10.0 b7
+scale #30 name="Blues major pentatonic" also="ritsusen, Scottish pentatonic" source="Wikipedia: Pentatonic scale" note="4th mode of the major pentatonic. It has five notes, and is not the major blues scale."
+  up 0.0 1
+  up 2.0 2
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+scale #31 name="Minor pentatonic" also="blues pentatonic" source="Aebersold 2010" note="5th mode of the major pentatonic; over Cm7."
+  up 0.0 1
+  up 3.0 b3
+  up 5.0 4
+  up 7.0 5
+  up 10.0 b7
+scale #32 name="Blues" also="minor blues, hexatonic blues" source="Hutchinson" note="Over C7, Cm7. Aebersold writes the ♭5 as ♯4."
+  up 0.0 1
+  up 3.0 b3
+  up 5.0 4
+  up 6.0 b5
+  up 7.0 5
+  up 10.0 b7
+scale #33 name="Major blues" also="major blues hexatonic" source="Wikipedia: Blues scale" note="The blues scale of the relative minor, from its second note."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 4.0 3
+  up 7.0 5
+  up 9.0 6
+scale #34 name="Nine-note blues" also="nonatonic blues" source="Wikipedia: Blues scale" note="The major scale with both thirds and both sevenths."
+  up 0.0 1
+  up 2.0 2
+  up 3.0 b3
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 10.0 b7
+  up 11.0 7
+scale #35 name="Blues with measured blue notes" source="Cutting 2018" note="The three blue notes are means of clusters in fifteen early recordings. No heights are told of 4 and 5, which are equal here."
+  up 0.0 1
+  up 3.191 b3
+  up 5.0 4
+  up 5.828 b5
+  up 7.0 5
+  up 10.379 b7

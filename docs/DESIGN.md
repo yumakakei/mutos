@@ -484,8 +484,9 @@ Notes have the meaning that MIDI 2.0 gives them (§11.4), and hold more than tha
 | --- | --- |
 | Name | What it is called |
 | Notes | For each, how many semitones it lies above the root, which may be any number. If one wants, how it is written, as a letter so many letters above that of the root and by how much it is altered there, and what it is called, such as Sa or nem |
-| Notes going down | Where they are others than those going up, or in another order |
+| Notes going down | Where they are others than those going up, or in another order: as they are played, from the top |
 | Period | After how many semitones all of it repeats: 12 for an octave, or another number, or none |
+| Remarks | Other names, where it is from, and what else there is to say. Nothing is computed by them |
 
 So a scale can have twelve equal steps, repeat at the octave, and be the same in both directions, but need not. In many maqamat the notes of the next octave are others ([Abu Shumays 2013](https://doi.org/10.1525/mts.2013.35.2.235)), the tunings of gamelans differ from one to the next ([Alves](https://pages.hmc.edu/alves/laras.html)), and some scales repeat at the twelfth.
 
@@ -518,6 +519,13 @@ A note that does not tell its spelling gets it from the key in which it begins, 
 - MUTOS has tables for the usual signs, for quarter tones by flats turned round and by arrows, for Arabic, Persian and Turkish music, and for commas. Users add their own signs and tables.
 - A note that does not tell its sign gets the first one of the table that alters it by as much.
 
+#### How chords are written
+
+**How chords are written is data as well,** as it differs from school to school and from one person to the next. A major seventh is written M7, maj7 or △7, a half-diminished chord m7♭5 or ø, and a root by its letter or by its degree in the key.
+
+- It is apart from what a chord holds: its root, its notes and its lowest one. Another way to write chords changes none of these.
+- Users change the ways that MUTOS brings, and add their own.
+
 #### Tunings
 
 A tuning has a scale, its root, and one note whose frequency is told, such as A in the fourth octave at 440 Hz.
@@ -548,6 +556,30 @@ A form multiplies the numbers of the row and adds to them, counted round, and te
 
 - **A row need not have twelve notes, nor any notes.** It can order the 24 quarter tones, the five notes of a slendro, and just as well a list of lengths, levels or ways to play.
 - As each note tells its place, a screen can show which form it belongs to, and whether it is the note that the form asks for.
+
+#### The library
+
+**MUTOS brings more than 500 scales, chords and tunings.** They are files of the same form as the scales of a project, so that any project's file of scales can serve as a library too.
+
+| Group | Number | Mainly from |
+| --- | --- | --- |
+| Modes, scales of five notes, blues and jazz | 49 | Aebersold, Hutchinson |
+| Modern composers, and scales by Western names | 34 | Messiaen, Busoni, Ring |
+| Chords | 80 | MusicXML, Musical MIDI Accompaniment |
+| Temperaments, and tunings by ratios | 66 | Barbour, Benson, Gann |
+| Ancient Greece and Byzantine chant | 29 | Chalmers, Panteli and Purwins |
+| Arabic maqamat, Turkish makams and Persian dastgahs | 85 | MaqamWorld, Güler and Göktaş, and Signell, Ederer and Farhat as Between Frets cites them |
+| Hindustani and Carnatic music | 130 | Tanarang, karnatik.com |
+| Japan, China, Java, Bali and Thailand | 40 | Koizumi, Duran, and the database of measured scales of McBride and others |
+| Africa and Jewish music | 16 | Kebede, Abate, Wikipedia |
+
+- **Each scale tells where it is from,** what else it is called, and what else there is to say of it. The files begin with the sources and where these are found.
+- A project that takes a scale takes its notes along, so that it sounds the same whatever becomes of the library.
+- A raga, a maqam or a dastgah is more than its scale. The library calls what it has the scales of ragas and of maqamat.
+- Tunings that were measured are those of one instrument or the mean of several, and say which.
+- Heights are worked out from what defines them, such as a ratio or a part of a comma or of an octave, and are rounded once.
+- **What a second way leads to as well, the tests compare with it.** The modes are the notes of their scale from another one on, a meantone tuning is a chain of equal fifths, ragas have the notes of their melakartas, and makams have the signs of their theory alone on their usual roots.
+- What a rule makes needs no file: any period in equal steps, chains of fifths, the modes of a scale, and the 72 melakartas.
 
 ## 5. Real-time processing
 
@@ -2064,7 +2096,7 @@ Tempi, controls, the gestures of notes, and what changes within a clip have the 
 
 | File | Line | Words | Attributes |
 | --- | --- | --- | --- |
-| `scales.txt` | `scale` | Number | `name`; `period`, 12.0 if it does not tell, or `none` |
+| `scales.txt` | `scale` | Number | `name`; `period`, 12.0 if it does not tell, or `none`; `also`, other names with commas between them; `source`, where it is from; `note`, a remark |
 | | `up`, `down`, in a scale | Height above the root; how the note is written, if one wants | `name` |
 | | `steps` | Number, space | `name` |
 | | `value`, in steps | Value | |

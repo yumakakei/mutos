@@ -1,0 +1,70 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// The five modes and the three scales of seven notes of Chinese music.
+//
+// Where the scales are from:
+//
+// Wang and others 2022: Z. Wang, M. Che, Y. Yang, W. Meng, Q. Li, F. Xia and W. Li, ISMIR 2022.
+// https://archives.ismir.net/ismir2022/paper/000041.pdf
+
+scale #1 name="Gong mode" also="宫调式" source="Wang and others 2022"
+  up 0.0 1 name="宫"
+  up 2.0 2 name="商"
+  up 4.0 3 name="角"
+  up 7.0 5 name="徵"
+  up 9.0 6 name="羽"
+scale #2 name="Shang mode" also="商调式" source="Wang and others 2022"
+  up 0.0 1 name="商"
+  up 2.0 2 name="角"
+  up 5.0 4 name="徵"
+  up 7.0 5 name="羽"
+  up 10.0 b7 name="宫"
+scale #3 name="Jue mode" also="角调式" source="Wang and others 2022"
+  up 0.0 1 name="角"
+  up 3.0 b3 name="徵"
+  up 5.0 4 name="羽"
+  up 8.0 b6 name="宫"
+  up 10.0 b7 name="商"
+scale #4 name="Zhi mode" also="徵调式" source="Wang and others 2022"
+  up 0.0 1 name="徵"
+  up 2.0 2 name="羽"
+  up 5.0 4 name="宫"
+  up 7.0 5 name="商"
+  up 9.0 6 name="角"
+scale #5 name="Yu mode" also="羽调式" source="Wang and others 2022"
+  up 0.0 1 name="羽"
+  up 3.0 b3 name="宫"
+  up 5.0 4 name="商"
+  up 7.0 5 name="角"
+  up 10.0 b7 name="徵"
+scale #6 name="Yayue scale" also="雅乐音阶" source="Wang and others 2022" note="Any of the five main notes may be the tonic."
+  up 0.0 1 name="宫"
+  up 2.0 2 name="商"
+  up 4.0 3 name="角"
+  up 6.0 #4 name="变徵"
+  up 7.0 5 name="徵"
+  up 9.0 6 name="羽"
+  up 11.0 7 name="变宫"
+scale #7 name="Qingyue scale" also="清乐音阶" source="Wang and others 2022" note="Any of the five main notes may be the tonic."
+  up 0.0 1 name="宫"
+  up 2.0 2 name="商"
+  up 4.0 3 name="角"
+  up 5.0 4 name="清角"
+  up 7.0 5 name="徵"
+  up 9.0 6 name="羽"
+  up 11.0 7 name="变宫"
+scale #8 name="Yanyue scale" also="燕乐音阶" source="Wang and others 2022" note="Any of the five main notes may be the tonic."
+  up 0.0 1 name="宫"
+  up 2.0 2 name="商"
+  up 4.0 3 name="角"
+  up 5.0 4 name="清角"
+  up 7.0 5 name="徵"
+  up 9.0 6 name="羽"
+  up 10.0 b7 name="闰"

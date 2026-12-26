@@ -192,6 +192,7 @@ def extremes() -> Iterator[tuple[str, str, tuple[float, ...]]]:
         (1e308, 1e308, 1e308, -1e308, 1e308, 0.0),
         (1e-310, 0.0, LEAST, 0.0, -1e-310, 0.0),
         (LEAST, 0.0, 0.0, 0.0, LARGEST, 0.0),
+        (0.0, 0.0, LARGEST, LEAST, 0.0, 0.0),
     ):
         yield ("position", "straight", numbers)
         yield ("position", "around", numbers)
@@ -233,6 +234,8 @@ def cases() -> Iterator[tuple[str, str, tuple[float, ...]]]:
     near = (
         (1.0, 0.0, 0.0, -1.0, 1e-9, 0.0),
         (1e-200, 0.0, 0.0, 0.0, 0.0, 1e200),
+        (0.0, 0.0, 1e200, 1e-200, 0.0, 0.0),
+        (0.0, 40.0, 0.0, 1e-9, 0.0, 0.0),
         (0.3, 0.4, -0.5, 0.3, 0.4, -0.5000001),
     )
     for numbers in (*places, *near, *(tuple(draw(-5, 5) for _ in range(6)) for _ in range(6))):
@@ -250,7 +253,8 @@ def cases() -> Iterator[tuple[str, str, tuple[float, ...]]]:
 def main() -> None:
     """Write the file."""
     lines = [HEADER]
-    parts = [Fraction(1, 3), Fraction(1, 2), Fraction(1, 1 << 30), 1 - Fraction(1, 1 << 30)]
+    beside = [Fraction(1, 1 << 30), Fraction(1, 1 << 59)]
+    parts = [Fraction(1, 3), Fraction(1, 2), *beside, *(1 - part for part in beside)]
     for space, way, numbers in cases():
         for part in [*parts, Fraction(1 + next(DRAWS) % 1000, 1001), Fraction(1 + next(DRAWS) % 99999, 100000)]:
             exact = value(space, way, numbers, mpf(part.numerator) / part.denominator)

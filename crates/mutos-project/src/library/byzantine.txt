@@ -1,0 +1,74 @@
+mutos scales 1
+
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its license, in the machine-readable form of the
+// REUSE specification: the GNU Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+//
+// The modes and genera of Byzantine chant, in moria of 72 to the octave.
+//
+// Where the scales are from:
+//
+// Panteli and Purwins 2013: M. Panteli and H. Purwins, Journal of New Music Research 42(3), 205–221.
+// https://doc.ml.tu-berlin.de/bbci/publications/PanPur13.pdf
+// Gerlach 2016: Oliver Gerlach, The Current Tradition of Orthodox Monodic Chant.
+// https://fphil.uniba.sk/fileadmin/fif/katedry_pracoviska/kmuz/Aktuality/OrthodoxChant.pdf
+
+scale #1 name="Diatonic genus from Ni" also="Plagal of the fourth" source="Panteli and Purwins 2013" note="12 10 8 | 12 | 12 10 8 moria. The fourth plagal mode."
+  up 0.0 1 name="Ni"
+  up 2.0 2 name="Pa"
+  up 3.6666666666666665 (-0.3333333333333333)3 name="Vou"
+  up 5.0 4 name="Ga"
+  up 7.0 5 name="Di"
+  up 9.0 6 name="Ke"
+  up 10.666666666666666 (-0.3333333333333333)7 name="Zo"
+scale #2 name="First mode" source="Panteli and Purwins 2013" note="Diatonic genus from Pa: 10 8 12 | 12 | 10 8 12 moria. Also the scale of the first plagal mode."
+  up 0.0 1 name="Pa"
+  up 1.6666666666666667 (-0.3333333333333333)2 name="Vou"
+  up 3.0 b3 name="Ga"
+  up 5.0 4 name="Di"
+  up 7.0 5 name="Ke"
+  up 8.666666666666666 (-0.3333333333333333)6 name="Zo"
+  up 10.0 b7 name="Ni"
+scale #3 name="Fourth mode, heirmologic" also="Legetos" source="Panteli and Purwins 2013" note="Diatonic genus from Vou: 8 12 12 10 8 12 10 moria; not of two like tetrachords."
+  up 0.0 1 name="Vou"
+  up 1.3333333333333333 (-0.6666666666666666)2 name="Ga"
+  up 3.3333333333333335 (-0.6666666666666666)3 name="Di"
+  up 5.333333333333333 (0.3333333333333333)4 name="Ke"
+  up 7.0 5 name="Zo"
+  up 8.333333333333334 (-0.6666666666666666)6 name="Ni"
+  up 10.333333333333334 (-0.6666666666666666)7 name="Pa"
+scale #4 name="Soft chromatic genus" also="Second mode" source="Panteli and Purwins 2013" note="8 14 8 | 12 | 8 14 8 moria. The second mode, sticheraric and papadic."
+  up 0.0 1
+  up 1.3333333333333333 (-0.6666666666666666)2
+  up 3.6666666666666665 (-0.3333333333333333)3
+  up 5.0 4
+  up 7.0 5
+  up 8.333333333333334 (-0.6666666666666666)6
+  up 10.666666666666666 (-0.3333333333333333)7
+scale #5 name="Hard chromatic genus" also="Plagal of the second" source="Panteli and Purwins 2013" note="6 20 4 | 12 | 6 20 4 moria. The second plagal mode; singers were measured at about 277 cents for the step of 20 moria (333)."
+  up 0.0 1
+  up 1.0 b2
+  up 4.333333333333333 (0.3333333333333333)3
+  up 5.0 4
+  up 7.0 5
+  up 8.0 b6
+  up 11.333333333333334 (0.3333333333333333)7
+scale #6 name="Enharmonic genus" also="Third mode, Grave mode" source="Panteli and Purwins 2013" note="12 12 6 | 12 | 12 12 6 moria. The third and the grave mode; some call it the hard diatonic."
+  up 0.0 1
+  up 2.0 2
+  up 4.0 3
+  up 5.0 4
+  up 7.0 5
+  up 9.0 6
+  up 11.0 7
+scale #7 name="Soft diatonic of Chrysanthos" source="Gerlach 2016" note="Chrysanthos’s own parts, 68 to the octave: 9 7 12 | 12 | 9 7 12 from Pa. He also gives the ratios 12/11, 88/81 and 9/8."
+  up 0.0 1 name="Pa"
+  up 1.588235294117647 (-0.5294117647058824)2 name="Vou"
+  up 2.823529411764706 b3 name="Ga"
+  up 4.9411764705882355 4 name="Di"
+  up 7.0588235294117645 5 name="Ke"
+  up 8.647058823529411 (-0.5294117647058824)6 name="Zo"
+  up 9.882352941176471 b7 name="Ni"

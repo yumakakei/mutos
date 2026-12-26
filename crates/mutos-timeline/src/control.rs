@@ -116,8 +116,8 @@ impl<T: Copy + Ord + Into<Rational>> Points<T> {
     ///   largest of those between which it lies, and of itself; on a curve, it is that of a place within 2⁻¹⁰⁰ of the segment
     ///   from there. A level that goes as its amplitude does is as near to that of an amplitude within 2⁻⁹⁸ of the largest
     ///   one from what the way has there.
-    /// - A place on a way round the listener and an orientation are within 2⁻⁵² of their size. What would be beyond the
-    ///   largest number is that number.
+    /// - A place on a way round the listener and an orientation are within 2⁻⁵² of their size and the least number. What would
+    ///   be beyond the largest number is that number.
     #[must_use]
     pub fn value_at(&self, space: &Space, at: T) -> Option<Value> {
         let points = self.0.entries();
@@ -129,8 +129,7 @@ impl<T: Copy + Ord + Into<Rational>> Points<T> {
             || point.value.clone(),
             |(next, _)| {
                 let [from, at, next] = [*from, at, *next].map(Into::into);
-                let part = at.minus(from) / next.minus(from);
-                point.value_after(space, if below(part, ONE) { part } else { ONE })
+                point.value_after(space, Place::between(from, at, next))
             },
         ))
     }
@@ -208,9 +207,9 @@ impl ControlPoint {
         }
     }
 
-    /// The value where a part of the way to the next point is behind it.
-    fn value_after(&self, space: &Space, part: DoubleDouble) -> Value {
-        let place = Place::new(part);
+    /// The value at a place of the way to the next point.
+    fn value_after(&self, space: &Space, place: Place) -> Value {
+        let part = place.t;
         let value = match (&self.value, &self.way) {
             (Value::Number(from), Way::Straight { to: Value::Number(to) }) => {
                 let ends = [from.get(), to.get()];
