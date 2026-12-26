@@ -99,7 +99,6 @@ impl fmt::Debug for Digest {
 
 /// What a channel means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Channel {
     /// A signal without a place.
     Mono,
@@ -166,17 +165,23 @@ impl Layout {
 
     /// The layout that goes by a name: `mono`, `stereo`, `mid-side`, `5.1`, `7.1`, `5.1.2`, `5.1.4`, `7.1.4` or `22.2`. A
     /// name is short for the channels, and nothing more. The loudspeakers stand where ITU-R BS.2051 has them, in its order.
-    #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        let channels = match name {
-            "mono" => vec![Channel::Mono],
-            "mid-side" => vec![Channel::Mid, Channel::Side],
-            _ => {
-                let (_, labels) = NAMED.iter().find(|(other, _)| *other == name)?;
-                labels.split(' ').map(loudspeaker).collect::<Option<_>>()?
-            }
+    /// None for any other name.
+    ///
+    /// # Errors
+    ///
+    /// Where there is no memory for the channels.
+    pub fn named(name: &str) -> Result<Option<Self>, TryReserveError> {
+        let labels = match name {
+            "mono" => return Self::new(&[Channel::Mono]),
+            "mid-side" => return Self::new(&[Channel::Mid, Channel::Side]),
+            _ => NAMED.iter().find(|(other, _)| *other == name),
         };
-        Some(Self(Arc::new(channels)))
+        let mut channels = Vec::new();
+        for label in labels.into_iter().flat_map(|(_, labels)| labels.split(' ')) {
+            channels.try_reserve(1)?;
+            channels.extend(loudspeaker(label));
+        }
+        Self::new(&channels)
     }
 }
 
@@ -277,6 +282,7 @@ mod tests {
             (180.0, ear), (-45.0, -30.0), (90.0, ear), (-90.0, ear), (45.0, up), (-45.0, up), (0.0, up), (0.0, 90.0),
             (135.0, up), (-135.0, up), (90.0, up), (-90.0, up), (180.0, up), (0.0, -30.0), (45.0, -30.0), (-45.0, -30.0),
         ];
+        let named = |name| Layout::named(name).expect("memory for a few channels");
         for (name, low, directions) in [
             ("stereo", &[][..], front[..2].to_vec()),
             ("5.1", &[3], five.clone()),
@@ -295,12 +301,12 @@ mod tests {
                 }
             };
             let channels: Vec<Channel> = directions.into_iter().enumerate().map(channel).collect();
-            assert_eq!(Layout::named(name), layout(&channels), "{name}");
+            assert_eq!(named(name), layout(&channels), "{name}");
         }
         assert_eq!(NAMED.len(), 7, "each has been looked at");
-        assert_eq!(Layout::named("mono"), layout(&[Channel::Mono]));
-        assert_eq!(Layout::named("mid-side"), layout(&[Channel::Mid, Channel::Side]));
-        assert_eq!((Layout::named("quadro"), Layout::named("")), (None, None));
+        assert_eq!(named("mono"), layout(&[Channel::Mono]));
+        assert_eq!(named("mid-side"), layout(&[Channel::Mid, Channel::Side]));
+        assert_eq!((named("quadro"), named("")), (None, None));
     }
 
     #[test]

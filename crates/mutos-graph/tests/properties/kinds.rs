@@ -50,7 +50,9 @@ pub fn row(text: &str, row: Id) -> Slot {
 }
 
 pub fn layout(text: &str) -> Layout {
-    Layout::named(text).expect("a layout with a name")
+    Layout::named(text)
+        .expect("memory for a few channels")
+        .expect("a layout with a name")
 }
 
 pub fn number(x: f64) -> Value {

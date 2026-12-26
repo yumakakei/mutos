@@ -101,7 +101,6 @@ impl Gesture {
 
 /// What a control of a single note drives.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum NoteController {
     /// How far its pitch moves from that with which it begins, in semitones.
     Pitch,
@@ -117,7 +116,6 @@ pub enum NoteController {
 
 /// What a control of a whole channel drives.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum ChannelController {
     /// How far the pitches of all its notes are moved, in semitones.
     Pitch,
@@ -248,7 +246,6 @@ pub struct Layer {
 
 /// What is wrong with a note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum NoteFault {
     /// It has neither a pitch nor a key.
     Nothing,

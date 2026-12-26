@@ -201,7 +201,6 @@ pub fn faults(space: &Space, point: &ControlPoint) -> Option<Vec<ControlFault>> 
             }
             matches!(space, Space::Position)
         }
-        _ => panic!("another way"),
     };
     if !known {
         faults.push(ControlFault::Way);

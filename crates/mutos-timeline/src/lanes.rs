@@ -61,7 +61,6 @@ pub struct Lane {
 
 /// What a lane holds.
 #[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
 pub enum Content {
     /// Notes.
     Notes(Notes),
@@ -145,7 +144,6 @@ impl std::error::Error for Refusal {}
 
 /// Something wrong with a timeline.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum Problem {
     /// The scale has a fault.
     Scale(Id, ScaleFault),
@@ -199,7 +197,6 @@ pub enum Problem {
 
 /// What a point of a control belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum Holder {
     /// A lane.
     Lane(Id),

@@ -25,7 +25,6 @@ pub struct Interface {
 
 /// What an input port of a node takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Input {
     /// Audio.
     Audio(Takes),
@@ -42,7 +41,6 @@ pub enum Input {
 
 /// Audio of which layouts an input port takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Takes {
     /// Of any layout, but of one and the same at all such ports of the node: this is the node's own, and that of its outputs.
     Own,

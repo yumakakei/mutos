@@ -73,7 +73,6 @@ pub struct Member {
 
 /// What is wrong with a row, or with the values of a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum RowFault {
     /// It has no number, or the list no value.
     Empty,

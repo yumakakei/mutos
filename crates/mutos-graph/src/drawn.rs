@@ -61,7 +61,6 @@ pub struct CurvePoint {
 /// How a curve goes on from a point to the next. The value that it reaches there is its own: the next point may have another
 /// one from there on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Line {
     /// It stays as it is.
     Level,

@@ -75,13 +75,19 @@ version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
  "mutos-graph",
+ "mutos-hash",
  "mutos-kernels",
  "mutos-math",
+ "mutos-project",
  "mutos-timeline",
 ]
 
 [[package]]
 name = "mutos-graph"
+version = "0.1.0"
+
+[[package]]
+name = "mutos-hash"
 version = "0.1.0"
 
 [[package]]
@@ -94,6 +100,15 @@ dependencies = [
 [[package]]
 name = "mutos-math"
 version = "0.1.0"
+
+[[package]]
+name = "mutos-project"
+version = "0.1.0"
+dependencies = [
+ "mutos-graph",
+ "mutos-hash",
+ "mutos-timeline",
+]
 
 [[package]]
 name = "mutos-timeline"

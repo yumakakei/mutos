@@ -1,0 +1,26 @@
+mutos guides 1
+
+by tempo #52
+by metre #53
+by key #54
+tempo #52 name="テンポ"
+  point 0 96.0
+  point 28 96.0 curve 0.42,90.0 0.58,70.0 60.0
+  point 32 96.0
+metres #53 name="拍子"
+  metre 0 4/4
+  metre 16 2+2+3/8
+  metre 30
+    group 3/8
+    group 2/8 level=2 name="テク"
+  metre 32 none
+harmony #54 name="調"
+  notes 0 D4 #46
+  notes 28 F4 #47 bass=A3
+  notes 32 none
+tuning #55 name="ピアノの音律"
+  tuned 0 D #49 A4 442.0
+signs #56 name="アラビアの記号"
+  sign half-flat -0.5 accidentalQuarterToneFlatArabic
+  sign flat -1.0 accidentalFlatArabic
+statement #57 #51 first=1 backwards=on

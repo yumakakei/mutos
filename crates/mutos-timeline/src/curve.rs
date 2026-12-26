@@ -254,6 +254,12 @@ struct Piece {
     time: DoubleDouble,
 }
 
+fn push<T>(list: &mut Vec<T>, item: T) -> Result<(), Fault> {
+    list.try_reserve(1).map_err(|_| Fault::Memory)?;
+    list.push(item);
+    Ok(())
+}
+
 /// A shape of a tempo, made ready to tell the time at each part of its segment, and the part at each time. Times are in
 /// minutes for each beat of the segment.
 #[derive(Clone, Debug)]
@@ -270,19 +276,15 @@ impl Course {
             return Ok(None);
         };
         let mut pieces = Vec::new();
-        let mut push = |piece| {
-            pieces.try_reserve(1).map_err(|_| Fault::Memory)?;
-            pieces.push(piece);
-            Ok(())
-        };
         let mut here = Piece {
             t: ZERO,
             across: ZERO,
             time: ZERO,
         };
-        push(here)?;
+        push(&mut pieces, here)?;
         // The ends of the pieces to come, the nearest last: halves of halves, no more than the exponents of binary64 allow.
-        let mut ends = vec![ONE];
+        let mut ends = Vec::new();
+        push(&mut ends, ONE)?;
         while let Some(&end) = ends.last() {
             if lines.is_even(here.t, end)? {
                 here = Piece {
@@ -290,7 +292,7 @@ impl Course {
                     across: lines.across(Place::new(end)),
                     time: here.time + lines.time(here.t, end),
                 };
-                push(here)?;
+                push(&mut pieces, here)?;
                 ends.pop();
                 continue;
             }
@@ -298,8 +300,7 @@ impl Course {
             if !(below(here.t, middle) && below(middle, end)) {
                 return Err(Fault::Stops);
             }
-            ends.try_reserve(1).map_err(|_| Fault::Memory)?;
-            ends.push(middle);
+            push(&mut ends, middle)?;
         }
         Ok(Some(Self { lines, pieces }))
     }

@@ -789,6 +789,16 @@ h = 69 + 12\,\log_2\,\frac{f}{440} + (s + k\,P + \delta) - (s_0 + k_0\,P + \delt
 
 **音列の形**は，それぞれの番号 $`x`$ を，$`t\,x + p`$ を音の数 $`n`$ で割った余りに変え，別の場所から読むか，後ろから読む．十二音の音列を分類するときの操作（Buongiorno Nardelli 2020）を，任意の $`n`$ に広げたものである．$`t`$ と $`n`$ に公約数がなければ，違う音が同じ音になることはない．12 音では，1，5，7，−1 がこれに当たる．
 
+### 2.23 SHA-512
+
+MUTOS で使うただ 1 つのハッシュ（DESIGN §11.5）は FIPS 180-4 の SHA-512，認証コード（DESIGN §11.8）は FIPS 198-1 の HMAC である．正しい答えは 1 つなので，テストではそれと比べる．相手は，規格の例，OpenSSL が 0〜272 バイトのすべての長さと 1 MiB までのいくつかの長さで計算した値，規格の文面をそのままたどる素朴な実装がほかの任意のメッセージで計算した値である．
+
+128 バイトのブロックを 80 ラウンドで処理する．各ラウンドは，ブロックの**メッセージスケジュール**の語を 1 つずつ使う．最初の 16 語はブロックそのもので，残りの語は，それぞれ前の 4 つの語から計算する．ラウンドは順に進めるしかなく，ブロックも同じである．しかし，あるブロックのスケジュールは，それより前のブロックに依存しない．
+
+- **4 つのブロックのスケジュールを並べて計算する**（Gueron と Krasnov 2012）．ベクトルの 1 レーンを，1 つのブロックに割り当てる．ラウンドは，定数を足し終えた語をメモリから読む．
+- 回転は，シフトの組み合わせで書く．多くのプロセッサーは 64 bit の数のベクトルの回転を持たず，コンパイラーは，回転のために数をベクトルから取り出してしまうからである．
+- ラウンドの関数 $`(a \land b) \oplus (a \land c) \oplus (b \land c)`$ は，$`b \oplus ((a \oplus b) \land (b \oplus c))`$ として計算する．$`b \oplus c`$ は，1 つ前のラウンドの $`a \oplus b`$ である．
+
 ## 3. 文献
 
 プランと実行：
@@ -921,6 +931,12 @@ IIR フィルター：
 - M. Buongiorno Nardelli, "The Hitchhiker's Guide to the All-Interval 12-Tone Rows," 2020. https://arxiv.org/abs/2006.05007
 - MIDI Association, AMEI, "Universal MIDI Packet (UMP) Format and MIDI 2.0 Protocol," M2-104-UM. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-104-UM_v1-1-1_UMP_and_MIDI_2-0_Protocol_Specification.pdf
 - MIDI Association, AMEI, "MIDI 2.0 Bit Scaling and Resolution," M2-115-U, version 1.0.1, 2023. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-115-U_v1-0-1_MIDI_2-0_Bit_Scaling_and_Resolution.pdf
+
+ハッシュ：
+
+- NIST, "Secure Hash Standard (SHS)," FIPS 180-4, 2015. https://doi.org/10.6028/NIST.FIPS.180-4
+- NIST, "The Keyed-Hash Message Authentication Code (HMAC)," FIPS 198-1, 2008. https://doi.org/10.6028/NIST.FIPS.198-1
+- S. Gueron, V. Krasnov, "Parallelizing Message Schedules to Accelerate the Computations of Hash Functions," *Journal of Cryptographic Engineering*, 2(4), 241–253, 2012. https://doi.org/10.1007/s13389-012-0037-z
 
 立体音響：
 

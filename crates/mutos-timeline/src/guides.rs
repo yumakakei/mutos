@@ -27,7 +27,6 @@ pub struct Guide {
 
 /// What a guide holds.
 #[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
 pub enum GuideContent {
     /// A tempo.
     Tempo(Tempo),
@@ -63,7 +62,6 @@ pub struct Rooted {
 
 /// What a lane goes by a guide for.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Role {
     /// Its beats fall on the seconds that a tempo tells. Without a tempo, a beat lasts a second.
     Tempo,
@@ -100,7 +98,7 @@ impl Role {
     #[must_use]
     pub fn of(name: Name) -> Self {
         let own = ROLES.iter().find(|(_, own)| *own == name.as_str());
-        own.map_or_else(|| Self::Other(name), |(role, _)| role.clone())
+        own.map_or(Self::Other(name), |(role, _)| role.clone())
     }
 
     /// Its name.

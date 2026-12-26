@@ -25,6 +25,27 @@ impl<K, V> Default for Table<K, V> {
 }
 
 impl<K: Ord, V> Table<K, V> {
+    /// The table of these entries, in whatever order they come. That takes less time than to insert one after the other, where
+    /// they come in another order than that of their keys.
+    ///
+    /// # Errors
+    ///
+    /// Where a key comes more than once, the entries, now in the order of their keys.
+    pub fn of(mut entries: Vec<(K, V)>) -> Result<Self, Vec<(K, V)>> {
+        if !entries.is_sorted_by(|(a, _), (b, _)| a < b) {
+            entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(entries);
+        }
+        Ok(Self { entries })
+    }
+
+    /// The entries in the order of their keys, whose values can be changed.
+    pub fn entries_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+        self.entries.iter_mut().map(|(key, value)| (&*key, value))
+    }
+
     /// The place of a key among the entries, or else that where it would come.
     fn find(&self, key: &K) -> Result<usize, usize> {
         self.entries.binary_search_by(|(other, _)| other.cmp(key))
@@ -148,5 +169,15 @@ mod tests {
         assert_eq!(table.part(|key| *key < 5, |key| *key < 9), [(5, 50), (7, 70)]);
         assert_eq!(table.part(|key| *key < 10, |_| true), []);
         assert!(!table.is_empty());
+    }
+
+    #[test]
+    fn a_table_of_entries_in_any_order_has_each_key_once() {
+        let table = Table::of(vec![(3, 'c'), (1, 'a'), (2, 'b')]).expect("different keys");
+        assert_eq!(table.entries(), [(1, 'a'), (2, 'b'), (3, 'c')]);
+        for twice in [vec![(2, 'b'), (1, 'a'), (2, 'c')], vec![(1, 'a'), (1, 'b')]] {
+            let count = twice.len();
+            assert_eq!(Table::of(twice).map_err(|entries| entries.len()).err(), Some(count));
+        }
     }
 }

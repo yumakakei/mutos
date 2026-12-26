@@ -37,6 +37,9 @@ This document sets the constraints that the implementation follows. [docs/NODES.
 6. **Least privilege.** For the isolation of plugins (§10), loosening only the permissions that are needed, one by one, is strongly recommended (§10.3). Turning the isolation off as a whole is NOT RECOMMENDED, in the sense of RFC 2119.
    - By principle 5, turning it off as a whole is not forbidden. The user interface leads the user to the individual permissions first, and always shows when the isolation is off.
 7. **Fuzzing holds nothing back.** Every conceivable attack surface is covered, and the contents of the inputs are never restricted: extremely small and extremely large inputs, impossible values such as infinities and NaN, nulls, and entirely random bytes are given too. Coverage is measured, and what the fuzzing does not reach is made reachable (§13).
+8. **One view of music for all styles.** Harmony, scales, counterpoint and twelve-tone technique are not theories apart from one another here. They are rules over the same notes, and over the same few quantities: how far notes move, how far they lie from a key, how rough they sound together, and in which order they come.
+   - Styles differ in how much each of these counts. What one style seeks, another avoids: notes that point to a key are sought by functional harmony, and many twelve-tone rows keep clear of them.
+   - So the functions that help with composing (§3.7) rest on one foundation. The rules and weights of a style are data that the user can change and mix, and no style is built in as the right one.
 
 ## 2. The flow of signals
 
@@ -1920,21 +1923,28 @@ In Wine, the programs of one prefix are connected to one server process (`winese
 
 ```
 project.mutos/
-  manifest              the manifest: the version of the format, the hash of each file, the list of media
-  graph                 the graph (nodes, ports, edges, static parameter values)
-  timeline/
-    tempo               the tempo map and metre
-    lanes/<lane ID>     a file for each lane
+  manifest.txt          the manifest: the hash of each file, the media, the states, the next number
+  graph.txt             the graph (nodes, ports, edges, static parameter values)
+  scales.txt            scales, lists of other values, and rows (§4.5)
+  timelines/
+    1/
+      guides.txt        what the lanes go by: tempi, metres, harmonies, tunings, signs (§4.4)
+      lanes/
+        <number>.txt    a file for each lane, by its number
+  canvas.txt            what the screen shows where: the order of the lanes, the places of the nodes
+  settings.txt          the settings of the project
+  meta.txt              what is told of the work (title, authors, date of creation and so on)
   media/
-    sha512-<hex>.<extension>  audio media (named by the hash of their contents; the extension is that of the format told from the contents)
+    sha512-<hex>.<extension>  media (named by the hash of their contents; the extension is that of the format told from the contents)
   states/
     sha512-<hex>        the states of plugins (named by the hash of their contents)
-  meta                  metadata (title, author, date of creation and so on)
 ```
 
-- Each lane has a file of its own: edits by hand and the diffs of version control (git and the like) stay local.
-- Nodes and lanes are referred to by **stable IDs**, not by indices into arrays. Referring by index shifts every later reference when one node is deleted (the weakness of Pure Data's `.pd` format).
-- Writing is **deterministic**. The order (by ID and so on) is fixed, so that the same contents always give the same bytes, and version control shows no meaningless diffs.
+- **All files but the media and the states are text (§11.3),** and their names end with `.txt`, so that every system opens them with an editor.
+- Each lane has a file of its own: edits by hand and the diffs of version control (git and the like) stay local. The places of nodes and the order of lanes have one too, so that what only moves things on the screen is no change of the music.
+- Timelines have numbers, so that a project can come to hold several pieces. There is one so far.
+- Nodes and lanes are referred to by **stable numbers** (§3.9), not by indices into arrays. Referring by index shifts every later reference when one node is deleted (the weakness of Pure Data's `.pd` format).
+- Writing is **deterministic**. The order (by number and so on) is fixed, so that the same contents always give the same bytes, and version control shows no meaningless diffs.
 - **The states of plugins are not embedded in the graph, but are files of their own.** A node of the graph holds only the identifier and the version of the plugin, and the hash of its state.
   - A state is a string of bytes that means nothing to MUTOS, which does not interpret it, but only hands it to the plugin.
   - Where a project is looked into without loading its plugins (the protected view of §11.7), the states need not be touched. The line-oriented graph (§11.3) has no huge strings of bytes in it, and its diffs stay readable.
@@ -1946,31 +1956,176 @@ project.mutos/
 - **The version of the format, and unknown items** (the same policy as Keptone's format of states):
   - The manifest holds the name and the version of the format.
   - Later versions **only add** items, and never change the meaning of existing ones.
-  - Unknown items (lines, parameters and items of the manifest added by a newer version) are kept when read, and written back after the known items. What a newer version adds is not lost when it passes through an older MUTOS.
+  - What a newer version adds, be it a line, a part of one or a file, is kept when read, and written back (§11.3). It is not lost when it passes through an older MUTOS.
   - Unknown kinds of node are kept with their ports and edges, and shown in the graph as "unknown nodes". Such a node cannot be computed, so it outputs silence, and MUTOS shows that it does.
   - Where a meaning must change, the name of the format or its major version changes, and a conversion from older versions is written. An older MUTOS does not open a project of a major version that it does not know.
 
-### 11.3 The format of the graph
+### 11.3 The format of the files of text
 
-- There are several standard formats that describe graphs, but none suffices for this use:
-  - GraphML (XML): the closest, as it can have ports and typed attributes. But it is verbose and hard to edit by hand, and it would need an XML parser of MUTOS's own (a wide attack surface).
-  - DOT (Graphviz): it can express ports with the notation `node:port`, and is easy to write by hand. But its attributes have no types, and its syntax is loose.
-  - GML, GEXF, the JSON Graph Format: general formats for exchanging graphs, with no means to express the types of ports (channel layouts, value spaces).
-  - SPICE netlists, Pure Data's `.pd`, ComfyUI's workflows in JSON: each is a format particular to its tool.
-- MUTOS implements **only a line-oriented format of its own**, after netlists. Simplicity comes first: GraphML and DOT are neither read nor written.
-  - Line-oriented, one line is one node or one edge, easy to edit by hand, with readable diffs.
-  - The grammar is strict, and the parser is fuzzed.
-  - If the documents of the future virtual chip (principle 3) take the same format, they can share the parser.
+**The files of text have one format of MUTOS's own, made of lines,** after netlists. MUTOS reads and writes neither GraphML nor DOT. Several standard formats describe graphs, but none suffices for this use:
+
+- GraphML (XML): the closest, as it can have ports and typed attributes. But it is verbose and hard to edit by hand, and it would need an XML parser of MUTOS's own (a wide attack surface).
+- DOT (Graphviz): it can express ports with the notation `node:port`, and is easy to write by hand. But its attributes have no types, and its syntax is loose.
+- GML, GEXF, the JSON Graph Format: general formats for exchanging graphs, with no means to express the types of ports (channel layouts, value spaces).
+- SPICE netlists, Pure Data's `.pd`, ComfyUI's workflows in JSON: each is a format particular to its tool.
+
+One line is one node, one edge or one note, easy to edit by hand, with readable diffs. One strict parser of lines serves all files, and it is fuzzed. If the documents of the future virtual chip (principle 3) take the same format, they can share it.
+
+#### Lines and words
+
+```
+mutos lane 1
+
+lane #1 notes name="Piano"
+by tuning #55
+layer #11
+  // the pick-up
+  note #12 0 1 D4 velocity=0.61
+  note #13 1 1/2 F4 late=1/12 velocity=0.55
+```
+
+- The text is UTF-8, and each line ends with a line feed, the last one too. So a file that was cut off is noticed. A carriage return before the line feed is passed over.
+- The first line names the form of the file and its version.
+- A line is made of words with blanks between them. The first word tells of which kind the line is, and the others follow in a fixed order. Attributes stand behind them, `name=value`, and one that is not there has its default.
+- Texts stand in quotation marks. Within them, `"` and `\` have a `\` before them, and control characters are written by their codes, such as `\u{a}`.
+- **To what a line belongs is told by its kind and by the lines above it,** and not by how far in it stands: a `note` belongs to the last `layer`. So a wrong number of blanks changes nothing.
+- A line that begins with `//` is a comment. One that stands as far in as a thing with a number just below it belongs to that thing.
+- Things have their numbers (§3.9), written `#12`. In a file that is written by hand, those that nothing else refers to can go without: rows of mixers, layers, notes, clips, takes, marks, guides, scales. They get the next numbers that are free.
+- **The same contents are written as the same bytes.** Things stand in the order of their numbers, points in that of their times, edges in that of the ports to which they lead, and the ports of a definition in that of their names. The attributes of each kind of line have an order of their own.
+
+#### What is not known
+
+**What a later version, a script or a user writes into a file is not lost when a version that does not know it reads and writes that file.**
+
+| What is not known | What happens to it |
+| --- | --- |
+| The kind of a line | The line is kept as it stands, with all lines below it that stand further in, as these are part of it |
+| A word of a line whose kind is known | The same. The screen shows the line and why it cannot be read |
+| An attribute | It stays at the end of its line, whatever else changes there |
+| A kind or an attribute that begins with `!` | Without it, the project would not sound right. It is kept as well, and the user is told of it when the project is opened |
+| A name that begins with `x-` | It belongs to users and scripts. MUTOS does not use it, and tells nobody of it |
+| A file | It is kept unread, if the manifest has it, its hash is right, and its path is one that a file of text can have |
+
+- Lines that are kept are written behind the known ones of that in which they stand.
+- A list of numbers, a curve and a metre whose groups have their own lines are kept as a whole where one of these lines cannot be read. Without that line they would be something else.
+- The numbers of kept things are not given again, and what refers to one of them is unknown, not wrong.
+- The path of a file of text has up to four words of small letters, digits and hyphens with slashes between them, and ends with `.txt`. Words that Windows has for devices, such as `con`, are not allowed.
+
+**What cannot be right in any version is refused:** a first line of another form, a last line without its end, a number that comes twice, and a line of a known kind where nothing stands above it to which it could belong.
+
+#### How values are written
+
+| Value | How it is written | Examples |
+| --- | --- | --- |
+| Beats, seconds | A whole number or a fraction. Where either can stand, seconds end with `s` | `4`, `13/3`, `-1/2`, `1/100s` |
+| Numbers | The shortest decimal from which the same binary64 comes back, with a point or an exponent. Silence is `-inf` | `800.0`, `-2.5`, `1e-300` |
+| Whole numbers | Without a point. One that stands where a number belongs is taken for it | `48000` |
+| Names of notes | A letter and its sign: up to three `#` or `b`, or in parentheses by how many semitones the sign raises the letter, and the name of the sign if one wants | `C#`, `Bbb`, `E(-0.5)`, `E(-0.5,koron)` |
+| Pitches | A name and its octave (`C4` is middle C), or a number of semitones, which can have a name before it | `C#4`, `60.5`, `C#@60.774` |
+| How the notes of a scale are written | A sign, and the number of the letter, that of the root being 1 | `b3`, `#4`, `(-0.5,koron)3` |
+| Metres | Their groups, with `+` between them. A group without a unit has that of the next one | `3/4`, `2+2+3/8`, `3/4+1/16` |
+| Switches, choices | `on`, `off`, or the name | `lowpass` |
+| Positions, orientations | Three or four numbers in parentheses | `(1.0,2.0,0.0)` |
+| Other things of the project | Their numbers | `#60` |
+| Media, states | Their hashes, with all digits | `sha512-0c48…` |
+| Lists of numbers, drawn curves | `numbers:` and how many columns there are, or `curve:`. The rows or the points stand on the lines below | `numbers:2`, `curve:` |
+| Spaces | The kind, and the unit behind a slash | `log/Hz`, `level`, `choice(low,high)` |
+| Layouts | A name, or the list of the channels | `stereo`, `[speaker(30.0,0.0),ambisonic(1,-1,sn3d)]` |
+| Ports | The number of the node, a point and the name, and the number of the row where there are rows | `#7.in#8` |
+| Outward parameters of a subgraph | `@` and the name | `@order` |
+
+Tempi, controls, the gestures of notes, and what changes within a clip have the same lines for their points: `point`, the beat or the second, the value from there on, and how it goes on (§4.4).
+
+| Way | What stands behind the value |
+| --- | --- |
+| Held | Nothing |
+| Straight | `line 880.0` |
+| Curve | `curve 0.42,500.0 0.58,800.0 880.0`: two handles, each a place within the segment and a value, and the value at the end |
+| Swell | `swell 0.0`, or the same with two handles before the level |
+| Around the listener | `around (0.0,1.0,0.0)` |
+
+#### The lines of the graph
+
+| Line | Words | Attributes |
+| --- | --- | --- |
+| `node` | Number; `lane`, `subgraph` and the number of its definition, or the name of a built-in kind | `name` |
+| `row`, in a node | Number | `name` |
+| `set`, in a node | Parameter or input, value or outward parameter | |
+| `numbers`, `point`, below a value | A row of a list, a point of a curve | |
+| `edge` | Port from which it comes, port to which it leads | |
+| `definition` | Number | `name` |
+| `input`, `output`, in a definition | Name; `audio` and a layout if it is fixed, `notes`, or a space | `default` of an input of a control |
+| `parameter`, in a definition | Name; a space, `numbers`, `curves`, `layouts`, `media`, `texts` or what else it takes | `default` |
+
+- The uppermost network comes first, and after it the definitions with theirs. An edge names the ports of its own definition by the number of the definition.
 - **The identifiers of plugins are written in a form that does not depend on the system.** An identifier of VST3 has 16 bytes, and builds for Windows order the first eight of them otherwise than builds for other systems. Written as bytes, a plugin would not be found again on another system. MUTOS writes the text form of the VST 3 SDK (`FUID::toString`), which is the same everywhere.
+
+#### The other files
+
+| File | Line | Words | Attributes |
+| --- | --- | --- | --- |
+| `scales.txt` | `scale` | Number | `name`; `period`, 12.0 if it does not tell, or `none` |
+| | `up`, `down`, in a scale | Height above the root; how the note is written, if one wants | `name` |
+| | `steps` | Number, space | `name` |
+| | `value`, in steps | Value | |
+| | `row` | Number, that of a scale or of steps, the numbers in their order (`0,11,3,4`) | `name` |
+| `canvas.txt` | `lanes` | The numbers of the lanes from the top down | |
+| | `place` | Number of the node, how far to the right and how far down | |
+| `settings.txt` | `set` | Name, value | |
+| `meta.txt` | Any name, such as `title` or `author`, as often as one likes | Text | `role`, `lang` |
+| | `created` | The time, as `1999-12-31T23:59:59Z` | |
+| `manifest.txt` | `next` | The next number to be given | |
+| | `file` | Path, hash | |
+| | `medium` | Hash; its sort and format, such as `audio/wav` or `image/png` | `name` of the imported file; `channels`, `frames`, `rate` of a sound |
+| | `state` | Hash | |
+| | `end`, always the last line | Hash of all lines before it | |
 
 ### 11.4 The format of the timeline
 
-- The timeline has a format of its own. The Standard MIDI File (SMF) is not used for saving, as it cannot represent the following.
+- The timeline has files in the same format (§11.3). The Standard MIDI File (SMF) is not used for saving, as it cannot represent the following.
   - Rational times (§4). The times of SMF are integer ticks, at a resolution per quarter note.
   - Control lanes with value spaces (§3.1). Meta events could extend it, but other tools would not interpret them.
 - Times are rational numbers. The contents of events such as notes take the meaning of MIDI 2.0's UMP (Universal MIDI Packet) as it is, so that the expressiveness of MIDI 2.0, such as per-note controllers, is kept. Their numbers are binary64, which has every value of MIDI 2.0 and what lies between (§4.4).
 - What MIDI does not have is added to it: names of notes with any sign, marks, and when a note is played otherwise than it is written (§4.4); keys, scales, tunings and rows (§4.5). Clips that lie over one another at one place can form a set of takes (§3.8).
 - SMF and MIDI 2.0's clip files are supported in import and export.
+
+#### The lines of the guides
+
+| Line | Words | Attributes |
+| --- | --- | --- |
+| `by` | Role (`tempo`, `metre`, `tuning`, `signs`, `key`, `scale`, `chord` or another name), number of the guide by which the lanes go that do not tell it | |
+| `tempo` | Number | `name`; `origin`, the second of beat 0 |
+| `point`, in a tempo | Beat, tempo, how it goes on | |
+| `metres` | Number | `name` |
+| `metre`, in metres | Beat; metre or `none`. Groups with a name or a level of their own stand on the lines below | |
+| `group`, in a metre | How many notes of which unit (`3/8`) | `level`, `name` |
+| `harmony` | Number | `name` |
+| `notes`, in a harmony | Beat; root and number of the scale, or `none` | `bass` |
+| `tuning` | Number | `name` |
+| `tuned`, in a tuning | Beat; name of the root, number of the scale, a note and its frequency, or `none` | |
+| `signs` | Number | `name` |
+| `sign`, in signs | Name, by how many semitones it raises a note, names of its glyphs in SMuFL | |
+| `statement` | Number, that of the row | `times`, `plus`, `first`, `backwards` |
+
+#### The lines of a lane
+
+| Line | Words | Attributes |
+| --- | --- | --- |
+| `lane` | Number; `notes`, `control` and a space, `audio` and a layout, or `marks` | `name`, `icon` |
+| `by` | Role, number of the guide or `none` | |
+| `layer` | Number | |
+| `note`, in a layer | Number, beat, length, pitch or `-` | `key`, `late`, `held`, `channel`, `velocity`, `release`, `rows` |
+| `own`, in a note | `pitch`, `pressure`, `registered/7`, or a name and a space | `base`, `seconds` if its points lie over seconds |
+| `mark`, in a note | Name, value | |
+| `control`, in a layer | Channel; `change/64`, `bend` and so on, or a name and a space | |
+| `use`, in a lane of notes or in a clip | Beat or second, number of the layer or the take that is heard from there on | `fade` between takes |
+| `clip` | Number; `beat` or `second`, and which one | `anchor`, `from`, `to`, `level`, `in`, `out` |
+| `take`, in a clip | Number, second of the clip, length | `channels`, `from`, `medium` |
+| `levels`, `values`, in a clip | Nothing, or the number of the lane of a control. The points follow | |
+| `point`, in a control and wherever something changes | Beat or second, value, how it goes on | |
+| `mark`, in a lane of marks | Number, beat, length, sort, what it says | |
+
+A lane of a sort that is not known is kept as a whole.
 
 ### 11.5 Hashes and robustness
 
@@ -1990,7 +2145,7 @@ project.mutos/
     - It decodes once, at the import. The result is saved in the project as audio that MUTOS makes (§11.6), with the version of `ffmpeg` and its arguments as the provenance, as the output of a lossy decoder can change with its version and the CPU.
     - The encoded bits are stored all the same. Once MUTOS has a decoder of its own, they can be decoded anew.
 - **Text files edited by hand (the graph, the timeline, the metadata):** their hashes are recorded in the manifest, but a mismatch is taken **not as damage but as a mark of "edited outside MUTOS"**. Reading is left to the checks of the strict parsers, and a mismatch gives a warning and goes on. The design does not make users fix the hash at every edit by hand.
-- **The manifest:** damage to the manifest itself must be detectable, so the manifest ends with its own hash.
+- **The manifest:** damage to the manifest itself must be detectable, so the manifest ends with its own hash. All other files are checked by it. So it keeps lines of kinds that it does not know, but nothing is passed over that is wrong in one that it knows.
 
 #### Atomic writing
 
@@ -2558,6 +2713,7 @@ Cargo.toml              the workspace (its dependencies only those recorded in d
 .cargo/config.toml      the linker (LLD) and the baseline instruction sets
 crates/
   mutos-graph/          the data model of the graph, type checks (channel layouts included), the check of cycles, delay compensation
+  mutos-hash/           SHA-512 and HMAC-SHA-512
   mutos-timeline/       lanes, rational time, the tempo map
   mutos-engine/         the compilation into a schedule, parallel execution, publication and reclamation; it holds the executables of the audio process and of rendering
   mutos-mixer/          the kinds of mixer (stereo, and spatial in the future)

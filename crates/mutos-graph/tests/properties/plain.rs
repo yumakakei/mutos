@@ -122,7 +122,10 @@ impl<'a> Plain<'a> {
     /// Whether a structural parameter of a node at a path may be set so.
     fn fits(&self, path: &[Id], setting: &Setting, domain: &Domain) -> bool {
         match setting {
-            Setting::Constant(constant) => domain.holds(constant),
+            Setting::Constant(constant) => match (domain, constant) {
+                (Domain::Values(space), Constant::Value(value)) => may_be(space, value),
+                _ => domain.holds(constant),
+            },
             Setting::Outward(name) => {
                 let own = self.own(path).and_then(|own| own.parameters.get(name));
                 own.is_some_and(|parameter| match (&parameter.domain, domain) {
@@ -270,7 +273,6 @@ impl<'a> Plain<'a> {
             Output::Audio(layout) => (Type::Audio, exact(layout)),
             Output::Notes => (Type::Notes, None),
             Output::Control(space) => (Type::Control(space.clone()), None),
-            _ => panic!("an output of another sort"),
         };
         let missing = || format!("there is no {port:?}");
         match port {
@@ -282,7 +284,6 @@ impl<'a> Plain<'a> {
                 Entrance::Audio(layout) => Ok(Some((Type::Audio, exact(layout)))),
                 Entrance::Notes => Ok(Some((Type::Notes, None))),
                 Entrance::Control { space, .. } => Ok(Some((Type::Control(space.clone()), None))),
-                _ => panic!("an entrance of another sort"),
             },
             Port::Exit(path, name) => {
                 let output = self
@@ -304,7 +305,6 @@ impl<'a> Plain<'a> {
                     Input::Audio(_) => (Type::Audio, None),
                     Input::Notes => (Type::Notes, None),
                     Input::Control { space, .. } => (Type::Control(space.clone()), None),
-                    _ => panic!("an input of another sort"),
                 }))
             }
         }
@@ -387,7 +387,7 @@ impl<'a> Plain<'a> {
     }
 
     fn settings(&self) -> Result<(), String> {
-        let of_control = |space: &Space, setting: &Setting| matches!(setting, Setting::Constant(Constant::Value(value)) if space.holds(value));
+        let of_control = |space: &Space, setting: &Setting| matches!(setting, Setting::Constant(Constant::Value(value)) if may_be(space, value));
         for path in self.paths() {
             for (id, node) in self.network(&path).nodes.entries() {
                 let interface = self.interface(&path, node);
@@ -521,4 +521,18 @@ fn own_value(node: &Node, slot: &Slot) -> Option<Value> {
         Some(Setting::Constant(Constant::Value(value))) => Some(value.clone()),
         _ => None,
     }
+}
+
+/// Whether a value is one of a space, or a whole number that stands for one, or a switch for a choice of that name.
+fn may_be(space: &Space, value: &Value) -> bool {
+    space.holds(value)
+        || match (space, value) {
+            (Space::Linear(_) | Space::Decibels | Space::Angle, Value::Whole(_)) => true,
+            (Space::Logarithmic(_), Value::Whole(whole)) => *whole > 0,
+            (Space::Choice(names), Value::Switch(on)) => {
+                let written = if *on { "on" } else { "off" };
+                names.iter().any(|name| name.as_str() == written)
+            }
+            _ => false,
+        }
 }

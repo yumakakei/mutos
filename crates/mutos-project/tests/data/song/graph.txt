@@ -1,0 +1,44 @@
+mutos graph 1
+
+node #1 lane
+node #2 lane
+node #3 lane
+node #4 vst3 name="ピアノ" id=56535432343536377069616E6F000000 version="9.0.1" state=sha512-0c4837c4d19bff9cae330191e4f7185bbaa19029ab001b0b5933a93887b0c716ea74f1ac9b28768d58cf0e9e3b868a3057e642cd0f3b21c71ab53910c3477650
+node #5 lowpass
+  set cutoff 800.0
+  set order 4
+node #6 subgraph #40 name="歌の処理"
+  set drive 3.0
+node #7 mixer name="マスター"
+  row #8 name="ピアノ"
+  row #9 name="歌"
+  set level#8 -3.0
+  set level#9 -1.5
+node #10 device-output
+node #43 upmix name="歌をステレオに"
+  set layout layout:stereo
+edge #1.out #4.notes
+edge #2.out #5.cutoff
+edge #4.out #5.in
+edge #3.out #6.in
+edge #5.out #7.in#8
+edge #43.out #7.in#9
+edge #7.out #10.in
+edge #6.out #43.in
+
+definition #40 name="歌の処理"
+  input drive level default=0.0
+  input in audio
+  output out audio
+  parameter order whole default=2
+  node #41 highpass
+    set cutoff 90.0
+    set order @order
+  node #42 waveshaper
+    set shape curve:
+      point -1.0 -1.0 curve 0.4,-0.9 0.6,0.9 1.0
+      point 1.0 1.0
+  edge #40.in #41.in
+  edge #40.drive #42.drive
+  edge #41.out #42.in
+  edge #42.out #40.out

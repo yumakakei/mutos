@@ -141,11 +141,11 @@ impl Signs {
         for (name, raises, glyph) in own.iter().chain(&COMMON) {
             let name = Name::new(name).ok()?;
             if signs.iter().all(|sign| sign.name != name) {
-                signs.push(Sign {
-                    name,
-                    raises: Real::finite(*raises)?,
-                    glyphs: vec![Name::new(glyph).ok()?],
-                });
+                let raises = Real::finite(*raises)?;
+                let mut glyphs = Vec::new();
+                glyphs.try_reserve_exact(1).ok()?;
+                glyphs.push(Name::new(glyph).ok()?);
+                signs.push(Sign { name, raises, glyphs });
             }
         }
         Some(Self(signs))

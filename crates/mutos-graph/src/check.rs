@@ -90,7 +90,10 @@ impl Graph {
         };
         let whole = match wired.wiring(&Table::EMPTY)? {
             Ok(wiring) => wiring,
-            Err(what) => return Err(Refusal::Problems(vec![Problem { within: None, what }])),
+            Err(what) => {
+                push(&mut problems, Problem { within: None, what })?;
+                return Err(Refusal::Problems(problems));
+            }
         };
 
         let mut inference = Inference::new(self, &whole, &wirings, kinds, problems);

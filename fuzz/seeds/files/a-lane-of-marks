@@ -1,0 +1,7 @@
+mutos lane 1
+
+lane #59 marks name="歌詞と区切り"
+mark #60 0 16 section "A"
+mark #61 4 2 lyric "あめ"
+mark #62 6 2 lyric "が ふる"
+mark #63 16 0 rehearsal "B"

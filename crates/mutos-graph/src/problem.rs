@@ -50,7 +50,6 @@ pub struct Problem {
 
 /// The kinds of problems.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum What {
     /// More than one thing has this number.
     Number(Id),
@@ -102,7 +101,6 @@ pub enum What {
 
 /// The type of a port.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum Type {
     /// Audio, whatever its layout.
     Audio,

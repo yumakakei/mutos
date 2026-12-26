@@ -1,0 +1,16 @@
+mutos lane 1
+
+lane #3 audio mono name="歌" icon=voice
+clip #30 beat 4 anchor=3/10 from=0 to=12 level=-2.5 in=1/100,power out=1/5,line
+  take #31 0 12 channels=0 medium=sha512-2cf2183e3f60efb4bc2e5189cedbb5a9a3a981d97001b0b3bd694f93f38fc1b01d4583f7ce5a9395ec5a8413eddb4e0e9218117f3d4c2cd7fc5dd7756ad9ae43
+  take #32 0 23/2 channels=0 from=1/2 medium=sha512-cf99845c83afe2acf2503747943aef262a299a7fd03a62b893308f0b456f89a89b5ef1247970cefb49b3df7799d7f7890dbc56811771302529cb45df75dda7dd
+  use 0 #31
+  use 5 #32 fade=1/50,power
+  levels
+    point 0 0.0
+    point 2 0.0 line -4.0
+    point 5/2 -4.0
+  values #2
+    point 0 2000.0
+clip #35 second 120 anchor=0 from=0 to=2 level=0.0
+  take #36 0 2 channels=0 from=8 medium=sha512-2cf2183e3f60efb4bc2e5189cedbb5a9a3a981d97001b0b3bd694f93f38fc1b01d4583f7ce5a9395ec5a8413eddb4e0e9218117f3d4c2cd7fc5dd7756ad9ae43

@@ -1,0 +1,6 @@
+mutos graph 1
+
+definition #40 name="a"
+  output out audio
+definition #40 name=#
+  output out audio

@@ -114,7 +114,6 @@ pub struct Fade {
 
 /// The way of a fade.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
 pub enum FadeShape {
     /// Straight: where a sound goes over into itself, it stays as loud.
     Straight,
@@ -127,7 +126,6 @@ pub enum FadeShape {
 
 /// What is wrong with a clip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum ClipFault {
     /// It ends before it begins.
     Length,
@@ -139,7 +137,6 @@ pub enum ClipFault {
 
 /// What is wrong with a take of a clip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum TakeFault {
     /// It ends before it begins.
     Length,

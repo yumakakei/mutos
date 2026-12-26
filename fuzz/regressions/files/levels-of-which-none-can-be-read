@@ -1,0 +1,5 @@
+mutos lane 1
+lane #1 audio mono
+clip #2 beat 0 to=1
+  levels
+    point 0 loud

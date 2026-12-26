@@ -37,14 +37,23 @@ members = ["."]
 
 [dependencies]
 mutos-graph = { path = "../../crates/mutos-graph" }
+mutos-hash = { path = "../../crates/mutos-hash" }
 mutos-kernels = { path = "../../crates/mutos-kernels" }
 mutos-math = { path = "../../crates/mutos-math" }
+mutos-project = { path = "../../crates/mutos-project" }
 mutos-timeline = { path = "../../crates/mutos-timeline" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
 name = "fft"
 path = "fuzz_targets/fft.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "files"
+path = "fuzz_targets/files.rs"
 test = false
 doc = false
 bench = false
@@ -66,6 +75,13 @@ bench = false
 [[bin]]
 name = "halfband"
 path = "fuzz_targets/halfband.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hash"
+path = "fuzz_targets/hash.rs"
 test = false
 doc = false
 bench = false

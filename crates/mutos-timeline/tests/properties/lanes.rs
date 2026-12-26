@@ -719,7 +719,8 @@ impl Input<'_> {
                     Content::Control(Control { space, points })
                 }
                 6 => {
-                    let layout = Layout::named(self.one(&["mono", "stereo", "5.1"])).expect("a layout");
+                    let layout = Layout::named(self.one(&["mono", "stereo", "5.1"])).expect("memory");
+                    let layout = layout.expect("a layout");
                     let mut clips = Table::default();
                     for _ in 0..self.byte() % 4 {
                         let clip = self.clip(layout.channels().len(), &controls, &mut next);
@@ -874,7 +875,7 @@ fn fades(input: &mut Input<'_>) {
     let way = match fade.shape {
         FadeShape::Straight => Way::Straight { to: one(1.0) },
         FadeShape::Curve(handles) => Way::Curve { handles, to: one(1.0) },
-        _ => {
+        FadeShape::EqualPower => {
             // The square of the sine of an angle by the cosine of twice as much. A half of 2⁻⁵³ of the factor, and 2⁻⁹⁰, are
             // what is promised, and the steps here err by less.
             let (cosine, _) = cos_sin_2pi_dd(part.scaled(-1));
@@ -1165,7 +1166,6 @@ fn serves(role: &Role, content: &GuideContent) -> bool {
         GuideContent::Harmony(_) => {
             is_role(role) && ![Role::Tempo, Role::Metre, Role::Tuning, Role::Signs].contains(role)
         }
-        other => panic!("{other:?}"),
     }
 }
 
@@ -1262,7 +1262,6 @@ impl Plain {
                         self.when(sign.raises.get().is_infinite(), Problem::Sign(id, at));
                     }
                 }
-                other => panic!("{other:?}"),
             }
         }
         for (role, guide) in timeline.goes_by.entries() {
@@ -1423,7 +1422,6 @@ impl Plain {
                         plain.when(wrong, Problem::Mark(*id));
                     }
                 }
-                other => panic!("{other:?}"),
             }
         }
         for id in &timeline.order {

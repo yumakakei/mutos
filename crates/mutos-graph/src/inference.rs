@@ -254,7 +254,7 @@ impl<'a, 'w> Inference<'a, 'w> {
     /// Whether a parameter of a node in a network can be set so.
     fn fits(&self, definition: Option<usize>, setting: &Setting, domain: &Domain) -> bool {
         match setting {
-            Setting::Constant(constant) => domain.holds(constant),
+            Setting::Constant(constant) => domain.admits(constant),
             Setting::Outward(name) => {
                 let parameter = self.parameters(definition).get(name);
                 parameter.is_some_and(|parameter| domain.takes(&parameter.domain))
@@ -269,7 +269,7 @@ impl<'a, 'w> Inference<'a, 'w> {
             let plain = slot.row.is_none();
             let right = match (definition.inputs.get(&slot.name), definition.parameters.get(&slot.name)) {
                 (Some(Entrance::Control { space, .. }), _) if plain => {
-                    matches!(setting, Setting::Constant(Constant::Value(value)) if space.holds(value))
+                    matches!(setting, Setting::Constant(Constant::Value(value)) if space.admits(value))
                 }
                 (_, Some(parameter)) if plain => self.fits(frame.definition, setting, &parameter.domain),
                 _ => {
@@ -347,7 +347,7 @@ impl<'a, 'w> Inference<'a, 'w> {
         for (slot, setting) in node.settings.entries() {
             let right = match (interface.inputs.get(slot), interface.parameters.get(slot)) {
                 (Some(Input::Control { space, .. }), _) => {
-                    matches!(setting, Setting::Constant(Constant::Value(value)) if space.holds(value))
+                    matches!(setting, Setting::Constant(Constant::Value(value)) if space.admits(value))
                 }
                 (_, Some(parameter)) => self.fits(definition, setting, &parameter.domain),
                 _ => {

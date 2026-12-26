@@ -257,13 +257,11 @@ fn ends(graph: &Graph, own: Option<&Definition>, network: &Network) -> Ends {
         Entrance::Audio(_) => Type::Audio,
         Entrance::Notes => Type::Notes,
         Entrance::Control { space, .. } => Type::Control(space.clone()),
-        _ => panic!("an entrance of another sort"),
     };
     let output = |output: &Output| match output {
         Output::Audio(_) => Type::Audio,
         Output::Notes => Type::Notes,
         Output::Control(space) => Type::Control(space.clone()),
-        _ => panic!("an output of another sort"),
     };
     let (mut sources, mut sinks) = (Vec::new(), Vec::new());
     for (name, input) in own.map_or(&[][..], |own| own.inputs.entries()) {
@@ -300,7 +298,6 @@ fn ends(graph: &Graph, own: Option<&Definition>, network: &Network) -> Ends {
                 Takes::Audio(_) => Type::Audio,
                 Takes::Notes => Type::Notes,
                 Takes::Control { space, .. } => Type::Control(space.clone()),
-                _ => panic!("an input of another sort"),
             };
             sinks.push((Sink::Node(*id, slot.clone()), takes, at));
         }
@@ -331,7 +328,7 @@ fn is_all_there(graph: &Graph) -> bool {
             whole &= match node.kind {
                 Kind::Subgraph(id) => graph.definitions.get(&id).is_some(),
                 Kind::Lane => own.is_none(),
-                _ => true,
+                Kind::BuiltIn(_) => true,
             };
         }
         // An edge to or from a node that is no instance may name a port that only its parameters tell to be there.

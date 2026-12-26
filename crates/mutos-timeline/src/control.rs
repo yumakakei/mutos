@@ -41,7 +41,6 @@ pub struct ControlPoint {
 /// How the value of a control goes on from a point to the next. The value that it reaches there is its own: the next point
 /// may have another one from there on.
 #[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
 pub enum Way {
     /// It stays as it is.
     Hold,
@@ -78,7 +77,6 @@ pub enum Way {
 
 /// What is wrong with a point of a control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum ControlFault {
     /// A value of it is none of the space, or a handle stands nowhere.
     Value,

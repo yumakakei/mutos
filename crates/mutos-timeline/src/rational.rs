@@ -232,7 +232,18 @@ fn units(x: DoubleDouble, k: i32) -> Option<i128> {
 /// numerators and that of their denominators: one of these two is the nearest.
 fn nearest(p: u128, q: u128, limit: u64) -> Option<(u64, u64)> {
     let limit = u128::from(limit);
-    if q == 0 || p.div_ceil(q) > limit {
+    if q == 0 {
+        return None;
+    }
+    // Most fractions are of 64 bits, and have room in lowest terms.
+    if let (Ok(p), Ok(q)) = (u64::try_from(p), u64::try_from(q)) {
+        let common = greatest_common_divisor(p, q);
+        let (p, q) = (p / common, q / common);
+        if u128::from(p.max(q)) <= limit {
+            return Some((p, q));
+        }
+    }
+    if p.div_ceil(q) > limit {
         return None;
     }
     let mut search = Search {
@@ -246,6 +257,14 @@ fn nearest(p: u128, q: u128, limit: u64) -> Option<(u64, u64)> {
     }
     let [numerator, denominator] = search.last.map(|part| u64::try_from(part).ok());
     Some((numerator?, denominator?))
+}
+
+/// The largest integer that divides both, the second of which is not 0.
+const fn greatest_common_divisor(mut p: u64, mut q: u64) -> u64 {
+    while p != 0 {
+        (p, q) = (q % p, p);
+    }
+    q
 }
 
 /// The way to the nearest fraction: the last two convergents, each with its numerator and its denominator, and what is left

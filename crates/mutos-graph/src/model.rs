@@ -62,7 +62,6 @@ pub struct Node {
 
 /// What a node is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Kind {
     /// One of MUTOS's own, by its name. A later version may have some that this one does not know.
     BuiltIn(Name),
@@ -96,7 +95,6 @@ pub struct Definition {
 
 /// What an input port of a definition takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Entrance {
     /// Audio of this layout, or of any, which may differ from one instance to the next.
     Audio(Option<Layout>),
@@ -113,7 +111,6 @@ pub enum Entrance {
 
 /// What an output port gives, of a node or of a definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Output {
     /// Audio of this layout; or else of the node's own, that of its inputs, and of a definition, whatever comes there.
     Audio(Option<Layout>),

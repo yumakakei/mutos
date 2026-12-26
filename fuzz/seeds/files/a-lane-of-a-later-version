@@ -1,0 +1,12 @@
+mutos lane 1
+
+lane #1 notes x-colour=red
+layer #2
+  note #3 0 1 C4 velocity=0.5 !tie=#4
+    own pitch
+      point 0 0.0 spline 1.0
+  note #4 1 1 between(C4,D4)
+    own pitch
+  x-remark on
+    point 3
+!warp 4 2/3

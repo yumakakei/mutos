@@ -98,7 +98,6 @@ pub enum Motion {
 
 /// What is wrong with a scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
 pub enum ScaleFault {
     /// It has no note.
     Empty,
@@ -234,7 +233,10 @@ impl Scale {
             Some(Degree {
                 height: Real::finite((height + DoubleDouble::from_f64(more)).to_f64())?,
                 written: octaves.and_then(|octaves| written(degree, octaves)),
-                name: degree.name.clone(),
+                name: match &degree.name {
+                    Some(name) => Some(copied(name)?),
+                    None => None,
+                },
             })
         };
         let after = self.up[first..].iter().map(|degree| turn(degree, false));
@@ -356,6 +358,14 @@ impl Scale {
         });
         written.unwrap_or_else(|| root.clone())
     }
+}
+
+/// A text of its own, where there is memory for it.
+fn copied(text: &str) -> Option<String> {
+    let mut own = String::new();
+    own.try_reserve_exact(text.len()).ok()?;
+    own.push_str(text);
+    Some(own)
 }
 
 /// All of these, where each is something and there is memory for them.

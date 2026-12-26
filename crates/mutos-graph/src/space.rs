@@ -16,7 +16,6 @@ use crate::{Curve, Digest, Id, Layout, Name, Numbers, Real};
 
 /// What a number counts. It belongs to the space, so that a time does not drive a frequency, and a screen can tell it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Unit {
     /// Nothing: a factor, a ratio, a part of a whole.
     One,
@@ -55,7 +54,7 @@ impl Unit {
     #[must_use]
     pub fn of(name: Name) -> Self {
         let own = UNITS.iter().find(|(_, own)| *own == name.as_str());
-        own.map_or_else(|| Self::Other(name), |(unit, _)| unit.clone())
+        own.map_or(Self::Other(name), |(unit, _)| unit.clone())
     }
 
     /// Its name, as files and screens have it: `Hz`, `beats`, or that of another. None where a number counts nothing.
@@ -70,7 +69,6 @@ impl Unit {
 
 /// A value space.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Space {
     /// Numbers that change by differences.
     Linear(Unit),
@@ -94,7 +92,6 @@ pub enum Space {
 
 /// A value of a control or of a parameter.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Value {
     /// A number, a level or an angle.
     Number(Real),
@@ -110,7 +107,39 @@ pub enum Value {
     Orientation([Real; 4]),
 }
 
+/// A whole number as a binary64: the nearest one.
+fn number(whole: i64) -> Option<Real> {
+    let high = i32::try_from(whole >> 32).ok()?;
+    let low = u32::try_from(whole & 0xFFFF_FFFF).ok()?;
+    Real::new(f64::from(high) * 4_294_967_296.0 + f64::from(low))
+}
+
 impl Space {
+    /// A value as one of the space, where it can be meant for one. A file tells a value by its looks alone, as it may be that
+    /// of a node whose kind is not known: a whole number may stand for any other, as people write them, and on and off for
+    /// choices of these names. Any other value stays as it is.
+    #[must_use]
+    pub fn settle(&self, value: Value) -> Value {
+        match (self, value) {
+            (Self::Linear(_) | Self::Logarithmic(_) | Self::Decibels | Self::Angle, Value::Whole(whole)) => {
+                number(whole).map_or(Value::Whole(whole), Value::Number)
+            }
+            (Self::Choice(choices), Value::Switch(on)) => {
+                let name = if on { "on" } else { "off" };
+                let choice = choices.iter().find(|choice| choice.as_str() == name);
+                choice.cloned().map_or(Value::Switch(on), Value::Choice)
+            }
+            (_, value) => value,
+        }
+    }
+
+    /// Whether something can be set to a value where the space is this one: if it is one of the space, or can be meant for
+    /// one. Whatever computes with it settles it first.
+    #[must_use]
+    pub fn admits(&self, value: &Value) -> bool {
+        self.holds(value) || self.holds(&self.settle(value.clone()))
+    }
+
     /// Whether a value is one of the space.
     #[must_use]
     pub fn holds(&self, value: &Value) -> bool {
@@ -143,7 +172,6 @@ impl Space {
 /// What a structural parameter is set to, one that no edge drives, as a change of it changes the node's memory, its delay or
 /// its ports (docs/DESIGN.md §3.2).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Constant {
     /// A value.
     Value(Value),
@@ -165,7 +193,6 @@ pub enum Constant {
 
 /// What a structural parameter can be set to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum Domain {
     /// The values of a space.
     Values(Space),
@@ -204,6 +231,15 @@ impl Domain {
         }
     }
 
+    /// Whether a parameter can be set to a constant: [`Space::admits`] tells it of values.
+    #[must_use]
+    pub fn admits(&self, constant: &Constant) -> bool {
+        match (self, constant) {
+            (Self::Values(space), Constant::Value(value)) => space.admits(value),
+            _ => self.holds(constant),
+        }
+    }
+
     /// Whether all constants of another domain are of this one and mean the same.
     #[must_use]
     pub fn takes(&self, other: &Self) -> bool {
@@ -220,7 +256,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
-    use super::{Constant, Domain, Space, Unit, Value};
+    use super::{Constant, Domain, Space, Unit, Value, number};
     use crate::{Curve, CurvePoint, Digest, Id, Layout, Line, Name, Numbers, Real, Table};
 
     fn real(x: f64) -> Real {
@@ -275,8 +311,37 @@ mod tests {
     }
 
     #[test]
+    fn whole_numbers_become_the_nearest_ones() {
+        for (whole, x) in [
+            (0, 0.0),
+            (-7, -7.0),
+            (1 << 53, 9_007_199_254_740_992.0),
+            ((1 << 53) + 1, 9_007_199_254_740_992.0),
+            ((1 << 53) + 3, 9_007_199_254_740_996.0),
+            (-(1 << 53) - 3, -9_007_199_254_740_996.0),
+            (i64::MAX, 9_223_372_036_854_775_808.0),
+            (i64::MIN, -9_223_372_036_854_775_808.0),
+        ] {
+            assert_eq!(number(whole), Real::new(x), "{whole}");
+        }
+    }
+
+    #[test]
+    fn values_are_settled_by_their_spaces() {
+        let four = || Value::Whole(4);
+        let choices = Space::Choice(Arc::new(vec![name("on"), name("auto")]));
+        assert_eq!(Space::Decibels.settle(four()), Value::Number(real(4.0)));
+        assert_eq!(Space::Whole(Unit::One).settle(four()), four());
+        assert_eq!(Space::Switch.settle(Value::Switch(true)), Value::Switch(true));
+        assert_eq!(choices.settle(Value::Switch(true)), Value::Choice(name("on")));
+        // There is no such choice.
+        assert_eq!(choices.settle(Value::Switch(false)), Value::Switch(false));
+    }
+
+    #[test]
     fn a_structural_parameter_takes_what_its_domain_holds() {
-        let stereo = Constant::Layout(Layout::named("stereo").expect("a layout with a name"));
+        let stereo = Layout::named("stereo").expect("memory for two channels");
+        let stereo = Constant::Layout(stereo.expect("a layout with a name"));
         let order = Constant::Value(Value::Whole(4));
         let orders = Domain::Values(Space::Whole(Unit::One));
         assert!(orders.holds(&order) && !orders.holds(&stereo));

@@ -11,6 +11,31 @@
 //! the manifest last; and the line-oriented formats of the graph and the timeline, which keep what
 //! they do not know.
 //!
-//! Nothing is here yet: the folder form comes in milestone M2, the single-file form in M8
-//! (docs/DESIGN.md §14).
+//! Each of the files has a type here, which reads it from a text and writes it. Whatever is not known
+//! stays in the file where it stands, with all that belongs to it, and [`Read`] tells of it.
 #![forbid(unsafe_code)]
+
+mod canvas;
+mod graph;
+mod guides;
+mod kept;
+mod lane;
+mod manifest;
+mod meta;
+mod music;
+mod reader;
+mod scales;
+mod settings;
+mod values;
+mod words;
+
+pub use canvas::CanvasFile;
+pub use graph::GraphFile;
+pub use guides::GuidesFile;
+pub use kept::{Kept, Notice, Read};
+pub use lane::LaneFile;
+pub use manifest::{File, Manifest, Medium, Number, Path, Sound};
+pub use meta::{Entry, MetaFile, Moment};
+pub use scales::ScalesFile;
+pub use settings::SettingsFile;
+pub use words::{Fault, Numbering, Wrong};

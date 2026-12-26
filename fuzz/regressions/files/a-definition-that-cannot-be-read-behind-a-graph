@@ -1,0 +1,6 @@
+mutos graph 1
+
+node #1 gain
+edge #1.out #1.in
+definition name="a"
+  node #2 gain

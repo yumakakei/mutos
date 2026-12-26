@@ -191,7 +191,7 @@ fn timeline() -> Timeline {
         points: held(beat(0), 440.0),
     };
     let audio = Audio {
-        layout: Layout::named("stereo").expect("a layout"),
+        layout: Layout::named("stereo").expect("memory").expect("a layout"),
         clips: table([(id(30), clip(Position::Beat(beat(4))))]),
     };
     let word = Mark {
@@ -666,7 +666,7 @@ fn a_timeline_that_is_right_gives_its_maps() {
     let place = metres.position_at(beat(9)).expect("a bar");
     assert_eq!((place.bar, place.note), (2, 1));
     let outputs: Vec<Option<Output>> = timeline.lanes.entries().iter().map(|(_, lane)| lane.output()).collect();
-    let stereo = Layout::named("stereo");
+    let stereo = Layout::named("stereo").expect("memory");
     assert_eq!(
         outputs,
         [

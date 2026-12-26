@@ -1,0 +1,7 @@
+mutos lane 1
+
+lane #2 control log/Hz name="ピアノの明るさ"
+point 0 800.0 curve 0.42,900.0 0.58,3000.0 4000.0
+point 16 4000.0
+point 28 4000.0 line 500.0
+point 32 800.0

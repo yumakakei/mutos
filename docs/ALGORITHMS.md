@@ -789,6 +789,16 @@ On the **line of fifths** (Meredith 2007), … B♭ F C G D A E B F♯ …, on w
 
 **A form of a row** takes each number $`x`$ to $`t\,x + p`$, less whole multiples of the number $`n`$ of notes, and reads the row from another place or backwards. These are the operations by which twelve-tone rows are put into classes (Buongiorno Nardelli 2020), for any $`n`$. Where $`t`$ and $`n`$ have no common divisor, no two notes become one: of twelve, that holds for 1, 5, 7 and −1.
 
+### 2.23 SHA-512
+
+The one hash of MUTOS (DESIGN §11.5) is that of FIPS 180-4, and its authentication codes are those of FIPS 198-1 (DESIGN §11.8). There is one right answer, and the tests ask for it: the examples of the standard, the digests that OpenSSL has for every length from 0 to 272 bytes and for some up to a mebibyte, and any other message as a plain implementation has it that follows the words of the standard one by one.
+
+A block of 128 bytes takes 80 rounds. Each needs a word of the block's **message schedule**, of which the first 16 are the block itself, and each later one comes of four before it. The rounds of a block follow one another, and so do the blocks. But the schedule of a block does not depend on the blocks before it.
+
+- **Four schedules are made side by side** (Gueron and Krasnov 2012), a lane of a vector for each block. The rounds then read each word, with the constant of its round added, from memory.
+- The rotations are written as shifts, as vectors of 64-bit numbers have no rotations on most processors, and compilers would take the numbers out of the vector for them.
+- The function $`(a \land b) \oplus (a \land c) \oplus (b \land c)`$ of a round is computed as $`b \oplus ((a \oplus b) \land (b \oplus c))`$, where $`b \oplus c`$ is $`a \oplus b`$ of the round before.
+
 ## 3. Sources
 
 Planning and execution:
@@ -921,6 +931,12 @@ Controls, spellings and scales:
 - M. Buongiorno Nardelli, "The Hitchhiker's Guide to the All-Interval 12-Tone Rows," 2020. https://arxiv.org/abs/2006.05007
 - MIDI Association, AMEI, "Universal MIDI Packet (UMP) Format and MIDI 2.0 Protocol," M2-104-UM. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-104-UM_v1-1-1_UMP_and_MIDI_2-0_Protocol_Specification.pdf
 - MIDI Association, AMEI, "MIDI 2.0 Bit Scaling and Resolution," M2-115-U, version 1.0.1, 2023. https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-115-U_v1-0-1_MIDI_2-0_Bit_Scaling_and_Resolution.pdf
+
+Hashing:
+
+- NIST, "Secure Hash Standard (SHS)," FIPS 180-4, 2015. https://doi.org/10.6028/NIST.FIPS.180-4
+- NIST, "The Keyed-Hash Message Authentication Code (HMAC)," FIPS 198-1, 2008. https://doi.org/10.6028/NIST.FIPS.198-1
+- S. Gueron, V. Krasnov, "Parallelizing Message Schedules to Accelerate the Computations of Hash Functions," *Journal of Cryptographic Engineering*, 2(4), 241–253, 2012. https://doi.org/10.1007/s13389-012-0037-z
 
 Spatial audio:
 
