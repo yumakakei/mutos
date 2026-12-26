@@ -11,15 +11,16 @@
 use std::mem::swap;
 
 use mutos_graph::{
-    Constant, Definition, Entrance, Id, Name, Network, Node, Output, Parameter, Real, Setting, Sink, Slot, Source,
-    Table,
+    Constant, Definition, Digest, Entrance, Id, Name, Network, Node, Output, Parameter, Real, Setting, Sink, Slot,
+    Source, Table,
 };
 use mutos_timeline::{
-    Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Fade, Guide, Lane, Layer, Mark, Note, Notes, Points,
-    Position, Role, Row, Scale, Seconds, Statement, Steps, Take,
+    Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Fade, Guide, Lane, Layer, Mark, Medium, Note, Notes,
+    Points, Position, Role, Row, Scale, Seconds, Statement, Steps, Take,
 };
 
 use crate::project::{Project, Refused};
+use crate::work::Work;
 
 /// What entries of one table come to hold, in the order of their keys: something, or nothing, where the entry goes. Where
 /// that has been done, they have what stood there before.
@@ -120,6 +121,12 @@ pub enum Edit {
     Places(Changes<Id, [Real; 2]>),
     /// Settings of the project.
     Project(Changes<Name, Constant>),
+    /// Media, by the digests of their files.
+    Media(Changes<Digest, Medium>),
+    /// States of plugins, by theirs.
+    States(Changes<Digest, ()>),
+    /// What is told of the work.
+    Work(Work),
 }
 
 /// What of a clip is not in a table.
@@ -280,6 +287,12 @@ impl Project {
             Edit::Names(names) => exchange(&mut self.names, names),
             Edit::Places(places) => exchange(&mut self.places, places),
             Edit::Project(settings) => exchange(&mut self.settings, settings),
+            Edit::Media(media) => exchange(&mut self.media, media),
+            Edit::States(states) => exchange(&mut self.states, states),
+            Edit::Work(work) => {
+                swap(work, &mut self.work);
+                Ok(())
+            }
         }
     }
 }

@@ -238,7 +238,7 @@ A plugin in another process (§10) can add delay for the exchange between proces
 
 ### 3.6 Edit operations, undo and redo
 
-Every change to the graph, the timeline and the settings of the project is a **typed edit operation**. Every path of change (the user interface, scripts, imports and so on) goes through one function that applies them.
+Every change to a project, be it to the graph, the timeline, the settings, the media or what is told of the work, is a **typed edit operation**. Every path of change (the user interface, scripts, imports and so on) goes through one function that applies them.
 
 **An operation sets any entries of one table, or takes them away.** Nodes, edges, settings, notes, points, clips and all else that a project has lie in such tables, by their numbers, names or places, so that all operations have one form.
 
@@ -252,6 +252,7 @@ Every change to the graph, the timeline and the settings of the project is a **t
 
 - Many entries are changed in one pass through their table. To take 100,000 notes out of a million takes a tenth of a second so, and some twelve minutes one by one (on an i7-1360P), as each that goes from the middle moves all behind it.
 - **A project in which something is wrong can be edited all the same.** Files can be edited by hand (§11.5) and may then hold several mistakes. As long as one is left, a step may leave something wrong too, so that they are put right one after the other. Where all is right, no step makes anything wrong.
+- **What no file can tell is refused, whatever else is wrong with the project:** a name for something that the graph does not have, a sound without a sample rate above 0, or a second date of creation. The file would lose it, or could not be read any more.
 - The operations are inputs of fuzzing as they are (the arbitrary sequences of edit operations of §13.1). A step is compared with a plain way of making it on a copy, entry by entry with a check of everything: it is made or refused alike, and to the same end. What is undone is exactly as it was.
 
 #### The history
@@ -2006,7 +2007,7 @@ project.mutos/
 
 - **All files but the media and the states are text (§11.3),** and their names end with `.txt`, so that every system opens them with an editor.
 - Each lane has a file of its own: edits by hand and the diffs of version control (git and the like) stay local. The places of nodes and the order of lanes have one too, so that what only moves things on the screen is no change of the music.
-- Timelines have numbers, so that a project can come to hold several pieces. There is one so far.
+- Timelines have numbers, so that a project can come to hold several pieces. There is one so far. Where a later version has made several, this one reads the first and keeps the others.
 - Nodes and lanes are referred to by **stable numbers** (§3.9), not by indices into arrays. Referring by index shifts every later reference when one node is deleted (the weakness of Pure Data's `.pd` format).
 - Writing is **deterministic**. The order (by number and so on) is fixed, so that the same contents always give the same bytes, and version control shows no meaningless diffs.
 - **The states of plugins are not embedded in the graph, but are files of their own.** A node of the graph holds only the identifier and the version of the plugin, and the hash of its state.
@@ -2048,9 +2049,10 @@ layer #11
   note #13 1 1/2 F4 late=1/12 velocity=0.55
 ```
 
-- The text is UTF-8, and each line ends with a line feed, the last one too. So a file that was cut off is noticed. A carriage return before the line feed is passed over.
+- The text is UTF-8, and each line ends with a line feed, the last one too. So a file that was cut off is noticed. A carriage return counts as a blank, as some editors put one before the line feed.
 - The first line names the form of the file and its version.
 - A line is made of words with blanks between them. The first word tells of which kind the line is, and the others follow in a fixed order. Attributes stand behind them, `name=value`, and one that is not there has its default.
+- The names of kinds, ports, parameters, choices and the like have letters and digits of ASCII, `-` and `_`, and begin with a letter. A word that begins otherwise is a number.
 - Texts stand in quotation marks. Within them, `"` and `\` have a `\` before them, and control characters are written by their codes, such as `\u{a}`.
 - **To what a line belongs is told by its kind and by the lines above it,** and not by how far in it stands: a `note` belongs to the last `layer`. So a wrong number of blanks changes nothing.
 - A line that begins with `//` is a comment. One that stands as far in as a thing with a number just below it belongs to that thing.
@@ -2068,7 +2070,7 @@ layer #11
 | An attribute | It stays at the end of its line, whatever else changes there |
 | A kind or an attribute that begins with `!` | Without it, the project would not sound right. It is kept as well, and the user is told of it when the project is opened |
 | A name that begins with `x-` | It belongs to users and scripts. MUTOS does not use it, and tells nobody of it |
-| A file | It is kept unread, if the manifest has it, its hash is right, and its path is one that a file of text can have |
+| A file | It is kept unread, if the manifest has it and its path is one that a file of text can have |
 
 - Lines that are kept are written behind the known ones of that in which they stand.
 - A list of numbers, a curve and a metre whose groups have their own lines are kept as a whole where one of these lines cannot be read. Without that line they would be something else.
@@ -2210,6 +2212,22 @@ A lane of a sort that is not known is kept as a whole.
     - The encoded bits are stored all the same. Once MUTOS has a decoder of its own, they can be decoded anew.
 - **Text files edited by hand (the graph, the timeline, the metadata):** their hashes are recorded in the manifest, but a mismatch is taken **not as damage but as a mark of "edited outside MUTOS"**. Reading is left to the checks of the strict parsers, and a mismatch gives a warning and goes on. The design does not make users fix the hash at every edit by hand.
 - **The manifest:** damage to the manifest itself must be detectable, so the manifest ends with its own hash. All other files are checked by it. So it keeps lines of kinds that it does not know, but nothing is passed over that is wrong in one that it knows.
+
+#### Files that are wrong or missing
+
+**All files of a project are read together, and whatever is wrong with any of them is told at once:** the file, the line, and why it cannot be read.
+
+| What is found | What MUTOS does |
+| --- | --- |
+| A file of text that cannot be read | It does not open the project, in which something would be missing. The user puts the file right |
+| A lane whose file is missing | It opens the project without the lane. The manifest goes on to tell of the file, so that the lane is there again once the file is |
+| Another missing file that every project has, such as `canvas.txt` | It takes the file for an empty one, and writes one with the next save |
+| A lane of a sort that is not known | It keeps the file byte by byte |
+
+- **A lane that is missing or not known can be deleted all the same.** Once neither a node nor the order of the lanes tells of it, the next save leaves its file out. Where the deletion is undone, the file is back.
+- Things written by hand without a number get numbers that stand nowhere in the files, not even in a comment.
+- What is not known of a thing, and the comments before it, go where the thing goes: they are gone where it is deleted, and back where that is undone.
+- **Nothing is written that could not be read again.** This is tested with any steps on any project: after each of them, the project is written and read again, and comes to the same, in the same bytes.
 
 #### Atomic writing
 
@@ -2862,7 +2880,7 @@ Principle 7, made concrete.
 
 Everything below is fuzzed. When a new input path is added, this list and the fuzz targets are updated together.
 
-- **Project files:** the formats of the manifest, the graph, the timeline and the metadata (§11).
+- **Project files:** the formats of the manifest, the graph, the timeline and the metadata (§11), each by itself, and all files of a project together, on which any steps are then made and undone.
 - **The folder of a project (§11.5):** whatever someone else writes into it at any time, such as texts, manifests of other projects, files by the names that a save uses on its way, and media that are not what their names say. Any operation may fail there, and the power at any moment.
 - **Containers and compression:** ZIP (ZIP64 included) and the decompression of Zstandard (§11.6).
 - **Audio media:** every decoder of media that users import, WAV and BW64, FLAC, MP3 and the rest (§11.5). The parser of ADM's XML (§11.6).

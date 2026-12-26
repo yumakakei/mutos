@@ -101,19 +101,39 @@ impl CanvasFile {
     ///
     /// Where there is no memory for it.
     pub fn write(&self) -> Result<String, fmt::Error> {
+        Writer { kept: &self.kept }.file(&self.lanes, &self.places)
+    }
+}
+
+/// How the order of the lanes and the places of nodes are written: with what this version does not know of them.
+pub(crate) struct Writer<'a> {
+    pub(crate) kept: &'a Kept,
+}
+
+impl Writer<'_> {
+    pub(crate) fn file(&self, lanes: &[Id], places: &Table<Id, [Real; 2]>) -> Result<String, fmt::Error> {
         let mut page = Page::new("canvas")?;
         self.kept.head(&mut page)?;
-        if !self.lanes.is_empty() || self.kept.has(None, "lanes")? {
-            page.write_str("lanes")?;
-            self.lanes.iter().try_for_each(|id| write!(page, " #{id}"))?;
-            self.kept.whole(&mut page, 0, None, "lanes")?;
+        if !lanes.is_empty() || self.kept.has(None, "lanes")? {
+            self.order(&mut page, lanes)?;
         }
-        for (id, [right, down]) in self.places.entries() {
-            self.kept.before(&mut page, 0, *id)?;
-            write!(page, "place #{id} {} {}", Decimal(right.get()), Decimal(down.get()))?;
-            self.kept.whole(&mut page, 0, Some(*id), "")?;
+        for (id, place) in places.entries() {
+            self.place(&mut page, *id, *place)?;
         }
         self.kept.within(&mut page, 0, None, "")?;
         Ok(page.finish())
+    }
+
+    /// The lanes, from the uppermost down.
+    pub(crate) fn order(&self, page: &mut Page, lanes: &[Id]) -> fmt::Result {
+        page.write_str("lanes")?;
+        lanes.iter().try_for_each(|id| write!(page, " #{id}"))?;
+        self.kept.whole(page, 0, None, "lanes")
+    }
+
+    pub(crate) fn place(&self, page: &mut Page, id: Id, [right, down]: [Real; 2]) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        write!(page, "place #{id} {} {}", Decimal(right.get()), Decimal(down.get()))?;
+        self.kept.whole(page, 0, Some(id), "")
     }
 }

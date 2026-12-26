@@ -459,18 +459,26 @@ impl GraphFile {
     ///
     /// Where there is no memory for it.
     pub fn write(&self) -> Result<String, fmt::Error> {
+        let (names, kept) = (&self.names, &self.kept);
+        Writer { names, kept }.file(&self.graph)
+    }
+}
+
+/// How the things of a graph are written: with their names, and what this version does not know of them.
+pub(crate) struct Writer<'a> {
+    pub(crate) names: &'a Table<Id, String>,
+    pub(crate) kept: &'a Kept,
+}
+
+impl Writer<'_> {
+    pub(crate) fn file(&self, graph: &Graph) -> Result<String, fmt::Error> {
         let mut page = Page::new("graph")?;
         self.kept.head(&mut page)?;
-        self.network(&mut page, None, &self.graph.network)?;
+        self.network(&mut page, None, &graph.network)?;
         self.kept.within(&mut page, 0, None, "")?;
-        for (id, definition) in self.graph.definitions.entries() {
+        for (id, definition) in graph.definitions.entries() {
             page.write_str("\n")?;
-            self.kept.before(&mut page, 0, *id)?;
-            write!(page, "definition #{id}")?;
-            self.thing(&mut page, *id)?;
-            self.ports(&mut page, *id, definition)?;
-            self.network(&mut page, Some(*id), &definition.network)?;
-            self.kept.within(&mut page, 1, Some(*id), "")?;
+            self.definition(&mut page, *id, definition)?;
         }
         Ok(page.finish())
     }
@@ -481,89 +489,154 @@ impl GraphFile {
         self.kept.end(page, Some(id), "")
     }
 
-    fn ports(&self, page: &mut Page, id: Id, definition: &Definition) -> fmt::Result {
-        let own = Some(id);
+    pub(crate) fn definition(&self, page: &mut Page, id: Id, definition: &Definition) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        write!(page, "definition #{id}")?;
+        self.thing(page, id)?;
         for (name, input) in definition.inputs.entries() {
-            write!(page, "  input {name} ")?;
-            match input {
-                Entrance::Audio(None) => page.write_str("audio"),
-                Entrance::Audio(Some(layout)) => write!(page, "audio {}", Channels(layout)),
-                Entrance::Notes => page.write_str("notes"),
-                Entrance::Control { space, default } => {
-                    let default = Constant::Value(default.clone());
-                    write!(page, "{} default={}", Told(space), Fixed(&default))
-                }
-            }?;
-            self.kept.whole(page, 1, own, format_args!("input {name}"))?;
+            self.input(page, id, name, input)?;
         }
         for (name, output) in definition.outputs.entries() {
-            write!(page, "  output {name} ")?;
-            match output {
-                Output::Audio(None) => page.write_str("audio"),
-                Output::Audio(Some(layout)) => write!(page, "audio {}", Channels(layout)),
-                Output::Notes => page.write_str("notes"),
-                Output::Control(space) => write!(page, "{}", Told(space)),
-            }?;
-            self.kept.whole(page, 1, own, format_args!("output {name}"))?;
+            self.output(page, id, name, output)?;
         }
-        for (name, Parameter { domain, default }) in definition.parameters.entries() {
-            write!(page, "  parameter {name} {} default={}", Among(domain), Fixed(default))?;
-            self.kept.end(page, own, format_args!("parameter {name}"))?;
-            Below(default, &self.kept, own, format_args!("parameter {name}")).write(page, 2)?;
-            self.kept.within(page, 2, own, format_args!("parameter {name}"))?;
+        for (name, parameter) in definition.parameters.entries() {
+            self.parameter(page, id, name, parameter)?;
         }
-        Ok(())
+        self.network(page, Some(id), &definition.network)?;
+        self.kept.within(page, 1, Some(id), "")
+    }
+
+    /// An input port of a definition.
+    pub(crate) fn input(&self, page: &mut Page, own: Id, name: &Name, input: &Entrance) -> fmt::Result {
+        write!(page, "  input {name} ")?;
+        match input {
+            Entrance::Audio(None) => page.write_str("audio"),
+            Entrance::Audio(Some(layout)) => write!(page, "audio {}", Channels(layout)),
+            Entrance::Notes => page.write_str("notes"),
+            Entrance::Control { space, default } => {
+                let default = Constant::Value(default.clone());
+                write!(page, "{} default={}", Told(space), Fixed(&default))
+            }
+        }?;
+        self.kept.whole(page, 1, Some(own), format_args!("input {name}"))
+    }
+
+    pub(crate) fn output(&self, page: &mut Page, own: Id, name: &Name, output: &Output) -> fmt::Result {
+        write!(page, "  output {name} ")?;
+        match output {
+            Output::Audio(None) => page.write_str("audio"),
+            Output::Audio(Some(layout)) => write!(page, "audio {}", Channels(layout)),
+            Output::Notes => page.write_str("notes"),
+            Output::Control(space) => write!(page, "{}", Told(space)),
+        }?;
+        self.kept.whole(page, 1, Some(own), format_args!("output {name}"))
+    }
+
+    pub(crate) fn parameter(&self, page: &mut Page, own: Id, name: &Name, parameter: &Parameter) -> fmt::Result {
+        let Parameter { domain, default } = parameter;
+        let (within, told) = (Some(own), format_args!("parameter {name}"));
+        write!(page, "  parameter {name} {} default={}", Among(domain), Fixed(default))?;
+        self.kept.end(page, within, told)?;
+        Below(default, self.kept, within, told).write(page, 2)?;
+        self.kept.within(page, 2, within, told)
     }
 
     /// The nodes and edges of a network, a step further in where it is that of a definition.
     fn network(&self, page: &mut Page, own: Option<Id>, network: &Network) -> fmt::Result {
-        let depth = usize::from(own.is_some());
-        let indent = if own.is_some() { "  " } else { "" };
         for (id, node) in network.nodes.entries() {
-            self.kept.before(page, depth, *id)?;
-            write!(page, "{indent}node #{id} ")?;
-            match &node.kind {
-                Kind::BuiltIn(name) => write!(page, "{name}"),
-                Kind::Lane => page.write_str("lane"),
-                Kind::Subgraph(definition) => write!(page, "subgraph #{definition}"),
-            }?;
-            self.thing(page, *id)?;
-            for row in &node.rows {
-                self.kept.before(page, depth + 1, *row)?;
-                write!(page, "{indent}  row #{row}")?;
-                self.thing(page, *row)?;
-                self.kept.within(page, depth + 2, Some(*row), "")?;
-            }
-            for (slot, setting) in node.settings.entries() {
-                write!(page, "{indent}  set {slot:?} ")?;
-                match setting {
-                    Setting::Constant(constant) => write!(page, "{}", Fixed(constant)),
-                    Setting::Outward(name) => write!(page, "@{name}"),
-                }?;
-                self.kept.end(page, Some(*id), format_args!("set {slot:?}"))?;
-                if let Setting::Constant(constant) = setting {
-                    Below(constant, &self.kept, Some(*id), format_args!("set {slot:?}")).write(page, depth + 2)?;
-                }
-                self.kept
-                    .within(page, depth + 2, Some(*id), format_args!("set {slot:?}"))?;
-            }
-            self.kept.within(page, depth + 1, Some(*id), "")?;
+            self.node(page, usize::from(own.is_some()), *id, node)?;
         }
-        // An input port of the definition gives what comes there, and an output port takes what goes out.
-        let own_port = |page: &mut Page, name: &Name| own.map_or(Ok(()), |own| write!(page, "#{own}.{name}"));
         for (sink, source) in network.edges.entries() {
-            write!(page, "{indent}edge ")?;
-            match source {
-                Source::Node(id, slot) => write!(page, "#{id}.{slot:?}"),
-                Source::Input(name) => own_port(page, name),
-            }?;
-            page.write_str(" ")?;
-            match sink {
-                Sink::Node(id, slot) => write!(page, "#{id}.{slot:?}"),
-                Sink::Output(name) => own_port(page, name),
-            }?;
-            self.kept.whole(page, depth, own, format_args!("edge {sink:?}"))?;
+            self.edge(page, own, sink, source)?;
         }
         Ok(())
+    }
+
+    /// A node, with all that stands in its lines.
+    pub(crate) fn node(&self, page: &mut Page, depth: usize, id: Id, node: &Node) -> fmt::Result {
+        self.kept.before(page, depth, id)?;
+        write!(page, "{:1$}node #{id} ", "", 2 * depth)?;
+        match &node.kind {
+            Kind::BuiltIn(name) => write!(page, "{name}"),
+            Kind::Lane => page.write_str("lane"),
+            Kind::Subgraph(definition) => write!(page, "subgraph #{definition}"),
+        }?;
+        self.thing(page, id)?;
+        for row in &node.rows {
+            self.row(page, depth + 1, *row)?;
+        }
+        for (slot, setting) in node.settings.entries() {
+            self.setting(page, depth + 1, id, slot, setting)?;
+        }
+        self.kept.within(page, depth + 1, Some(id), "")
+    }
+
+    pub(crate) fn row(&self, page: &mut Page, depth: usize, id: Id) -> fmt::Result {
+        self.kept.before(page, depth, id)?;
+        write!(page, "{:1$}row #{id}", "", 2 * depth)?;
+        self.thing(page, id)?;
+        self.kept.within(page, depth + 1, Some(id), "")
+    }
+
+    pub(crate) fn setting(
+        &self,
+        page: &mut Page,
+        depth: usize,
+        node: Id,
+        slot: &Slot,
+        setting: &Setting,
+    ) -> fmt::Result {
+        let (within, told) = (Some(node), format_args!("set {slot:?}"));
+        write!(page, "{:1$}set {slot:?} ", "", 2 * depth)?;
+        match setting {
+            Setting::Constant(constant) => write!(page, "{}", Fixed(constant)),
+            Setting::Outward(name) => write!(page, "@{name}"),
+        }?;
+        self.kept.end(page, within, told)?;
+        if let Setting::Constant(constant) = setting {
+            Below(constant, self.kept, within, told).write(page, depth + 1)?;
+        }
+        self.kept.within(page, depth + 1, within, told)
+    }
+
+    /// An edge of the network of a definition, or of the uppermost one.
+    pub(crate) fn edge(&self, page: &mut Page, own: Option<Id>, sink: &Sink, source: &Source) -> fmt::Result {
+        let depth = usize::from(own.is_some());
+        write!(
+            page,
+            "{:1$}edge {2} {3}",
+            "",
+            2 * depth,
+            Begins(own, source),
+            Ends(own, sink)
+        )?;
+        self.kept.whole(page, depth, own, format_args!("edge {sink:?}"))
+    }
+}
+
+/// Where an edge begins, in the network of a definition or in the uppermost one. An input port of the definition gives what
+/// comes there.
+struct Begins<'a>(Option<Id>, &'a Source);
+
+impl fmt::Display for Begins<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.1, self.0) {
+            (Source::Node(id, slot), _) => write!(f, "#{id}.{slot:?}"),
+            (Source::Input(name), Some(own)) => write!(f, "#{own}.{name}"),
+            (Source::Input(_), None) => Ok(()),
+        }
+    }
+}
+
+/// Where it ends. An output port of the definition takes what goes out.
+struct Ends<'a>(Option<Id>, &'a Sink);
+
+impl fmt::Display for Ends<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.1, self.0) {
+            (Sink::Node(id, slot), _) => write!(f, "#{id}.{slot:?}"),
+            (Sink::Output(name), Some(own)) => write!(f, "#{own}.{name}"),
+            (Sink::Output(_), None) => Ok(()),
+        }
     }
 }

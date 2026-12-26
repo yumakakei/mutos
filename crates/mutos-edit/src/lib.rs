@@ -19,8 +19,10 @@ mod history;
 mod numbers;
 mod project;
 mod scope;
+mod work;
 
 pub use edit::{Changes, Edit, Frame};
 pub use history::{History, Limits, Step};
 pub use project::{Problem, Project, Refused};
 pub use scope::{Extent, Parts, Scope};
+pub use work::{Entry, Moment, Work};

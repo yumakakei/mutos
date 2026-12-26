@@ -17,6 +17,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+mutos-edit = { path = "../mutos-edit" }
 mutos-graph = { path = "../mutos-graph" }
 mutos-hash = { path = "../mutos-hash" }
 mutos-sys = { path = "../mutos-sys" }

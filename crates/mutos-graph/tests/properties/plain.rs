@@ -523,7 +523,7 @@ fn own_value(node: &Node, slot: &Slot) -> Option<Value> {
     }
 }
 
-/// Whether a value is one of a space, or a whole number that stands for one, or a switch for a choice of that name.
+/// Whether a value is one of a space, or a whole number that stands for one, or a switch or infinity for a choice of that name.
 fn may_be(space: &Space, value: &Value) -> bool {
     space.holds(value)
         || match (space, value) {
@@ -532,6 +532,9 @@ fn may_be(space: &Space, value: &Value) -> bool {
             (Space::Choice(names), Value::Switch(on)) => {
                 let written = if *on { "on" } else { "off" };
                 names.iter().any(|name| name.as_str() == written)
+            }
+            (Space::Choice(names), Value::Number(number)) => {
+                number.get() == f64::INFINITY && names.iter().any(|name| name.as_str() == "inf")
             }
             _ => false,
         }

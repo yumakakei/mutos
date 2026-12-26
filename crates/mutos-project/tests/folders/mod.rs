@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
 use mutos_project::folder::{Folder as _, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
-use mutos_project::{File, Kept, Manifest, Medium};
+use mutos_project::{File, Kept, Manifest, Written};
+use mutos_timeline::Medium;
 
 #[path = "../disk/mod.rs"]
 pub mod disk;
@@ -106,6 +107,18 @@ fn file(path: &str) -> File {
 }
 
 impl Project {
+    /// What is given to a save. Of a file that was missing MUTOS has no text.
+    fn written(&self) -> Written {
+        let texts = self.texts.entries().iter();
+        let texts = texts.map(|(file, text)| (file.clone(), text.clone().into_bytes()));
+        let files = self.manifest.files.entries().iter().map(|(file, _)| file);
+        Written {
+            manifest: self.manifest.clone(),
+            texts: Table::of(texts.collect()).expect("different files"),
+            missing: files.filter(|file| self.texts.get(file).is_none()).cloned().collect(),
+        }
+    }
+
     /// A project that comes of another one, of which some things stay, change, come and go.
     fn of(before: Option<&Self>, drawn: &mut Drawn<'_>) -> Self {
         let (mut files, mut texts) = (Vec::new(), Vec::new());
@@ -453,7 +466,7 @@ fn saves_once(
         };
         disk.moments = is_cut.then(Vec::new);
         disk.left = (drawn.below(4) == 0).then(|| drawn.below(80));
-        let result = save(disk, last, &now.manifest, &now.texts, &others, &over);
+        let result = save(disk, last, &now.written(), &others, &over);
         disk.left = None;
         // What it says holds as long as the power does.
         let at_the_end = disk.files();

@@ -23,10 +23,10 @@ use mutos_project::{
 };
 use mutos_timeline::{Content, Timeline};
 
-#[path = "../../../mutos-graph/tests/properties/mod.rs"]
-pub mod graphs;
-#[path = "../../../mutos-timeline/tests/properties/mod.rs"]
-pub mod timelines;
+#[path = "../../../mutos-edit/tests/properties/mod.rs"]
+pub mod edits;
+
+use edits::{graphs, timelines};
 
 /// The kinds of lines that some file knows.
 const KINDS: [&str; 44] = [
@@ -76,19 +76,21 @@ const KINDS: [&str; 44] = [
     "medium",
 ];
 
+const BLANKS: [char; 3] = [' ', '\t', '\r'];
+
 /// How often each line comes in a text whose first word no file knows, or which is a comment. The file of the work knows
 /// whatever says something.
-fn strangers(text: &str) -> HashMap<&str, usize> {
+pub fn strangers(text: &str) -> HashMap<&str, usize> {
     let mut strangers = HashMap::new();
     let is_of_work = text.split_whitespace().nth(1) == Some("meta");
     let says = |line: &str| {
         let line = line.strip_prefix('!').unwrap_or(line);
-        let rest = line.split_once([' ', '\t']).map_or("", |(_, rest)| rest.trim_start());
+        let rest = line.split_once(BLANKS).map_or("", |(_, rest)| rest.trim_start());
         rest.starts_with('"') && line.starts_with(|c: char| c.is_ascii_alphabetic())
     };
     let lines = text.lines().skip(1).map(str::trim);
     for line in lines.filter(|line| !(is_of_work && says(line))) {
-        let kind = line.split([' ', '\t']).next().unwrap_or_default();
+        let kind = line.split(BLANKS).next().unwrap_or_default();
         let kind = kind.strip_prefix('!').unwrap_or(kind);
         let is_known = KINDS.contains(&kind) || matches!(kind, "" | "state" | "end");
         if !is_known {
@@ -149,7 +151,7 @@ fn by_hand<T>(
 }
 
 /// The text with a last line that has the digest of all before it, as nothing else gets beyond that.
-fn sealed(text: &str) -> String {
+pub fn sealed(text: &str) -> String {
     let all = text.rfind("end sha512-").map_or(text, |at| &text[..at]);
     let digest = mutos_graph::Digest(mutos_hash::sha512(all.as_bytes()));
     format!("{all}end sha512-{digest:?}\n")
@@ -361,6 +363,57 @@ pub fn changed(text: &str, below: &mut impl FnMut(usize) -> usize) -> String {
         }
     }
     lines.join("\n") + "\n"
+}
+
+/// What a later version might write into a file, or a user: lines with others below them, and attributes. The text with them,
+/// how many this version has to tell of, and how many of these are vital.
+pub fn with_later_things(text: &str, below: &mut impl FnMut(usize) -> usize) -> (String, Vec<String>, usize, usize) {
+    let lines: Vec<&str> = text.lines().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let (mut all, mut put, mut told, mut vital) = (Vec::new(), Vec::new(), 0, 0);
+    // The first two lines are the heading and an empty one, and the third may have comments before it that go with it.
+    for (at, line) in lines.iter().enumerate() {
+        let mut line = (*line).to_owned();
+        let is_last = at + 1 == lines.len();
+        // The plugin of the song has attributes already of which this version knows nothing, and which it tells together.
+        if at > 1 && !line.is_empty() && !line.contains("vst3") && below(8) == 0 {
+            let number = put.len();
+            let sort = below(3);
+            let attribute = [
+                format!("later{number}=\"a b\""),
+                format!("!vital{number}=1/2"),
+                format!("x-own{number}=red"),
+            ][sort]
+                .clone();
+            line = format!("{line} {attribute}");
+            (told, vital) = (told + usize::from(sort < 2), vital + usize::from(sort == 1));
+            put.push(attribute);
+        }
+        all.push(line);
+        // What stands further in than a line of its own belongs to it: so it stands no further out than the next one.
+        let next = lines.get(at + 1).map_or(0, |next| indent(next));
+        if at > 1 && !is_last && !lines[at + 1].is_empty() && below(6) == 0 {
+            let depth = next + 2 * below(2);
+            let number = put.len();
+            let sort = below(3);
+            let first = [
+                format!("later-{number} #7 1/2 \"text # =\""),
+                format!("!vital-{number} on"),
+                format!("x-own-{number}"),
+            ][sort]
+                .clone();
+            (told, vital) = (told + usize::from(sort < 2), vital + usize::from(sort == 1));
+            let below_it = [format!("note #{number} what it has"), format!("point {number}")];
+            for (further, text) in [(0, &first), (2, &below_it[0]), (4, &below_it[1])]
+                .iter()
+                .take(1 + below(3))
+            {
+                all.push(format!("{:1$}{text}", "", depth + further));
+                put.push((*text).clone());
+            }
+        }
+    }
+    (all.join("\n") + "\n", put, told, vital)
 }
 
 /// The property that the fuzz target holds: the first byte chooses among a text, a graph, a timeline and a file of the song

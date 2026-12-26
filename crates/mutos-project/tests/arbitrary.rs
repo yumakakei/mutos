@@ -65,57 +65,6 @@ fn whatever_can_be_read_is_written_in_one_form() {
     assert!(read > 8_000, "{read}");
 }
 
-/// What a later version might write into a file, or a user: lines with others below them, and attributes. The text with them,
-/// how many this version has to tell of, and how many of these are vital.
-fn with_later_things(text: &str, state: &mut u64) -> (String, Vec<String>, usize, usize) {
-    let lines: Vec<&str> = text.lines().collect();
-    let indent = |line: &str| line.len() - line.trim_start().len();
-    let (mut all, mut put, mut told, mut vital) = (Vec::new(), Vec::new(), 0, 0);
-    // The first two lines are the heading and an empty one, and the third may have comments before it that go with it.
-    for (at, line) in lines.iter().enumerate() {
-        let mut line = (*line).to_owned();
-        let is_last = at + 1 == lines.len();
-        // The plugin of the song has attributes already of which this version knows nothing, and which it tells together.
-        if at > 1 && !line.is_empty() && !line.contains("vst3") && below(state, 8) == 0 {
-            let number = put.len();
-            let sort = below(state, 3);
-            let attribute = [
-                format!("later{number}=\"a b\""),
-                format!("!vital{number}=1/2"),
-                format!("x-own{number}=red"),
-            ][sort]
-                .clone();
-            line = format!("{line} {attribute}");
-            (told, vital) = (told + usize::from(sort < 2), vital + usize::from(sort == 1));
-            put.push(attribute);
-        }
-        all.push(line);
-        // What stands further in than a line of its own belongs to it: so it stands no further out than the next one.
-        let next = lines.get(at + 1).map_or(0, |next| indent(next));
-        if at > 1 && !is_last && !lines[at + 1].is_empty() && below(state, 6) == 0 {
-            let depth = next + 2 * below(state, 2);
-            let number = put.len();
-            let sort = below(state, 3);
-            let first = [
-                format!("later-{number} #7 1/2 \"text # =\""),
-                format!("!vital-{number} on"),
-                format!("x-own-{number}"),
-            ][sort]
-                .clone();
-            (told, vital) = (told + usize::from(sort < 2), vital + usize::from(sort == 1));
-            let below_it = [format!("note #{number} what it has"), format!("point {number}")];
-            for (further, text) in [(0, &first), (2, &below_it[0]), (4, &below_it[1])]
-                .iter()
-                .take(1 + below(state, 3))
-            {
-                all.push(format!("{:1$}{text}", "", depth + further));
-                put.push((*text).clone());
-            }
-        }
-    }
-    (all.join("\n") + "\n", put, told, vital)
-}
-
 /// Whether a file with things of a later version holds the same as before, and keeps all of these.
 fn is_the_same<T: PartialEq + std::fmt::Debug>(
     (before, after): (T, T),
@@ -141,7 +90,7 @@ fn is_the_same<T: PartialEq + std::fmt::Debug>(
 macro_rules! holds_the_same {
     ($file:ty, $text:expr, $state:expr) => {
         for _ in 0..500 {
-            let later = with_later_things($text, $state);
+            let later = properties::with_later_things($text, &mut |limit| below($state, limit));
             let own = <$file>::read($text).expect("a file of the song");
             let read = <$file>::read(&later.0).unwrap_or_else(|wrong| panic!("{wrong} of\n{}", later.0));
             let written = read.file.write().expect("memory");

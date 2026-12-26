@@ -23,8 +23,11 @@ use std::fmt::{self, Write as _};
 use mutos_graph::{Digest, Table};
 use mutos_hash::sha512;
 use mutos_sys::files::{Directory, Failed};
+use mutos_timeline::Medium;
 
-use crate::manifest::{File, Manifest, Medium};
+use crate::document::Written;
+use crate::kept::{Notice, Read};
+use crate::manifest::{File, Manifest};
 use crate::values::Named;
 use crate::words::{Fault, Wrong};
 
@@ -151,6 +154,8 @@ const NEW: &str = ".mutos-new";
 pub struct Opened {
     /// What it consists of.
     pub manifest: Manifest,
+    /// What of the manifest is not understood.
+    pub notices: Vec<Notice>,
     /// The manifest of the save before the last, if there is one that can be read.
     pub old: Option<Manifest>,
     /// Its texts, each with whether it is the one that was saved.
@@ -260,6 +265,12 @@ fn is_whole(bytes: &[u8], digest: Digest) -> bool {
 
 /// A manifest of a folder, or what is wrong with it; none where there is no such file.
 fn manifest<F: Folder>(folder: &mut F, name: &str) -> Result<Option<Result<Manifest, Wrong>>, F::Error> {
+    let read = read_manifest(folder, name)?;
+    Ok(read.map(|read| read.map(|read| read.file)))
+}
+
+/// The same, with what of it is not understood.
+fn read_manifest<F: Folder>(folder: &mut F, name: &str) -> Result<Option<Result<Read<Manifest>, Wrong>>, F::Error> {
     let Some(bytes) = folder.read(name)? else {
         return Ok(None);
     };
@@ -270,7 +281,7 @@ fn manifest<F: Folder>(folder: &mut F, name: &str) -> Result<Option<Result<Manif
         Err(Wrong {
             what: Fault::Memory, ..
         }) => Err(fmt::Error.into()),
-        read => Ok(Some(read.map(|read| read.file))),
+        read => Ok(Some(read)),
     }
 }
 
@@ -289,13 +300,18 @@ fn file_at(path: &str) -> Result<Option<File>, fmt::Error> {
 ///
 /// Where there is no project, or it cannot be read.
 pub fn open<F: Folder>(folder: &mut F) -> Result<Opened, Unopened<F::Error>> {
-    let old = manifest(folder, OLD).map_err(Unopened::Failed)?.and_then(Result::ok);
-    let (manifest, is_from_old, old) = match (manifest(folder, MANIFEST).map_err(Unopened::Failed)?, old) {
-        (Some(Ok(manifest)), old) => (manifest, false, old),
+    let mut manifest = |name| read_manifest(folder, name).map_err(Unopened::Failed);
+    let old = manifest(OLD)?.and_then(Result::ok);
+    let (read, is_from_old, old) = match (manifest(MANIFEST)?, old) {
+        (Some(Ok(read)), old) => (read, false, old.map(|old| old.file)),
         (_, Some(old)) => (old, true, None),
         (Some(Err(wrong)), None) => return Err(Unopened::Manifest(wrong)),
         (None, None) => return Err(Unopened::None),
     };
+    let Read {
+        file: manifest,
+        notices,
+    } = read;
     let mut texts = Vec::new();
     let mut missing = Vec::new();
     let mut read = || -> Result<(), F::Error> {
@@ -329,6 +345,7 @@ pub fn open<F: Folder>(folder: &mut F) -> Result<Opened, Unopened<F::Error>> {
         // The files of a manifest are those of a table already.
         texts: Table::of(texts).unwrap_or_default(),
         manifest,
+        notices,
         old,
         missing,
         is_from_old,
@@ -464,8 +481,7 @@ fn left<'a, F: Folder>(
     Ok((file.is_some() || is_other).then_some(Change::Away))
 }
 
-/// Saves a project: `now` with its texts, whose digests it has, and those media and states that the folder does not have yet.
-/// A text that was missing when the project was read, and is so still, need not be given.
+/// Saves a project: `now`, and those media and states that the folder does not have yet.
 ///
 /// Where something else has changed files in the meantime, the user decides of each. What the user wants to have is read into
 /// the project before it is saved. What the user gives up is told by `over`, and is written over.
@@ -476,8 +492,7 @@ fn left<'a, F: Folder>(
 pub fn save<F: Folder>(
     folder: &mut F,
     last: Last<'_>,
-    now: &Manifest,
-    texts: &Table<File, String>,
+    now: &Written,
     others: &[(Digest, &[u8])],
     over: &[File],
 ) -> Result<Saved<F::Error>, Unsaved<F::Error>> {
@@ -496,7 +511,7 @@ pub fn save<F: Folder>(
         // The save before this one may not have come to its end.
         finish(folder, before, old.as_ref()).map_err(Unsaved::Failed)?;
     }
-    let changed = changed(folder, before, now, over).map_err(Unsaved::Failed)?;
+    let changed = changed(folder, before, &now.manifest, over).map_err(Unsaved::Failed)?;
     if !changed.is_empty() {
         return Err(Unsaved::Changed(changed));
     }
@@ -505,7 +520,7 @@ pub fn save<F: Folder>(
         // place.
         go_on(folder, before, old.as_ref(), over).map_err(Unsaved::Failed)?;
     }
-    let unfit = prepare(folder, [before, old.as_ref()], now, texts, others, over);
+    let unfit = prepare(folder, [before, old.as_ref()], now, others, over);
     if let Some(unfit) = unfit.map_err(Unsaved::Failed)? {
         return Err(Unsaved::Unfit(unfit));
     }
@@ -513,7 +528,7 @@ pub fn save<F: Folder>(
     let new = path(MANIFEST, NEW).map_err(|error| Unsaved::Failed(error.into()))?;
     folder.rename(&new, MANIFEST).map_err(Unsaved::Failed)?;
     folder.settle("").map_err(Unsaved::Unsure)?;
-    Ok(match go_on(folder, now, before, over) {
+    Ok(match go_on(folder, &now.manifest, before, over) {
         Ok(()) => Saved::Whole,
         Err(error) => Saved::Unfinished(error),
     })
@@ -551,11 +566,15 @@ fn changed<F: Folder>(
 fn prepare<F: Folder>(
     folder: &mut F,
     [before, old]: [Option<&Manifest>; 2],
-    now: &Manifest,
-    texts: &Table<File, String>,
+    now: &Written,
     others: &[(Digest, &[u8])],
     over: &[File],
 ) -> Result<Option<File>, F::Error> {
+    let Written {
+        manifest: now,
+        texts,
+        missing,
+    } = now;
     // A name that a save before this one has given may not be on the medium yet, nor that one is gone which it has taken away. A new
     // file by the old one of these names would take its place.
     let directories = directories([Some(now), before, old])?;
@@ -580,12 +599,13 @@ fn prepare<F: Folder>(
         let stays = !over.contains(file) && before.and_then(|before| before.files.get(file)) == Some(digest);
         match (folder.read(&own)?, texts.get(file)) {
             (Some(bytes), _) if is_whole(&bytes, *digest) => {}
-            // What something else has changed, and MUTOS has not, stays, unless it is given up. What was missing already, so that
-            // no one has its text, is missing still, and whoever opens the project next is told of it again.
-            (Some(_), _) | (None, None) if stays => {}
-            (_, Some(text)) if is_whole(text.as_bytes(), *digest) => {
+            // What something else has changed, and MUTOS has not, stays, unless it is given up.
+            (Some(_), _) if stays => {}
+            // Whoever opens the project next is told of it again.
+            (None, None) if missing.contains(file) => {}
+            (_, Some(text)) if is_whole(text, *digest) => {
                 folder.make(directory(&own))?;
-                folder.write(&path(file, NEW)?, text.as_bytes())?;
+                folder.write(&path(file, NEW)?, text)?;
             }
             _ => return Ok(Some(file.copied()?)),
         }

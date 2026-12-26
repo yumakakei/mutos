@@ -11,7 +11,7 @@
 
 use std::collections::TryReserveError;
 
-use mutos_graph::{Definition, Id, Kind, Network, Node};
+use mutos_graph::{Definition, Graph, Id, Kind, Network, Node};
 use mutos_timeline::{Clip, Content, Lane, Layer, Timeline};
 
 use crate::edit::{Changes, Edit};
@@ -132,13 +132,21 @@ pub(crate) struct Numbers {
 }
 
 impl Numbers {
-    pub(crate) fn of(project: &Project) -> Result<Self, TryReserveError> {
-        let (mut graph, mut all, mut pairs) = (Vec::new(), Vec::new(), Vec::new());
-        of_network(&mut graph, &project.graph.network)?;
-        for (id, definition) in project.graph.definitions.entries() {
-            put(&mut graph, std::iter::once(*id))?;
-            of_definition(&mut graph, definition)?;
+    /// Those of the graph, in order.
+    pub(crate) fn of_graph(graph: &Graph) -> Result<Vec<Id>, TryReserveError> {
+        let mut all = Vec::new();
+        of_network(&mut all, &graph.network)?;
+        for (id, definition) in graph.definitions.entries() {
+            put(&mut all, std::iter::once(*id))?;
+            of_definition(&mut all, definition)?;
         }
+        all.sort_unstable();
+        Ok(all)
+    }
+
+    pub(crate) fn of(project: &Project) -> Result<Self, TryReserveError> {
+        let graph = Self::of_graph(&project.graph)?;
+        let (mut all, mut pairs) = (Vec::new(), Vec::new());
         let Timeline {
             scales,
             steps,
@@ -162,7 +170,6 @@ impl Numbers {
                 node.filter(|node| node.kind == Kind::Lane).map(|_| *id).into_iter(),
             )?;
         }
-        graph.sort_unstable();
         all.sort_unstable();
         let timeline = all;
         Ok(Self { graph, timeline, pairs })

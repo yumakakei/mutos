@@ -10,14 +10,15 @@
 
 use std::collections::TryReserveError;
 
-use mutos_edit::{Changes, Edit, Extent, History, Limits, Problem, Project, Refused, Scope, Step};
+use mutos_edit::{Changes, Edit, Entry, Extent, History, Limits, Problem, Project, Refused, Scope, Step, Work};
 use mutos_graph::{
-    Constants, Digest, Id, Interface, Kind, Kinds, Layout, Name, Node, Real, Sink, Slot, Source, Space, Table, Value,
-    What,
+    Constant, Constants, Definition, Digest, Domain, Id, Interface, Kind, Kinds, Layout, Name, Network, Node,
+    Parameter, Real, Setting, Sink, Slot, Source, Space, Table, Value, What,
 };
 use mutos_timeline::{
     Audio, Beats, Clip, Content, Control, ControlPoint, Degree, Fade, Guide, GuideContent, Interval, Lane, Layer, Mark,
-    Note, NoteFault, Notes, Pitch, Points, Position, Reference, Role, Scale, Seconds, Spelling, Take, Tuned, Way,
+    Medium, Note, NoteFault, Notes, Pitch, Points, Position, Reference, Role, Scale, Seconds, Sound, Spelling, Take,
+    Tuned, Way,
 };
 
 /// No kinds of nodes but lanes.
@@ -524,7 +525,7 @@ fn each_fault_is_told_once_and_marks_have_theirs() {
         at: beats(0),
         length: beats(length),
         sort: Name::new("section").expect("a name"),
-        says: mutos_graph::Constant::Value(Value::Whole(1)),
+        says: Constant::Value(Value::Whole(1)),
     };
     let put = |length| Edit::Marks(id(4), Changes::one(id(5), Some(mark(length))));
     let wrong = Problem::Timeline(mutos_timeline::Problem::Mark(id(5)));
@@ -550,4 +551,160 @@ fn each_fault_is_told_once_and_marks_have_theirs() {
             .count(),
         1
     );
+}
+
+fn name(text: &str) -> Name {
+    Name::new(text).expect("a name")
+}
+
+fn a_node(kind: &str, rows: &[u64]) -> Node {
+    Node {
+        kind: Kind::BuiltIn(name(kind)),
+        rows: rows.iter().map(|row| id(*row)).collect(),
+        settings: Table::default(),
+    }
+}
+
+/// A definition with one node in it.
+fn a_definition(number: u64, node: Node) -> Definition {
+    Definition {
+        network: Network {
+            nodes: Table::of(vec![(id(number), node)]).expect("a node"),
+            edges: Table::default(),
+        },
+        ..Definition::default()
+    }
+}
+
+/// Even in a project like this one, in which something is wrong already: a lane stands in the order that there is not.
+#[test]
+fn what_no_file_can_tell_is_refused_whatever_else_is_wrong() {
+    let mut project = Project::default();
+    let nodes = &mut project.graph.network.nodes;
+    nodes.insert(id(1), a_node("mixer", &[2, 5])).expect("memory");
+    let definition = a_definition(4, a_node("gain", &[]));
+    project.graph.definitions.insert(id(3), definition).expect("memory");
+    project.timeline.order.push(id(9));
+    project.pass_numbers().expect("numbers behind these");
+    assert_eq!(
+        project.check(&NoKinds),
+        Err(Refused::Problems(vec![Problem::Timeline(
+            mutos_timeline::Problem::Order(id(9))
+        )]))
+    );
+    let mut history = History::default();
+    let mut make = |edits: Vec<Edit>| history.make(&mut project, step("", edits, None), &NoKinds).err();
+    let called = |number, text: Option<&str>| Edit::Names(Changes::one(id(number), text.map(str::to_owned)));
+    for number in 1..=4 {
+        assert_eq!(make(vec![called(number, Some("a"))]), None);
+    }
+    assert_eq!(make(vec![called(9, Some("a"))]), Some(Refused::Name(id(9))));
+    assert_eq!(make(vec![called(1, Some(""))]), Some(Refused::Name(id(1))));
+    // A name goes with what has it, and not after it.
+    let goes: [(u64, fn() -> Edit); 4] = [
+        (2, || Edit::NodeRows(None, id(1), vec![id(5)])),
+        (4, || Edit::Nodes(Some(id(3)), Changes::one(id(4), None))),
+        (3, || Edit::Definitions(Changes::one(id(3), None))),
+        (1, || Edit::Nodes(None, Changes::one(id(1), None))),
+    ];
+    for (number, gone) in goes {
+        assert_eq!(make(vec![gone()]), Some(Refused::Name(id(number))));
+        assert_eq!(make(vec![gone(), called(number, None)]), None);
+    }
+    for kind in ["lane", "subgraph"] {
+        let node = Edit::Nodes(None, Changes::one(id(10), Some(a_node(kind, &[]))));
+        assert_eq!(make(vec![node]), Some(Refused::Kind(id(10))));
+        let definition = a_definition(11, a_node(kind, &[]));
+        let definition = Edit::Definitions(Changes::one(id(10), Some(definition)));
+        assert_eq!(make(vec![definition]), Some(Refused::Kind(id(11))));
+    }
+    let (into, from) = (Sink::Output(name("left")), Source::Input(name("right")));
+    let port = |text| Slot::from(name(text));
+    let edge = |sink, source| vec![Edit::Edges(None, Changes::one(sink, Some(source)))];
+    assert_eq!(
+        make(edge(into, Source::Node(id(1), port("out")))),
+        Some(Refused::Port(name("left")))
+    );
+    assert_eq!(
+        make(edge(Sink::Node(id(1), port("in")), from)),
+        Some(Refused::Port(name("right")))
+    );
+    let sound = |rate: i32| Medium {
+        kind: name("audio"),
+        format: name("wav"),
+        name: String::new(),
+        sound: Some(Sound {
+            channels: 1,
+            frames: 1,
+            rate: rate.into(),
+        }),
+    };
+    let medium = |rate| vec![Edit::Media(Changes::one(Digest([1; 64]), Some(sound(rate))))];
+    assert_eq!(make(medium(0)), Some(Refused::Medium(Digest([1; 64]))));
+    assert_eq!(make(medium(48_000)), None);
+    let work = |kind| {
+        let entries = ["title", kind]
+            .map(|kind| Entry::new(name(kind), String::new()))
+            .to_vec();
+        vec![Edit::Work(Work { created: None, entries })]
+    };
+    assert_eq!(make(work("created")), Some(Refused::Entry(1)));
+    assert_eq!(make(work("author")), None);
+}
+
+/// A medium that comes concerns whatever has been waiting for it, wherever that lies.
+#[test]
+fn a_medium_or_a_state_concerns_all_that_uses_it() {
+    let own = || Constant::Medium(Digest([1; 64]));
+    let with = |setting| {
+        let settings = Table::of(vec![(Slot::from(name("state")), setting)]).expect("a setting");
+        Node {
+            settings,
+            ..a_node("plugin", &[])
+        }
+    };
+    let mut project = Project::default();
+    let nodes = &mut project.graph.network.nodes;
+    nodes.insert(id(1), with(Setting::Constant(own()))).expect("memory");
+    nodes
+        .insert(id(2), with(Setting::Constant(Constant::Medium(Digest([2; 64])))))
+        .expect("memory");
+    nodes
+        .insert(id(3), with(Setting::Outward(name("state"))))
+        .expect("memory");
+    let definitions = &mut project.graph.definitions;
+    let inner = a_definition(5, with(Setting::Constant(own())));
+    definitions.insert(id(4), inner).expect("memory");
+    let mut outer = a_definition(7, a_node("gain", &[]));
+    let parameter = Parameter {
+        domain: Domain::Media,
+        default: own(),
+    };
+    outer.parameters.insert(name("state"), parameter).expect("memory");
+    definitions.insert(id(6), outer).expect("memory");
+    project.pass_numbers().expect("numbers behind these");
+    let medium = Medium {
+        kind: name("audio"),
+        format: name("wav"),
+        name: String::new(),
+        sound: None,
+    };
+    let mut told = |edit| {
+        let scope = project.apply(&mut [edit], &NoKinds).expect("an edit");
+        let Scope::These(scope) = scope else {
+            panic!("some nodes")
+        };
+        assert!(scope.lanes.is_empty());
+        scope
+            .nodes
+            .entries()
+            .iter()
+            .map(|(id, ())| id.get())
+            .collect::<Vec<u64>>()
+    };
+    let digest = |byte| Digest([byte; 64]);
+    assert_eq!(told(Edit::Media(Changes::one(digest(1), Some(medium)))), [1, 5, 6]);
+    assert_eq!(told(Edit::States(Changes::one(digest(1), Some(())))), [1, 5, 6]);
+    assert_eq!(told(Edit::States(Changes::one(digest(2), Some(())))), [2]);
+    assert_eq!(told(Edit::States(Changes::one(digest(3), Some(())))), []);
 }

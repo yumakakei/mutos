@@ -294,10 +294,10 @@ impl Keeper {
         (line, words): (usize, Words<'_>),
         told: impl fmt::Display,
         unknown: Unknown,
-    ) -> Result<Option<String>, Fault> {
+    ) -> Result<String, Fault> {
         self.told(level, (line, words), (None, told), Unknown::default())?;
         self.tell(line, &unknown)?;
-        Ok(unknown.into_text())
+        Ok(unknown.text)
     }
 
     /// Tells of attributes that are not known.
@@ -362,6 +362,19 @@ impl Kept {
         }
         let place = (within, written(told)?);
         Ok(self.blocks.contains_key(&place) || self.attributes.contains_key(&place))
+    }
+
+    /// Takes the lines out that are not known in a line of the file itself, each with its end.
+    pub(crate) fn take(&mut self, told: impl fmt::Display) -> Result<String, fmt::Error> {
+        if self.blocks.is_empty() {
+            return Ok(String::new());
+        }
+        let blocks = self.blocks.remove(&(None, written(told)?));
+        let mut text = Page::bare();
+        for (further, line) in blocks.iter().flatten().flatten() {
+            writeln!(text, "{:1$}{line}", "", *further)?;
+        }
+        Ok(text.finish())
     }
 
     fn put(page: &mut Page, depth: usize, lines: Option<&Vec<String>>) -> fmt::Result {

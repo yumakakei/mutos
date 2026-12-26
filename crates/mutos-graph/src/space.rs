@@ -116,7 +116,7 @@ fn number(whole: i64) -> Option<Real> {
 
 impl Space {
     /// A value as one of the space, where it can be meant for one. A file tells a value by its looks alone, as it may be that
-    /// of a node whose kind is not known: a whole number may stand for any other, as people write them, and on and off for
+    /// of a node whose kind is not known: a whole number may stand for any other, as people write them, and on, off and inf for
     /// choices of these names. Any other value stays as it is.
     #[must_use]
     pub fn settle(&self, value: Value) -> Value {
@@ -124,10 +124,15 @@ impl Space {
             (Self::Linear(_) | Self::Logarithmic(_) | Self::Decibels | Self::Angle, Value::Whole(whole)) => {
                 number(whole).map_or(Value::Whole(whole), Value::Number)
             }
-            (Self::Choice(choices), Value::Switch(on)) => {
-                let name = if on { "on" } else { "off" };
+            (Self::Choice(choices), value) => {
+                let name = match &value {
+                    Value::Switch(true) => "on",
+                    Value::Switch(false) => "off",
+                    Value::Number(number) if number.get() == f64::INFINITY => "inf",
+                    _ => return value,
+                };
                 let choice = choices.iter().find(|choice| choice.as_str() == name);
-                choice.cloned().map_or(Value::Switch(on), Value::Choice)
+                choice.cloned().map_or(value, Value::Choice)
             }
             (_, value) => value,
         }
@@ -329,13 +334,19 @@ mod tests {
     #[test]
     fn values_are_settled_by_their_spaces() {
         let four = || Value::Whole(4);
-        let choices = Space::Choice(Arc::new(vec![name("on"), name("auto")]));
+        let choices = Space::Choice(Arc::new(["on", "auto", "inf"].map(name).to_vec()));
         assert_eq!(Space::Decibels.settle(four()), Value::Number(real(4.0)));
         assert_eq!(Space::Whole(Unit::One).settle(four()), four());
         assert_eq!(Space::Switch.settle(Value::Switch(true)), Value::Switch(true));
         assert_eq!(choices.settle(Value::Switch(true)), Value::Choice(name("on")));
+        assert_eq!(
+            choices.settle(Value::Number(real(f64::INFINITY))),
+            Value::Choice(name("inf"))
+        );
         // There is no such choice.
-        assert_eq!(choices.settle(Value::Switch(false)), Value::Switch(false));
+        for other in [Value::Switch(false), Value::Number(real(f64::NEG_INFINITY)), four()] {
+            assert_eq!(choices.settle(other.clone()), other);
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@
 use std::cmp::{max, min};
 use std::collections::TryReserveError;
 
-use mutos_graph::{Id, Sink, Table};
+use mutos_graph::{Constant, Digest, Id, Network, Setting, Sink, Table};
 use mutos_timeline::{Beats, Clip, Content, ControlPoint, Lane, Note, Points, Position, Role, Seconds};
 
 use crate::edit::{Changes, Edit};
@@ -240,6 +240,9 @@ impl Parts {
             }
             Edit::ClipControls(_, _, others) => others.entries().iter().try_for_each(|(other, _)| self.whole(*other)),
             Edit::ClipPoints(_, _, Some(other), _) => self.whole(*other),
+            Edit::Media(media) => self.media(project, |own| media.has(own)),
+            // A plugin has its state among its settings, as others have media there.
+            Edit::States(states) => self.media(project, |own| states.has(own)),
             Edit::Project(..)
             | Edit::Steps(..)
             | Edit::Rows(..)
@@ -248,8 +251,38 @@ impl Parts {
             | Edit::LaneName(..)
             | Edit::Marks(..)
             | Edit::Names(..)
-            | Edit::Places(..) => Ok(()),
+            | Edit::Places(..)
+            | Edit::Work(_) => Ok(()),
         }
+    }
+
+    /// All that uses one of these media.
+    fn media(&mut self, project: &Project, is_one: impl Fn(&Digest) -> bool) -> Result<(), TryReserveError> {
+        self.by(project, |lane| {
+            let Content::Audio(audio) = &lane.content else {
+                return false;
+            };
+            let mut takes = audio.clips.entries().iter().flat_map(|(_, clip)| clip.takes.entries());
+            takes.any(|(_, take)| is_one(&take.medium))
+        })?;
+        let is_set = |constant: &Constant| matches!(constant, Constant::Medium(own) if is_one(own));
+        let mut network = |network: &Network| {
+            let nodes = network.nodes.entries().iter().filter(|(_, node)| {
+                let mut settings = node.settings.entries().iter();
+                settings.any(|(_, setting)| matches!(setting, Setting::Constant(constant) if is_set(constant)))
+            });
+            nodes.map(|(id, _)| *id).try_for_each(|id| self.node(id))
+        };
+        network(&project.graph.network)?;
+        let definitions = project.graph.definitions.entries();
+        definitions
+            .iter()
+            .try_for_each(|(_, definition)| network(&definition.network))?;
+        let mut definitions = definitions.iter().filter(|(_, definition)| {
+            let mut parameters = definition.parameters.entries().iter();
+            parameters.any(|(_, parameter)| is_set(&parameter.default))
+        });
+        definitions.try_for_each(|(id, _)| self.node(*id))
     }
 
     /// A clip with all that it has for other lanes.

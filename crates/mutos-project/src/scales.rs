@@ -229,55 +229,83 @@ impl ScalesFile {
     ///
     /// Where there is no memory for it.
     pub fn write(&self) -> Result<String, fmt::Error> {
+        Writer { kept: &self.kept }.file(&self.scales, &self.steps, &self.rows)
+    }
+}
+
+/// How scales, lists of values and rows are written: with what this version does not know of them.
+pub(crate) struct Writer<'a> {
+    pub(crate) kept: &'a Kept,
+}
+
+impl Writer<'_> {
+    pub(crate) fn file(
+        &self,
+        scales: &Table<Id, Scale>,
+        steps: &Table<Id, Steps>,
+        rows: &Table<Id, Row>,
+    ) -> Result<String, fmt::Error> {
         let mut page = Page::new("scales")?;
         self.kept.head(&mut page)?;
-        for (id, scale) in self.scales.entries() {
-            self.kept.before(&mut page, 0, *id)?;
-            write!(page, "scale #{id}")?;
-            named(&mut page, &scale.name)?;
-            match scale.period {
-                period if period == Real::new(12.0) => Ok(()),
-                Some(period) => write!(page, " period={}", Decimal(period.get())),
-                None => page.write_str(" period=none"),
-            }?;
-            let About { also, source, note } = &scale.about;
-            for (attribute, says) in [("also", also), ("source", source), ("note", note)] {
-                if !says.is_empty() {
-                    write!(page, " {attribute}={}", Quoted(says))?;
-                }
-            }
-            self.kept.end(&mut page, Some(*id), "")?;
-            for (kind, notes) in [("up", &scale.up), ("down", &scale.down)] {
-                for (at, degree) in notes.iter().enumerate() {
-                    write!(page, "  {kind} {}", Decimal(degree.height.get()))?;
-                    let written = degree.written.as_ref();
-                    written.map_or(Ok(()), |written| write!(page, " {}", Above(written)))?;
-                    let name = degree.name.as_ref();
-                    name.map_or(Ok(()), |name| write!(page, " name={}", Quoted(name)))?;
-                    self.kept.whole(&mut page, 1, Some(*id), format_args!("{kind} {at}"))?;
-                }
-            }
-            self.kept.within(&mut page, 1, Some(*id), "")?;
+        for (id, scale) in scales.entries() {
+            self.scale(&mut page, *id, scale)?;
         }
-        for (id, steps) in self.steps.entries() {
-            self.kept.before(&mut page, 0, *id)?;
-            write!(page, "steps #{id} {}", Kind(&steps.space))?;
-            named(&mut page, &steps.name)?;
-            self.kept.end(&mut page, Some(*id), "")?;
-            for (at, value) in steps.values.iter().enumerate() {
-                write!(page, "  value {}", Told(value))?;
-                self.kept.whole(&mut page, 1, Some(*id), format_args!("value {at}"))?;
-            }
-            self.kept.within(&mut page, 1, Some(*id), "")?;
+        for (id, steps) in steps.entries() {
+            self.steps(&mut page, *id, steps)?;
         }
-        for (id, row) in self.rows.entries() {
-            self.kept.before(&mut page, 0, *id)?;
-            write!(page, "row #{id} #{} {}", row.of, Listed(&row.order))?;
-            named(&mut page, &row.name)?;
-            self.kept.whole(&mut page, 0, Some(*id), "")?;
+        for (id, row) in rows.entries() {
+            self.row(&mut page, *id, row)?;
         }
         self.kept.within(&mut page, 0, None, "")?;
         Ok(page.finish())
+    }
+
+    pub(crate) fn scale(&self, page: &mut Page, id: Id, scale: &Scale) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        write!(page, "scale #{id}")?;
+        named(page, &scale.name)?;
+        match scale.period {
+            period if period == Real::new(12.0) => Ok(()),
+            Some(period) => write!(page, " period={}", Decimal(period.get())),
+            None => page.write_str(" period=none"),
+        }?;
+        let About { also, source, note } = &scale.about;
+        for (attribute, says) in [("also", also), ("source", source), ("note", note)] {
+            if !says.is_empty() {
+                write!(page, " {attribute}={}", Quoted(says))?;
+            }
+        }
+        self.kept.end(page, Some(id), "")?;
+        for (kind, notes) in [("up", &scale.up), ("down", &scale.down)] {
+            for (at, degree) in notes.iter().enumerate() {
+                write!(page, "  {kind} {}", Decimal(degree.height.get()))?;
+                let written = degree.written.as_ref();
+                written.map_or(Ok(()), |written| write!(page, " {}", Above(written)))?;
+                let name = degree.name.as_ref();
+                name.map_or(Ok(()), |name| write!(page, " name={}", Quoted(name)))?;
+                self.kept.whole(page, 1, Some(id), format_args!("{kind} {at}"))?;
+            }
+        }
+        self.kept.within(page, 1, Some(id), "")
+    }
+
+    pub(crate) fn steps(&self, page: &mut Page, id: Id, steps: &Steps) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        write!(page, "steps #{id} {}", Kind(&steps.space))?;
+        named(page, &steps.name)?;
+        self.kept.end(page, Some(id), "")?;
+        for (at, value) in steps.values.iter().enumerate() {
+            write!(page, "  value {}", Told(value))?;
+            self.kept.whole(page, 1, Some(id), format_args!("value {at}"))?;
+        }
+        self.kept.within(page, 1, Some(id), "")
+    }
+
+    pub(crate) fn row(&self, page: &mut Page, id: Id, row: &Row) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        write!(page, "row #{id} #{} {}", row.of, Listed(&row.order))?;
+        named(page, &row.name)?;
+        self.kept.whole(page, 0, Some(id), "")
     }
 }
 

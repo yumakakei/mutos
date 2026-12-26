@@ -13,7 +13,7 @@ use std::fmt::{self, Write as _};
 
 use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
-use mutos_timeline::Rational;
+use mutos_timeline::{Medium, Sound};
 
 use crate::kept::{Keeper, Kept, Read, Unknown, attributes, once};
 use crate::reader::{Filling, Reader, Whole};
@@ -159,31 +159,6 @@ impl File {
     }
 }
 
-/// A medium of a project: a sound, a picture, a score, a tuning, or anything else that belongs to it. Its file is named by its
-/// digest.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Medium {
-    /// What it is: `audio`, `image`, or another name.
-    pub kind: Name,
-    /// The format that was found in it, whatever its name said.
-    pub format: Name,
-    /// The name of the file that the user imported.
-    pub name: String,
-    /// How large it is, if it is a sound.
-    pub sound: Option<Sound>,
-}
-
-/// The size of a sound.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sound {
-    /// Its channels.
-    pub channels: u32,
-    /// Its samples in each channel.
-    pub frames: u64,
-    /// Its samples a second.
-    pub rate: Rational,
-}
-
 /// What a project consists of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -249,11 +224,12 @@ impl Place {
                 })?;
                 let sound = match (channels, frames, rate) {
                     (None, None, None) => None,
-                    (Some(channels), Some(frames), Some(rate)) if rate > Rational::ZERO => {
-                        Some(Sound { channels, frames, rate })
-                    }
+                    (Some(channels), Some(frames), Some(rate)) => Some(Sound { channels, frames, rate }),
                     _ => return Err(Fault::Missing.into()),
                 };
+                if sound.is_some_and(|sound: Sound| !sound.is_one()) {
+                    return Err(Fault::Number.into());
+                }
                 let told = format_args!("medium {}", Named(digest));
                 self.keeper.told(0, at, (None, told), unknown)?;
                 let medium = Medium {
@@ -343,37 +319,62 @@ impl Manifest {
     ///
     /// Where there is no memory for it.
     pub fn write(&self) -> Result<String, fmt::Error> {
+        let (next, files, kept) = (self.next, &self.files, &self.kept);
+        Writer { kept }.file(next, files, &self.media, &self.states)
+    }
+}
+
+/// How the manifest is written: with what this version does not know of it.
+pub(crate) struct Writer<'a> {
+    pub(crate) kept: &'a Kept,
+}
+
+impl Writer<'_> {
+    pub(crate) fn file(
+        &self,
+        next: Id,
+        files: &Table<File, Digest>,
+        media: &Table<Digest, Medium>,
+        states: &Table<Digest, ()>,
+    ) -> Result<String, fmt::Error> {
         let mut page = Page::new("project")?;
         self.kept.head(&mut page)?;
-        write!(page, "next #{}", self.next)?;
+        write!(page, "next #{next}")?;
         self.kept.whole(&mut page, 0, None, "next")?;
-        for (file, digest) in self.files.entries() {
+        for (file, digest) in files.entries() {
             write!(page, "file {file} {}", Named(*digest))?;
             self.kept.whole(&mut page, 0, None, format_args!("file {file}"))?;
         }
-        for (digest, medium) in self.media.entries() {
-            let Medium {
-                kind,
-                format,
-                name,
-                sound,
-            } = medium;
-            write!(page, "medium {} {kind}/{format} name={}", Named(*digest), Quoted(name))?;
-            if let Some(Sound { channels, frames, rate }) = sound {
-                write!(page, " channels={channels} frames={frames} rate={}", Fraction(*rate))?;
-            }
-            self.kept
-                .whole(&mut page, 0, None, format_args!("medium {}", Named(*digest)))?;
+        for (digest, medium) in media.entries() {
+            self.medium(&mut page, *digest, medium)?;
         }
-        for (state, ()) in self.states.entries() {
-            write!(page, "state {}", Named(*state))?;
-            self.kept
-                .whole(&mut page, 0, None, format_args!("state {}", Named(*state)))?;
+        for (state, ()) in states.entries() {
+            self.state(&mut page, *state)?;
         }
         self.kept.within(&mut page, 0, None, "")?;
         let digest = Digest(sha512(page.as_str().as_bytes()));
         writeln!(page, "{END}{}", Named(digest))?;
         Ok(page.finish())
+    }
+
+    pub(crate) fn medium(&self, page: &mut Page, digest: Digest, medium: &Medium) -> fmt::Result {
+        let Medium {
+            kind,
+            format,
+            name,
+            sound,
+        } = medium;
+        write!(page, "medium {} {kind}/{format} name={}", Named(digest), Quoted(name))?;
+        // One that does not go on in time would keep the whole project from being read.
+        if let Some(Sound { channels, frames, rate }) = sound.filter(Sound::is_one) {
+            write!(page, " channels={channels} frames={frames} rate={}", Fraction(rate))?;
+        }
+        self.kept.whole(page, 0, None, format_args!("medium {}", Named(digest)))
+    }
+
+    pub(crate) fn state(&self, page: &mut Page, digest: Digest) -> fmt::Result {
+        write!(page, "state {}", Named(digest))?;
+        self.kept.whole(page, 0, None, format_args!("state {}", Named(digest)))
     }
 }
 

@@ -27,6 +27,7 @@ mod control;
 mod curve;
 mod guides;
 mod lanes;
+mod media;
 mod metre;
 mod midi;
 mod nodes;
@@ -46,6 +47,7 @@ pub use control::{ControlFault, ControlPoint, Points, Way};
 pub use curve::{Fault, Shape};
 pub use guides::{Clock, Guide, GuideContent, Role, Rooted, Tempo};
 pub use lanes::{Content, Control, Holder, Lane, Maps, Mark, Part, Problem, Refusal, Timeline};
+pub use media::{Medium, Sound};
 pub use metre::{BarPosition, Group, Metre, MetreMap, MetrePoint};
 pub use midi::Scaling;
 pub use notes::{

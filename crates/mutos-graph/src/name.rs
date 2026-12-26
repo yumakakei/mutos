@@ -54,15 +54,16 @@ impl fmt::Display for Id {
     }
 }
 
-/// The name of a port, a parameter, a kind of node or a choice: letters and digits of ASCII, `-` and `_`, at least one of
-/// them. Edges and files name things by it. What a screen shows of the thing is another text, in the user's language.
+/// The name of a port, a parameter, a kind of node or a choice: letters and digits of ASCII, `-` and `_`, the first of which is
+/// a letter, as what begins otherwise is a number in a file. Edges and files name things by it. What a screen shows of the
+/// thing is another text, in the user's language.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Name(Arc<String>);
 
 /// Why a text is no name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NameError {
-    /// It is empty, or has a character that names do not have.
+    /// It does not begin with a letter, or has a character that names do not have.
     Characters,
     /// There is no memory for it.
     Memory(TryReserveError),
@@ -71,7 +72,9 @@ pub enum NameError {
 impl fmt::Display for NameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Characters => f.write_str("a name has letters and digits of ASCII, - and _, at least one of them"),
+            Self::Characters => {
+                f.write_str("a name has letters and digits of ASCII, - and _, and begins with a letter")
+            }
             Self::Memory(error) => write!(f, "there is no memory for a name: {error}"),
         }
     }
@@ -87,7 +90,7 @@ impl Name {
     /// Where the text is no name, or there is no memory for it.
     pub fn new(text: &str) -> Result<Self, NameError> {
         let belongs = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
-        if text.is_empty() || !text.bytes().all(belongs) {
+        if !text.starts_with(|c: char| c.is_ascii_alphabetic()) || !text.bytes().all(belongs) {
             return Err(NameError::Characters);
         }
         let mut name = String::new();
@@ -154,10 +157,10 @@ mod tests {
 
     #[test]
     fn names_have_plain_characters() {
-        for text in ["in", "low-pass_2", "0", "A"] {
+        for text in ["in", "low-pass_2", "a", "A", "x0"] {
             assert_eq!(Name::new(text).map(|name| name.as_str() == text), Ok(true));
         }
-        for text in ["", " ", "a b", "é", "音", "a\n", "a.b", "a\0"] {
+        for text in ["", " ", "a b", "é", "音", "a\n", "a.b", "a\0", "0", "12dB", "-a", "_a"] {
             assert_eq!(Name::new(text), Err(NameError::Characters), "{text:?}");
         }
     }

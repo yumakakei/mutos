@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
 use mutos_project::folder::{Folder, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
-use mutos_project::{File, Kept, Manifest, Medium, Number};
+use mutos_project::{File, Kept, Manifest, Number, Written};
 use mutos_sys::files::Directory;
+use mutos_timeline::Medium;
 
 mod disk;
 
@@ -55,6 +56,15 @@ struct Project {
 
 fn digest(bytes: &[u8]) -> Digest {
     Digest(sha512(bytes))
+}
+
+/// Texts as the bytes that a file has of them.
+fn bytes(texts: Table<File, String>) -> Table<File, Vec<u8>> {
+    let texts = texts
+        .into_entries()
+        .into_iter()
+        .map(|(file, text)| (file, text.into_bytes()));
+    Table::of(texts.collect()).expect("different files")
 }
 
 impl Project {
@@ -116,6 +126,14 @@ impl Project {
         }
     }
 
+    fn written(&self) -> Written {
+        Written {
+            manifest: self.manifest(),
+            texts: bytes(self.texts()),
+            missing: vec![],
+        }
+    }
+
     fn save<F: Folder>(&self, disk: &mut F, before: Option<&Manifest>) -> Result<Saved<F::Error>, Unsaved<F::Error>> {
         self.save_over(disk, before, &[])
     }
@@ -133,7 +151,7 @@ impl Project {
             .map(|bytes| (digest(bytes), bytes.as_slice()))
             .collect();
         let last = before.map_or(Last::Nothing, Last::Manifest);
-        save(disk, last, &self.manifest(), &self.texts(), &others, over)
+        save(disk, last, &self.written(), &others, over)
     }
 
     /// Whether a disk has this project, whole.
@@ -597,7 +615,7 @@ fn without_its_manifest_a_project_is_found_by_the_one_before() {
     // What is saved then is whole again.
     let third = projects().swap_remove(2);
     let last = Last::Broken(&read.manifest);
-    let saved = save(&mut disk, last, &third.manifest(), &third.texts(), &[], &[]);
+    let saved = save(&mut disk, last, &third.written(), &[], &[]);
     assert!(matches!(saved, Err(Unsaved::Changed(_))));
 }
 
@@ -694,8 +712,10 @@ fn a_text_that_is_not_what_the_manifest_tells_is_not_written() {
             let saved = save(
                 &mut disk,
                 Last::Manifest(&manifest),
-                &now,
-                &unfit.texts(),
+                &Written {
+                    manifest: now.clone(),
+                    ..unfit.written()
+                },
                 &[],
                 over.as_slice(),
             );
@@ -713,7 +733,12 @@ fn a_text_that_is_not_what_the_manifest_tells_is_not_written() {
     disk.remove("canvas.txt").expect("no failure");
     let mut without = second.clone();
     without.texts.remove("canvas");
-    let saved = save(&mut disk, Last::Manifest(&manifest), &now, &without.texts(), &[], &[]);
+    let without = Written {
+        manifest: now.clone(),
+        missing: vec![File::Canvas],
+        ..without.written()
+    };
+    let saved = save(&mut disk, Last::Manifest(&manifest), &without, &[], &[]);
     assert_eq!(saved, Ok(Saved::Whole));
     let read = opened(&disk).expect("a project");
     assert_eq!(
@@ -886,20 +911,12 @@ fn a_manifest_that_someone_changes_is_asked_about() {
         .expect("no failure");
     let files = third_party.files();
     let broken = Last::Broken(&read.manifest);
-    let saved = save(
-        &mut third_party,
-        broken,
-        &third.manifest(),
-        &third.texts(),
-        &[],
-        &changed,
-    );
+    let saved = save(&mut third_party, broken, &third.written(), &[], &changed);
     assert_eq!((saved, third_party.files()), (Err(Unsaved::Another), files));
     let saved = save(
         &mut other,
         Last::Broken(&read.manifest),
-        &third.manifest(),
-        &third.texts(),
+        &third.written(),
         &[],
         &changed,
     );
@@ -910,8 +927,7 @@ fn a_manifest_that_someone_changes_is_asked_about() {
     let saved = save(
         &mut other,
         Last::Broken(&first.manifest()),
-        &third.manifest(),
-        &third.texts(),
+        &third.written(),
         &[],
         &changed,
     );

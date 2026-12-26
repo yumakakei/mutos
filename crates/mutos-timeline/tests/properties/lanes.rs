@@ -81,7 +81,8 @@ impl Input<'_> {
     }
 
     fn space(&mut self) -> Space {
-        let choices = || Space::Choice(Arc::new(vec![name("low"), name("high")]));
+        // Some of these have a meaning of their own where the space is not known.
+        let choices = || Space::Choice(Arc::new(["low", "high", "on", "inf"].map(name).to_vec()));
         self.one(&[
             Space::Linear(Unit::One),
             Space::Logarithmic(Unit::Hertz),
@@ -107,7 +108,10 @@ impl Input<'_> {
             Space::Orientation => Value::Orientation([self.real(), self.real(), self.real(), self.real()]),
             Space::Whole(_) => Value::Whole(i64::from_le_bytes(self.take())),
             Space::Switch => Value::Switch(self.byte() < 128),
-            Space::Choice(_) => Value::Choice(self.one(&[if other { "none" } else { "low" }, "high"].map(name))),
+            Space::Choice(_) => {
+                let low = if other { "none" } else { "low" };
+                Value::Choice(self.one(&[low, "high", "on", "inf"].map(name)))
+            }
             _ => Value::Number(self.real()),
         }
     }

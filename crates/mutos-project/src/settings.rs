@@ -101,15 +101,31 @@ impl SettingsFile {
     ///
     /// Where there is no memory for it.
     pub fn write(&self) -> Result<String, fmt::Error> {
+        Writer { kept: &self.kept }.file(&self.settings)
+    }
+}
+
+/// How the settings of a project are written: with what this version does not know of them.
+pub(crate) struct Writer<'a> {
+    pub(crate) kept: &'a Kept,
+}
+
+impl Writer<'_> {
+    pub(crate) fn file(&self, settings: &Table<Name, Constant>) -> Result<String, fmt::Error> {
         let mut page = Page::new("settings")?;
         self.kept.head(&mut page)?;
-        for (name, constant) in self.settings.entries() {
-            write!(page, "set {name} {}", Fixed(constant))?;
-            self.kept.end(&mut page, None, format_args!("set {name}"))?;
-            Below(constant, &self.kept, None, format_args!("set {name}")).write(&mut page, 1)?;
-            self.kept.within(&mut page, 1, None, format_args!("set {name}"))?;
+        for (name, constant) in settings.entries() {
+            self.setting(&mut page, name, constant)?;
         }
         self.kept.within(&mut page, 0, None, "")?;
         Ok(page.finish())
+    }
+
+    pub(crate) fn setting(&self, page: &mut Page, name: &Name, constant: &Constant) -> fmt::Result {
+        let told = format_args!("set {name}");
+        write!(page, "set {name} {}", Fixed(constant))?;
+        self.kept.end(page, None, told)?;
+        Below(constant, self.kept, None, told).write(page, 1)?;
+        self.kept.within(page, 1, None, told)
     }
 }

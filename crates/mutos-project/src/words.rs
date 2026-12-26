@@ -48,6 +48,8 @@ pub enum Fault {
     Place,
     /// It tells a second time what has been told.
     Twice,
+    /// It is that of another lane than the name of the file tells.
+    Lane,
     /// It is the last one, and its digest is not that of all before it.
     Digest,
     /// There is no memory for it.
@@ -66,6 +68,7 @@ impl fmt::Display for Fault {
             Self::Text => "a text does not end, or has something that texts do not have",
             Self::Place => "the line belongs to something that does not stand above it",
             Self::Twice => "this has been told before",
+            Self::Lane => "the lane is another one than the name of the file tells",
             Self::Digest => "the file is not whole, or was not changed by MUTOS",
             Self::Memory => "there is no memory for it",
         })
@@ -178,14 +181,18 @@ pub(crate) struct Words<'a> {
     indent: usize,
 }
 
-const BLANKS: [char; 2] = [' ', '\t'];
+/// What stands between words. Some editors end a line by a carriage return before the line feed.
+pub(crate) const BLANKS: [char; 3] = [' ', '\t', '\r'];
+
+const fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r')
+}
 
 impl<'a> Words<'a> {
     pub(crate) fn new(line: &'a str) -> Self {
         let own = line.trim_start_matches(BLANKS);
         let indent = line.len() - own.len();
-        // Some editors end a line by a carriage return before the line feed.
-        let line = own.trim_end_matches([' ', '\t', '\r']);
+        let line = own.trim_end_matches(BLANKS);
         Self {
             line,
             rest: line,
@@ -215,12 +222,12 @@ impl<'a> Words<'a> {
         }
         // All that counts here are characters of one byte, and no byte of a longer one is one of these.
         let bytes = self.rest.as_bytes();
-        let plain = bytes.iter().position(|byte| matches!(byte, b' ' | b'\t' | b'"'));
+        let plain = bytes.iter().position(|byte| is_blank(*byte) || *byte == b'"');
         let mut end = plain.unwrap_or(bytes.len());
         if bytes.get(end) == Some(&b'"') {
             let (mut quoted, mut escaped) = (false, false);
             let within = bytes[end..].iter().position(|byte| {
-                let ends = !quoted && matches!(byte, b' ' | b'\t');
+                let ends = !quoted && is_blank(*byte);
                 quoted ^= *byte == b'"' && !escaped;
                 escaped = quoted && *byte == b'\\' && !escaped;
                 ends
@@ -388,6 +395,11 @@ impl Page {
         Ok(page)
     }
 
+    /// One of a few lines, which has none.
+    pub(crate) const fn bare() -> Self {
+        Self(String::new())
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -403,7 +415,7 @@ impl Page {
 ///
 /// Where there is no memory for it.
 pub(crate) fn written(told: impl fmt::Display) -> Result<String, fmt::Error> {
-    let mut page = Page(String::new());
+    let mut page = Page::bare();
     fmt::Write::write_fmt(&mut page, format_args!("{told}"))?;
     Ok(page.0)
 }
@@ -486,6 +498,17 @@ mod tests {
             Ok(Some(("name", "\"a \\\" b\"", "name=\"a \\\" b\"")))
         );
         assert_eq!((words.attribute(), words.end()), (Ok(None), Ok(())));
+        let mut words = Words::new("a\r\rx=\"\r\"\r y=1\r\r");
+        assert_eq!((words.next(), words.next()), (Ok("a"), Err(Fault::Missing)));
+        let pairs = [words.attribute(), words.attribute(), words.attribute()];
+        assert_eq!(
+            pairs,
+            [
+                Ok(Some(("x", "\"\r\"", "x=\"\r\""))),
+                Ok(Some(("y", "1", "y=1"))),
+                Ok(None)
+            ]
+        );
         assert_eq!(Words::new("a \"b").end(), Err(Fault::Surplus));
         assert_eq!(Words::new("\"b").next(), Err(Fault::Text));
         assert_eq!(Words::new("a=1 b").attribute().map(|_| ()), Ok(()));

@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod canvas;
+mod document;
 pub mod folder;
 mod graph;
 mod guides;
@@ -32,13 +33,14 @@ mod values;
 mod words;
 
 pub use canvas::CanvasFile;
+pub use document::{Document, Found, Unread, Written};
 pub use graph::GraphFile;
 pub use guides::GuidesFile;
 pub use kept::{Kept, Notice, Read};
 pub use lane::LaneFile;
 pub use library::{Group, LIBRARY};
-pub use manifest::{File, Manifest, Medium, Number, Path, Sound};
-pub use meta::{Entry, MetaFile, Moment};
+pub use manifest::{File, Manifest, Number, Path};
+pub use meta::MetaFile;
 pub use scales::ScalesFile;
 pub use settings::SettingsFile;
 pub use words::{Fault, Numbering, Wrong};

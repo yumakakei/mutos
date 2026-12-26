@@ -80,7 +80,7 @@ impl Pair for Join {
 }
 
 impl<K: Ord, V> Changes<K, V> {
-    fn has(&self, key: &K) -> bool {
+    pub(crate) fn has(&self, key: &K) -> bool {
         self.0.binary_search_by(|(own, _)| own.cmp(key)).is_ok()
     }
 }
@@ -132,10 +132,12 @@ impl Edit {
             (Self::Names(own), Self::Names(its)) => pair.changes(own, its),
             (Self::Places(own), Self::Places(its)) => pair.changes(own, its),
             (Self::Project(own), Self::Project(its)) => pair.changes(own, its),
+            (Self::Media(own), Self::Media(its)) => pair.changes(own, its),
+            (Self::States(own), Self::States(its)) => pair.changes(own, its),
             (Self::NodeRows(a, b, _), Self::NodeRows(x, y, _)) => return (a, b) == (x, y),
             (Self::Frame(a, b, _), Self::Frame(x, y, _)) => return (a, b) == (x, y),
             (Self::LaneName(a, ..), Self::LaneName(x, ..)) => return a == x,
-            (Self::Order(_), Self::Order(_)) => {}
+            (Self::Order(_), Self::Order(_)) | (Self::Work(_), Self::Work(_)) => {}
             _ => return false,
         }
         true

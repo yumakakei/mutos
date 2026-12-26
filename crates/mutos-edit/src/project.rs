@@ -11,12 +11,15 @@
 use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
 
-use mutos_graph::{Constant, Constants, Graph, Id, Interface, Kind, Kinds, Name, Node, Real, Table};
-use mutos_timeline::{Lane, Part, Timeline};
+use mutos_graph::{
+    Constant, Constants, Digest, Graph, Id, Interface, Kind, Kinds, Name, Network, Node, Real, Sink, Source, Table,
+};
+use mutos_timeline::{Lane, Medium, Part, Timeline};
 
 use crate::edit::Edit;
 use crate::numbers::{Numbers, Space};
 use crate::scope::Scope;
+use crate::work::Work;
 
 /// What edits change of a project.
 #[derive(Debug, PartialEq)]
@@ -31,6 +34,12 @@ pub struct Project {
     pub places: Table<Id, [Real; 2]>,
     /// The settings of the project.
     pub settings: Table<Name, Constant>,
+    /// The media that it has, by the digests of their files. One may be there that nothing uses.
+    pub media: Table<Digest, Medium>,
+    /// The states of plugins that it has, by theirs.
+    pub states: Table<Digest, ()>,
+    /// What is told of the work.
+    pub work: Work,
     /// The number that the next thing gets. None that has been given is given again, whatever is undone or deleted.
     pub next: Id,
 }
@@ -43,6 +52,9 @@ impl Default for Project {
             names: Table::EMPTY,
             places: Table::EMPTY,
             settings: Table::EMPTY,
+            media: Table::EMPTY,
+            states: Table::EMPTY,
+            work: Work::default(),
             next: Id::FIRST,
         }
     }
@@ -57,6 +69,16 @@ pub enum Refused {
     Sort(Id),
     /// Something new has a number that has been given before, or one step gives it twice.
     Number(Id),
+    /// It would leave a name for something of this number that the graph does not have, or one that says nothing.
+    Name(Id),
+    /// The node of this number would have the name of a kind that is none, but that of a lane or a subgraph.
+    Kind(Id),
+    /// An edge would come from an input of this name of the uppermost network, or lead to such an output. That has no ports.
+    Port(Name),
+    /// The medium of this digest would be a sound that does not go on in time.
+    Medium(Digest),
+    /// What would stand at this place of what is told of the work has the name that the moment has at which it was begun.
+    Entry(usize),
     /// It would leave something wrong.
     Problems(Vec<Problem>),
     /// There is no memory for it.
@@ -82,6 +104,11 @@ impl fmt::Display for Refused {
             Self::Nothing(id) => write!(f, "there is no {id} any more"),
             Self::Sort(id) => write!(f, "the lane {id} is of another sort"),
             Self::Number(id) => write!(f, "the number {id} has been given before"),
+            Self::Name(id) => write!(f, "the name of {id} says nothing, or there is no {id}"),
+            Self::Kind(id) => write!(f, "the kind of the node {id} is that of a lane or a subgraph"),
+            Self::Port(name) => write!(f, "the uppermost network has no port {name}"),
+            Self::Medium(own) => write!(f, "the sound {own:?} does not go on in time"),
+            Self::Entry(at) => write!(f, "what is told of the work at {at} has the name of something else"),
             Self::Problems(problems) => write!(f, "{} things would be wrong", problems.len()),
             Self::Memory => write!(f, "there is no memory for it"),
         }
@@ -298,7 +325,77 @@ impl Project {
             is_lane && self.timeline.lanes.get(id).is_some()
         };
         let both = given[0].intersection(&given[1]).find(|id| !is_pair(id));
-        both.map_or(Ok(next), |id| Err((edits.len(), Refused::Number(*id))))
+        let made = both.map_or(Ok(()), |id| Err(Refused::Number(*id)));
+        let made = made.and_then(|()| self.check_telling(edits));
+        made.map_or_else(|refused| Err((edits.len(), refused)), |()| Ok(next))
+    }
+
+    /// Looks whether the files can tell what edits have made. They cannot have any of this, whoever writes them by hand, so that
+    /// it is refused even where something is wrong with the project.
+    fn check_telling(&self, edits: &[Edit]) -> Result<(), Refused> {
+        for edit in edits {
+            match edit {
+                Edit::Nodes(of, nodes) => {
+                    let network = match of {
+                        Some(id) => self.graph.definitions.get(id).map(|definition| &definition.network),
+                        None => Some(&self.graph.network),
+                    };
+                    let mut changed = nodes.entries().iter().map(|(id, _)| id);
+                    let wrong = changed.find(|id| network.and_then(|own| own.nodes.get(id)).is_some_and(is_misnamed));
+                    if let Some(id) = wrong {
+                        return Err(Refused::Kind(*id));
+                    }
+                }
+                Edit::Definitions(definitions) => {
+                    let changed = definitions
+                        .entries()
+                        .iter()
+                        .filter_map(|(id, _)| self.graph.definitions.get(id));
+                    let mut nodes = changed.flat_map(|definition| definition.network.nodes.entries());
+                    if let Some((id, _)) = nodes.find(|(_, node)| is_misnamed(node)) {
+                        return Err(Refused::Kind(*id));
+                    }
+                }
+                Edit::Edges(None, edges) => {
+                    let Network { edges: own, .. } = &self.graph.network;
+                    for (sink, _) in edges.entries() {
+                        match (sink, own.get(sink)) {
+                            (Sink::Output(name), Some(_)) | (_, Some(Source::Input(name))) => {
+                                return Err(Refused::Port(name.clone()));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Edit::Media(media) => {
+                    let sound = |own| self.media.get(own).and_then(|medium| medium.sound);
+                    let mut changed = media.entries().iter().map(|(own, _)| own);
+                    if let Some(own) = changed.find(|own| sound(own).is_some_and(|sound| !sound.is_one())) {
+                        return Err(Refused::Medium(*own));
+                    }
+                }
+                Edit::Work(_) => {
+                    if let Some(at) = self.work.entries.iter().position(|entry| !entry.is_one()) {
+                        return Err(Refused::Entry(at));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A name stands with the thing that has it.
+        let can_part = |edit: &Edit| {
+            matches!(
+                edit,
+                Edit::Names(_) | Edit::Nodes(..) | Edit::NodeRows(..) | Edit::Definitions(_)
+            )
+        };
+        if self.names.is_empty() || !edits.iter().any(can_part) {
+            return Ok(());
+        }
+        let things = Numbers::of_graph(&self.graph)?;
+        let mut names = self.names.entries().iter();
+        let lost = names.find(|(id, name)| name.is_empty() || things.binary_search(id).is_err());
+        lost.map_or(Ok(()), |(id, _)| Err(Refused::Name(*id)))
     }
 
     /// Takes edits back that have been made, the last one first.
@@ -317,6 +414,11 @@ impl Project {
             debug_assert!(made.is_ok(), "{made:?}");
         }
     }
+}
+
+/// Whether the kind of a node has a name that stands for something else in a file.
+fn is_misnamed(node: &Node) -> bool {
+    matches!(&node.kind, Kind::BuiltIn(name) if ["lane", "subgraph"].contains(&name.as_str()))
 }
 
 fn refused<T>(problems: Vec<T>, each: fn(T) -> Problem) -> Refused {

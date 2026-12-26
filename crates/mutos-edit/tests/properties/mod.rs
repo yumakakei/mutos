@@ -15,14 +15,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
-use mutos_edit::{Changes, Edit, Extent, Frame, History, Parts, Project, Refused, Scope, Step};
+use mutos_edit::{Changes, Edit, Entry, Extent, Frame, History, Moment, Parts, Project, Refused, Scope, Step};
 use mutos_graph::{
-    Constant, Definition, Entrance, Graph, Id, Kind, Name, Network, Node, Output, Parameter, Real, Setting, Sink, Slot,
-    Source, Table, Unit, Value,
+    Constant, Definition, Digest, Entrance, Graph, Id, Kind, Name, Network, Node, Output, Parameter, Real, Setting,
+    Sink, Slot, Source, Table, Unit, Value,
 };
 use mutos_timeline::{
-    Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Guide, Lane, Layer, Mark, Note, Points, Role, Row,
-    Scale, Seconds, Statement, Steps, Take, Timeline,
+    Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Guide, Lane, Layer, Mark, Medium, Note, Points, Role,
+    Row, Scale, Seconds, Sound, Statement, Steps, Take, Timeline,
 };
 
 #[path = "../../../mutos-graph/tests/properties/mod.rs"]
@@ -62,6 +62,9 @@ pub fn copy(project: &Project) -> Project {
         names: project.names.clone(),
         places: project.places.clone(),
         settings: project.settings.clone(),
+        media: project.media.clone(),
+        states: project.states.clone(),
+        work: project.work.clone(),
         next: project.next,
     }
 }
@@ -69,9 +72,9 @@ pub fn copy(project: &Project) -> Project {
 /// Edits of one entry.
 mod one {
     use super::{
-        Beats, Changes, ChannelControl, Choice, Clip, Constant, ControlPoint, Definition, Edit, Entrance, Guide, Id,
-        Lane, Layer, Mark, Name, Node, Note, Output, Parameter, Points, Real, Role, Row, Scale, Seconds, Setting, Sink,
-        Slot, Source, Statement, Steps, Take,
+        Beats, Changes, ChannelControl, Choice, Clip, Constant, ControlPoint, Definition, Digest, Edit, Entrance,
+        Guide, Id, Lane, Layer, Mark, Medium, Name, Node, Note, Output, Parameter, Points, Real, Role, Row, Scale,
+        Seconds, Setting, Sink, Slot, Source, Statement, Steps, Take,
     };
 
     macro_rules! one {
@@ -113,6 +116,8 @@ mod one {
         called Names(; Id, String),
         place Places(; Id, [Real; 2]),
         set Project(; Name, Constant),
+        medium Media(; Digest, Medium),
+        state States(; Digest, ()),
     }
 
     pub const fn node_rows(of: Option<Id>, node: Id, rows: Vec<Id>) -> Edit {
@@ -170,6 +175,12 @@ fn put(project: &mut Project, edit: &Edit) -> bool {
         Edit::Names(names) => set(Some(&mut project.names), names, Clone::clone),
         Edit::Places(places) => set(Some(&mut project.places), places, Clone::clone),
         Edit::Project(settings) => set(Some(&mut project.settings), settings, Clone::clone),
+        Edit::Media(media) => set(Some(&mut project.media), media, Clone::clone),
+        Edit::States(states) => set(Some(&mut project.states), states, Clone::clone),
+        Edit::Work(work) => {
+            project.work = work.clone();
+            true
+        }
         Edit::Definitions(definitions) => {
             let table = &mut project.graph.definitions;
             set(Some(table), definitions, copy_of_definition)
@@ -330,6 +341,27 @@ fn counted(numbers: &[Id]) -> BTreeMap<Id, usize> {
     })
 }
 
+/// Whether the files can tell it: names only of what there is, and nothing that means something else there.
+fn can_be_told(project: &Project) -> bool {
+    let [graph, _] = numbers(project);
+    let has_names = |(id, name): &(Id, String)| !name.is_empty() && graph.contains(id);
+    let goes_on = |medium: &Medium| medium.sound.is_none_or(|sound| sound.rate > 0.into());
+    let mut work = project.work.entries.iter();
+    let definitions = project.graph.definitions.entries().iter();
+    let networks = definitions.map(|(_, definition)| &definition.network);
+    let mut nodes = networks
+        .chain([&project.graph.network])
+        .flat_map(|network| network.nodes.entries());
+    let is_other = |kind: &Kind| matches!(kind, Kind::BuiltIn(name) if ["lane", "subgraph"].contains(&name.as_str()));
+    let mut edges = project.graph.network.edges.entries().iter();
+    let is_own = |(sink, source): &(Sink, Source)| matches!((sink, source), (Sink::Node(..), Source::Node(..)));
+    project.names.entries().iter().all(has_names)
+        && nodes.all(|(_, node)| !is_other(&node.kind))
+        && edges.all(is_own)
+        && project.media.entries().iter().all(|(_, medium)| goes_on(medium))
+        && work.all(|entry| entry.name.as_str() != "created")
+}
+
 /// What a step should come to: the project with its edits, or none where one cannot be made, or something is wrong then that
 /// was right before.
 fn plainly(before: &Project, edits: &[Edit]) -> Option<Project> {
@@ -364,7 +396,7 @@ fn plainly(before: &Project, edits: &[Edit]) -> Option<Project> {
         node.is_some_and(|node| node.kind == Kind::Lane) && project.timeline.lanes.get(id).is_some()
     };
     let is_twice = |id: &Id| *id >= before.next && timeline.contains_key(id) && !is_pair(id);
-    if graph.keys().any(is_twice) {
+    if graph.keys().any(is_twice) || !can_be_told(&project) {
         return None;
     }
     let is_right = |project: &Project| project.check(&TestKinds).is_ok();
@@ -373,7 +405,7 @@ fn plainly(before: &Project, edits: &[Edit]) -> Option<Project> {
 
 /// Whether two things are the same. A handle of a curve may stand nowhere where someone has written so, and nowhere is not the
 /// same as itself, but is told alike.
-fn is_same<T: PartialEq + Debug>(one: &T, other: &T) -> bool {
+pub fn is_same<T: PartialEq + Debug>(one: &T, other: &T) -> bool {
     one == other || format!("{one:?}") == format!("{other:?}")
 }
 
@@ -433,6 +465,45 @@ pub fn is_told(old: &Project, new: &Project, scope: &Scope) {
         );
     }
     nodes_are_told(old, new, scope);
+    media_are_told(old, new, scope);
+}
+
+/// Whatever has a medium or a state among what it uses that comes, goes or is another one.
+fn media_are_told(old: &Project, new: &Project, scope: &Parts) {
+    let mut changed = differing(&old.media, &new.media);
+    changed.extend(differing(&old.states, &new.states));
+    let is_one = |constant: &Constant| matches!(constant, Constant::Medium(own) if changed.contains(own));
+    for project in [old, new] {
+        for (id, lane) in project.timeline.lanes.entries() {
+            let Content::Audio(audio) = &lane.content else { continue };
+            let mut takes = audio.clips.entries().iter().flat_map(|(_, clip)| clip.takes.entries());
+            let has_one = takes.any(|(_, take)| changed.contains(&take.medium));
+            assert!(
+                !has_one || scope.lanes.get(id) == Some(&None),
+                "the lane {id} in {scope:?}"
+            );
+        }
+        let definitions = project.graph.definitions.entries().iter();
+        let networks = definitions
+            .clone()
+            .map(|(id, definition)| (Some(*id), &definition.network));
+        for (of, network) in networks.chain([(None, &project.graph.network)]) {
+            for (id, node) in network.nodes.entries() {
+                let mut settings = node.settings.entries().iter();
+                let has_one = settings.any(|(_, own)| matches!(own, Setting::Constant(own) if is_one(own)));
+                let is_told = scope.nodes.get(id).is_some() || of.is_some_and(|of| scope.nodes.get(&of).is_some());
+                assert!(!has_one || is_told, "the node {id} in {scope:?}");
+            }
+        }
+        for (id, definition) in definitions {
+            let mut parameters = definition.parameters.entries().iter();
+            let has_one = parameters.any(|(_, parameter)| is_one(&parameter.default));
+            assert!(
+                !has_one || scope.nodes.get(id).is_some(),
+                "the definition {id} in {scope:?}"
+            );
+        }
+    }
 }
 
 fn lanes_are_told(old: &Project, new: &Project, scope: &Parts) {
@@ -814,6 +885,69 @@ impl Material {
     }
 }
 
+/// The digests of all that takes and settings of a project have.
+fn used(project: &Project) -> Vec<Digest> {
+    let clips = project
+        .timeline
+        .lanes
+        .entries()
+        .iter()
+        .filter_map(|(_, lane)| match &lane.content {
+            Content::Audio(audio) => Some(audio.clips.entries().iter().flat_map(|(_, clip)| clip.takes.entries())),
+            _ => None,
+        });
+    let definitions = project.graph.definitions.entries().iter();
+    let networks = definitions.map(|(_, definition)| &definition.network);
+    let nodes = networks
+        .chain([&project.graph.network])
+        .flat_map(|network| network.nodes.entries());
+    let settings = nodes.flat_map(|(_, node)| node.settings.entries());
+    let settings = settings.filter_map(|(_, setting)| match setting {
+        Setting::Constant(Constant::Medium(own)) => Some(*own),
+        _ => None,
+    });
+    clips.flatten().map(|(_, take)| take.medium).chain(settings).collect()
+}
+
+impl Material {
+    fn of(bytes: &[u8]) -> Self {
+        let (graph, timeline) = bytes.split_at(bytes.len() / 4);
+        let mut timeline = timeline.to_vec();
+        timeline.insert(0, 4);
+        Self {
+            timeline: timelines::lanes::made_of(&timeline).unwrap_or_default(),
+            graph: graphs::made_of(graph),
+        }
+    }
+}
+
+/// Someone who does whatever some bytes tell.
+pub struct Hand<'a> {
+    draw: Draw<'a>,
+    material: Material,
+}
+
+impl<'a> Hand<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        let (own, rest) = bytes.split_at(bytes.len() / 2);
+        let material = Material::of(rest);
+        Self {
+            draw: Draw(own),
+            material,
+        }
+    }
+
+    /// Which of so many things comes next; none when all is done.
+    pub fn next(&mut self, limit: usize) -> Option<usize> {
+        (!self.draw.0.is_empty()).then(|| self.draw.below(limit))
+    }
+
+    /// What is done next to a project, which may be nothing.
+    pub fn step(&mut self, project: &Project) -> Vec<Edit> {
+        self.draw.step(project, &self.material)
+    }
+}
+
 /// The lanes that hold something of one sort.
 fn lanes_of(project: &Project, is_one: impl Fn(&Content) -> bool) -> Vec<Id> {
     let lanes = project.timeline.lanes.entries().iter();
@@ -830,6 +964,26 @@ fn ids<V>(table: &Table<Id, V>) -> Vec<Id> {
 impl Draw<'_> {
     /// Something that a user might do, or that no one would.
     fn step(&mut self, project: &Project, material: &Material) -> Vec<Edit> {
+        let mut edits = self.some(project, material);
+        if project.names.is_empty() {
+            return edits;
+        }
+        // What goes takes its name with it, but where that is forgotten.
+        let mut after = copy(project);
+        if !edits.iter().all(|edit| put(&mut after, edit)) {
+            return edits;
+        }
+        let [graph, _] = numbers(&after);
+        let lost = after.names.entries().iter().filter(|(id, _)| !graph.contains(id));
+        for (id, _) in lost {
+            if self.below(4) < 3 {
+                edits.push(one::called(*id, None));
+            }
+        }
+        edits
+    }
+
+    fn some(&mut self, project: &Project, material: &Material) -> Vec<Edit> {
         let shift = Shift(project.next.get() - 1);
         let mut next = project.next.get();
         // What is in lanes is changed most often, as it is by users.
@@ -851,12 +1005,18 @@ impl Draw<'_> {
                 }
                 vec![Edit::Order(order)]
             }
+            13 if self.below(2) == 0 => self.of_the_work(project),
             13 => {
                 let id = self.one(ids(&project.graph.network.nodes)).unwrap_or(Id::FIRST);
+                let [things, _] = numbers(project);
+                let thing = self.one(things).unwrap_or(id);
                 let number = |x| Real::new(x).expect("a number");
                 let name = Name::new(["rate", "block"][self.below(2)]).expect("a name");
                 vec![
-                    one::called(id, [None, Some("a".to_owned())][self.below(2)].clone()),
+                    one::called(
+                        thing,
+                        [None, Some("a"), Some("「歌」 \"b\""), Some("")][self.below(4)].map(str::to_owned),
+                    ),
                     one::place(id, Some([number(1.0), number(2.0)])),
                     one::set(name, Some(Constant::Value(Value::Whole(48_000)))),
                 ]
@@ -883,6 +1043,46 @@ impl Draw<'_> {
                 vec![one::mark(lane, self.fresh(&mut next), mark)]
             }
         }
+    }
+
+    /// A medium or a state comes, goes or is another one, or something else is told of the work.
+    fn of_the_work(&mut self, project: &Project) -> Vec<Edit> {
+        let name = |text| Name::new(text).expect("a name");
+        let which = self.below(8);
+        if which < 6 {
+            let used = self.one(used(project)).unwrap_or(Digest([7; 64]));
+            let own = [used, Digest([u8::try_from(self.below(4)).unwrap_or(0); 64])][self.below(2)];
+            if which > 3 {
+                return vec![one::state(own, [Some(()), None][self.below(2)])];
+            }
+            let sound = Sound {
+                channels: 2,
+                frames: u64::MAX,
+                rate: [48_000, 44_100, 44_100, 0][self.below(4)].into(),
+            };
+            let medium = Medium {
+                kind: name("audio"),
+                format: name(["wav", "flac"][self.below(2)]),
+                name: ["ピアノ.wav", "a \"b\"", ""][self.below(3)].to_owned(),
+                sound: [Some(sound), None][self.below(2)],
+            };
+            return vec![one::medium(own, [Some(medium), None][self.below(2)].clone())];
+        }
+        let mut work = project.work.clone();
+        if which == 6 || work.entries.is_empty() {
+            let kind = ["title", "author", "text", "x-mood", "created"][self.below(5)];
+            let mut entry = Entry::new(name(kind), ["夕立", "", "a\nb"][self.below(3)].to_owned());
+            entry.role = [None, Some("composer")][self.below(2)].map(str::to_owned);
+            entry.language = [None, Some("ja")][self.below(2)].map(name);
+            let at = self.below(work.entries.len() + 1);
+            work.entries.insert(at, entry);
+        } else {
+            let at = self.below(work.entries.len());
+            work.entries.remove(at);
+            let seconds = i64::try_from(self.below(256)).unwrap_or(0) * 100_000_000;
+            work.created = Moment::new(seconds).filter(|_| seconds > 0);
+        }
+        vec![Edit::Work(work)]
     }
 
     /// A lane goes, with its node, all edges from there, and its place in the order; or something of that is forgotten.
@@ -1232,7 +1432,12 @@ impl Draw<'_> {
         match self.below(9) {
             0 | 1 => {
                 let id = self.fresh(next);
-                vec![one::node(of, id, drawn)]
+                let mut node = drawn;
+                if let Some(node) = node.as_mut().filter(|_| self.below(32) == 31) {
+                    let name = ["lane", "subgraph"][self.below(2)];
+                    node.kind = Kind::BuiltIn(Name::new(name).expect("a name"));
+                }
+                vec![one::node(of, id, node)]
             }
             2 => {
                 let into = edges.iter().filter(|(sink, source)| {
@@ -1260,8 +1465,16 @@ impl Draw<'_> {
                 .one(edges)
                 .map_or(vec![], |(sink, _)| vec![one::edge(of, sink, None)]),
             6 => {
-                // Another source for a sink, or the same one for another node.
-                let (Some((sink, _)), Some((_, source))) = (self.one(edges.clone()), self.one(edges)) else {
+                // Another source for a sink, or the same one for another node. Or an edge of another network.
+                let others = definitions
+                    .iter()
+                    .flat_map(|(_, definition)| definition.network.edges.entries().to_vec());
+                let others = if self.below(4) == 3 {
+                    others.collect()
+                } else {
+                    edges.clone()
+                };
+                let (Some((sink, _)), Some((_, source))) = (self.one(edges), self.one(others)) else {
                     return vec![];
                 };
                 vec![one::edge(of, sink, Some(source))]
@@ -1297,7 +1510,7 @@ impl Draw<'_> {
 }
 
 /// A lane of each sort, and something in each.
-fn beginning() -> Vec<Edit> {
+pub fn beginning() -> Vec<Edit> {
     use mutos_graph::{Digest, Layout, Space};
     use mutos_timeline::{Audio, ChannelController, Control, Fade, Notes, Pitch, Position, Way};
     let id = |number| Id::new(number).expect("a number");
@@ -1418,17 +1631,25 @@ fn kind(edit: &Edit) -> String {
     format!("{name}{}", if goes { " goes" } else { "" })
 }
 
+/// A project in whose files someone changes something, however wrong that is, and which is read anew; none where no file can
+/// tell that.
+fn by_hand(project: &Project, edits: &[Edit]) -> Option<Project> {
+    let mut changed = copy(project);
+    for edit in edits {
+        put(&mut changed, edit);
+    }
+    // A name stands with the thing that has it, and is none where it says nothing.
+    let [graph, _] = numbers(&changed);
+    let names = changed.names.entries().iter();
+    let names = names.filter(|(id, name)| !name.is_empty() && graph.contains(id));
+    changed.names = Table::of(names.cloned().collect()).expect("different numbers");
+    changed.pass_numbers().expect("numbers behind these");
+    can_be_told(&changed).then_some(changed)
+}
+
 /// Any steps on a project that grows from nothing, some of them undone and made again on the way.
 pub fn edits(bytes: &[u8]) -> Counts {
-    let (own, rest) = bytes.split_at(bytes.len() / 2);
-    let (graph, timeline) = rest.split_at(rest.len() / 4);
-    let mut timeline = timeline.to_vec();
-    timeline.insert(0, 4);
-    let material = Material {
-        timeline: timelines::lanes::made_of(&timeline).unwrap_or_default(),
-        graph: graphs::made_of(graph),
-    };
-    let mut draw = Draw(own);
+    let Hand { mut draw, material } = Hand::new(bytes);
     let (mut project, mut history, mut counts) = (Project::default(), History::default(), Counts::default());
     // The states before each step that can be undone, and those behind each that can be made again.
     let (mut before, mut after): (Vec<Project>, Vec<Project>) = (vec![], vec![]);
@@ -1476,11 +1697,10 @@ pub fn edits(bytes: &[u8]) -> Counts {
             continue;
         }
         if is_by_hand {
-            // Someone changes the files, however wrong that is, and the project is read anew.
-            for edit in &edits {
-                put(&mut project, edit);
-            }
-            project.pass_numbers().expect("numbers behind these");
+            let Some(changed) = by_hand(&project, &edits) else {
+                continue;
+            };
+            project = changed;
             history = History::default();
             before.clear();
             after.clear();
@@ -1552,15 +1772,8 @@ pub struct Grown {
 
 impl Grown {
     pub fn new(bytes: &[u8]) -> Self {
-        let (own, rest) = bytes.split_at(bytes.len() / 2);
-        let (graph, timeline) = rest.split_at(rest.len() / 4);
-        let mut timeline = timeline.to_vec();
-        timeline.insert(0, 4);
-        let material = Material {
-            timeline: timelines::lanes::made_of(&timeline).unwrap_or_default(),
-            graph: graphs::made_of(graph),
-        };
-        let (mut project, mut draw) = (Project::default(), Draw(own));
+        let Hand { mut draw, material } = Hand::new(bytes);
+        let mut project = Project::default();
         let mut begun = beginning();
         project.apply(&mut begun, &TestKinds).expect("a beginning");
         for _ in 0..draw.below(8) {

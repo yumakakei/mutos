@@ -361,51 +361,80 @@ impl GuidesFile {
     ///
     /// Where there is no memory for it.
     pub fn write(&self) -> Result<String, fmt::Error> {
+        Writer { kept: &self.kept }.file(&self.goes_by, &self.guides, &self.statements)
+    }
+}
+
+/// How the things that lanes go by are written: with what this version does not know of them.
+pub(crate) struct Writer<'a> {
+    pub(crate) kept: &'a Kept,
+}
+
+impl Writer<'_> {
+    pub(crate) fn file(
+        &self,
+        goes_by: &Table<Role, Id>,
+        guides: &Table<Id, Guide>,
+        statements: &Table<Id, Statement>,
+    ) -> Result<String, fmt::Error> {
         let mut page = Page::new("guides")?;
         self.kept.head(&mut page)?;
-        for (role, guide) in self.goes_by.entries() {
-            write!(page, "by {} #{guide}", role.name())?;
-            self.kept
-                .whole(&mut page, 0, None, format_args!("by {}", role.name()))?;
+        for (role, guide) in goes_by.entries() {
+            self.by(&mut page, role, *guide)?;
         }
-        for (id, Guide { name, content }) in self.guides.entries() {
-            self.kept.before(&mut page, 0, *id)?;
-            let kind = match content {
-                GuideContent::Tempo(_) => "tempo",
-                GuideContent::Metres(_) => "metres",
-                GuideContent::Harmony(_) => "harmony",
-                GuideContent::Tuning(_) => "tuning",
-                GuideContent::Signs(_) => "signs",
-            };
-            write!(page, "{kind} #{id}")?;
-            named(&mut page, name)?;
-            if let GuideContent::Tempo(tempo) = content
-                && tempo.origin != Seconds::ZERO
-            {
-                write!(page, " origin={}", told(tempo.origin))?;
-            }
-            self.kept.end(&mut page, Some(*id), "")?;
-            self.content(&mut page, *id, content)?;
-            self.kept.within(&mut page, 1, Some(*id), "")?;
+        for (id, guide) in guides.entries() {
+            self.guide(&mut page, *id, guide)?;
         }
-        for (id, Statement { row, form }) in self.statements.entries() {
-            self.kept.before(&mut page, 0, *id)?;
-            write!(page, "statement #{id} #{row}")?;
-            let prime = Form::PRIME;
-            if form.times != prime.times {
-                write!(page, " times={}", form.times)?;
-            }
-            if form.plus != prime.plus {
-                write!(page, " plus={}", form.plus)?;
-            }
-            if form.first != prime.first {
-                write!(page, " first={}", form.first)?;
-            }
-            page.write_str(if form.backwards { " backwards=on" } else { "" })?;
-            self.kept.whole(&mut page, 0, Some(*id), "")?;
+        for (id, statement) in statements.entries() {
+            self.statement(&mut page, *id, *statement)?;
         }
         self.kept.within(&mut page, 0, None, "")?;
         Ok(page.finish())
+    }
+
+    /// The guide by which all lanes go for a role that do not tell it.
+    pub(crate) fn by(&self, page: &mut Page, role: &Role, guide: Id) -> fmt::Result {
+        write!(page, "by {} #{guide}", role.name())?;
+        self.kept.whole(page, 0, None, format_args!("by {}", role.name()))
+    }
+
+    pub(crate) fn guide(&self, page: &mut Page, id: Id, Guide { name, content }: &Guide) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        let kind = match content {
+            GuideContent::Tempo(_) => "tempo",
+            GuideContent::Metres(_) => "metres",
+            GuideContent::Harmony(_) => "harmony",
+            GuideContent::Tuning(_) => "tuning",
+            GuideContent::Signs(_) => "signs",
+        };
+        write!(page, "{kind} #{id}")?;
+        named(page, name)?;
+        if let GuideContent::Tempo(tempo) = content
+            && tempo.origin != Seconds::ZERO
+        {
+            write!(page, " origin={}", told(tempo.origin))?;
+        }
+        self.kept.end(page, Some(id), "")?;
+        self.content(page, id, content)?;
+        self.kept.within(page, 1, Some(id), "")
+    }
+
+    pub(crate) fn statement(&self, page: &mut Page, id: Id, statement: Statement) -> fmt::Result {
+        let Statement { row, form } = statement;
+        self.kept.before(page, 0, id)?;
+        write!(page, "statement #{id} #{row}")?;
+        let prime = Form::PRIME;
+        if form.times != prime.times {
+            write!(page, " times={}", form.times)?;
+        }
+        if form.plus != prime.plus {
+            write!(page, " plus={}", form.plus)?;
+        }
+        if form.first != prime.first {
+            write!(page, " first={}", form.first)?;
+        }
+        page.write_str(if form.backwards { " backwards=on" } else { "" })?;
+        self.kept.whole(page, 0, Some(id), "")
     }
 
     fn content(&self, page: &mut Page, id: Id, content: &GuideContent) -> fmt::Result {

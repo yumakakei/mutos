@@ -16,15 +16,17 @@ use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
 use mutos_project::folder::{Folder, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{
-    CanvasFile, Fault, File, GraphFile, GuidesFile, Kept, LIBRARY, LaneFile, Manifest, Medium, MetaFile, Numbering,
-    Read, ScalesFile, SettingsFile, Wrong,
+    CanvasFile, Document, Fault, File, GraphFile, GuidesFile, Kept, LIBRARY, LaneFile, Manifest, MetaFile, Numbering,
+    Read, ScalesFile, SettingsFile, Unread, Written, Wrong,
 };
+use mutos_timeline::Medium;
 
-mod properties;
+mod documents;
 #[path = "../../mutos-graph/tests/scarce/mod.rs"]
 mod scarce;
 
-use properties::SONG;
+use documents::Parts;
+use documents::files::{self as properties, SONG};
 use scarce::{whatever_is_refused, with_all};
 
 /// Whether a text is a file of a form, and whatever is refused while it is read and written.
@@ -102,6 +104,68 @@ fn whatever_is_changed_in_a_song_is_too() {
     });
     // Enough of them are still files.
     assert!(files.count() > 100);
+}
+
+/// The files of a small project, in which there is something of all that is looked at when they are put together.
+const SMALL: [(&str, &[u8]); 11] = [
+    (
+        "graph.txt",
+        b"mutos graph 1\n\n// a remark\n\nnode #1 lane name=\"a\"\nnode #2 lane x-a=1\nnode #3 lane\nnode #4 gain\n  row\n",
+    ),
+    ("scales.txt", b"mutos scales 1\nscale\n  up 0.0\n"),
+    ("canvas.txt", b"mutos canvas 1\nlanes #1 #2 #3\nplace #4 0.0 1.0\n"),
+    ("settings.txt", b"mutos settings 1\nset rate 48000\n"),
+    ("meta.txt", b"mutos meta 1\ntitle \"a\" x-of=1\n  x-in #90\n"),
+    ("timelines/1/guides.txt", b"mutos guides 1\ntempo\n  point 0 120.0\n"),
+    ("timelines/1/lanes/1.txt", b"mutos lane 1\nlane #1 control level\npoint 0 -3\n"),
+    (
+        "timelines/1/lanes/2.txt",
+        b"mutos lane 1\nlane #2 audio mono\nclip #5 beat 0 to=1\n  values #1\n    point 0 -6\n",
+    ),
+    ("timelines/1/lanes/3.txt", b"mutos lane 1\nlane #3 shapes\n"),
+    ("timelines/2/guides.txt", b"mutos guides 1\n"),
+    ("x-notes.txt", b"\xFF"),
+];
+
+#[test]
+fn a_whole_project_is_read_and_written_with_any_memory() {
+    let parts = |changes: &[(&str, &[u8])]| {
+        let texts = SMALL.iter().map(|(path, bytes)| {
+            let change = changes.iter().find(|(own, _)| own == path);
+            ((*path).to_owned(), change.map_or(*bytes, |(_, bytes)| *bytes).to_vec())
+        });
+        let texts = texts.chain([("timelines/1/lanes/7.txt".to_owned(), Vec::new())]);
+        let manifest = "mutos project 1\nnext #6\nx-more\n".to_owned();
+        let (manifest, texts) = Parts {
+            manifest,
+            texts: texts.collect(),
+        }
+        .sealed()
+        .expect("a manifest");
+        // The last lane is missing.
+        let there = texts
+            .entries()
+            .iter()
+            .filter(|(file, _)| file.to_string() != "timelines/1/lanes/7.txt");
+        let texts = Table::of(there.cloned().collect()).expect("different files");
+        (manifest, texts)
+    };
+    let read = |changes: &[(&str, &[u8])]| {
+        let parts = parts(changes);
+        whatever_is_refused(&format!("{changes:?}"), || {
+            let (manifest, texts) = with_all(|| parts.clone());
+            match Document::read(manifest, texts) {
+                Err(Unread::Memory) => None,
+                read => Some(read),
+            }
+        })
+    };
+    let found = read(&[]).expect("a project");
+    // Two things without a number, and one that this version does not know.
+    assert_eq!((found.document.project.next.get(), found.notices.len()), (94, 1));
+    whatever_is_refused("a small project", || found.document.write().ok());
+    let wrong = read(&[("graph.txt", b"mutos graph 2\n"), ("meta.txt", b"\xFF")]);
+    assert!(matches!(wrong, Err(Unread::Wrong(wrong)) if wrong.len() == 2));
 }
 
 /// A folder whose own memory is always there.
@@ -236,6 +300,16 @@ fn project(texts: &[(&str, &str)], medium: &str, state: &str) -> (Manifest, Text
     (manifest, texts)
 }
 
+fn written((manifest, texts): &(Manifest, Texts)) -> Written {
+    let texts = texts.entries().iter();
+    let texts = texts.map(|(file, text)| (file.clone(), text.clone().into_bytes()));
+    Written {
+        manifest: manifest.clone(),
+        texts: Table::of(texts.collect()).expect("different files"),
+        missing: vec![],
+    }
+}
+
 /// Whether what has been read is this project, whole, though of some files another text may stand by their names.
 fn is_whole(opened: &Opened, (manifest, texts): &(Manifest, Texts), over: &[File]) -> bool {
     let own = opened
@@ -281,15 +355,14 @@ fn is_saved_with_any_memory(is_cut_short: bool, over: &[File]) {
     let mut files = Files::default();
     let others = ["m0", "s0", "m1", "s1", "m2", "s2"].map(|bytes| (digest(bytes), bytes.as_bytes()));
     assert_eq!(
-        save(&mut files, Last::Nothing, &before.0, &before.1, &others[..2], &[]),
+        save(&mut files, Last::Nothing, &written(&before), &others[..2], &[]),
         Ok(Saved::Whole)
     );
     files.is_cut_short = is_cut_short;
     let saved = save(
         &mut files,
         Last::Manifest(&before.0),
-        &first.0,
-        &first.1,
+        &written(&first),
         &others[2..4],
         &[],
     );
@@ -307,16 +380,10 @@ fn is_saved_with_any_memory(is_cut_short: bool, over: &[File]) {
         }
     }
     let begun = files;
+    let now = written(&second);
     let end = whatever_is_refused("a save", || {
         let mut files = with_all(|| begun.clone());
-        let saved = save(
-            &mut files,
-            Last::Manifest(&first.0),
-            &second.0,
-            &second.1,
-            &others[4..],
-            over,
-        );
+        let saved = save(&mut files, Last::Manifest(&first.0), &now, &others[4..], over);
         with_all(|| match saved {
             Ok(Saved::Whole) => Some(files),
             // All that is told is that it is not finished, and then it goes on.

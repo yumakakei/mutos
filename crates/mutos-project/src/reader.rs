@@ -17,7 +17,7 @@ use mutos_timeline::{Group, Metre};
 use crate::kept::{Keeper, Unknown, attributes, once};
 use crate::music::{notes, onwards};
 use crate::values::{Begun, Decimal, constant, real};
-use crate::words::{Fault, Gathered, Stop, Words, Wrong, lines, text, whole, written};
+use crate::words::{BLANKS, Fault, Gathered, Stop, Words, Wrong, lines, text, whole, written};
 
 /// What the lines below that of a thing tell, as far as they have come.
 pub(crate) enum Parts {
@@ -268,7 +268,7 @@ pub(crate) trait Reader: Sized {
             Ok(whole) => whole,
             Err(Fault::Memory) => return Err(Fault::Memory.into()),
             Err(fault) => {
-                let kind = all[0].1.split([' ', '\t']).next().unwrap_or_default();
+                let kind = all[0].1.split(BLANKS).next().unwrap_or_default();
                 let level = self.level(kind.strip_prefix('!').unwrap_or(kind));
                 let level = level.ok_or(Stop::At(Wrong {
                     line,

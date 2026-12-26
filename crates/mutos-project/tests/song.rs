@@ -11,14 +11,15 @@
 use std::collections::TryReserveError;
 use std::fmt::Write as _;
 
+use mutos_edit::Moment;
 use mutos_graph::{
     Constant, Constants, Domain, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output, Parameter, Real, Slot,
     Space, Table, Takes, Unit, Value,
 };
 use mutos_hash::sha512;
 use mutos_project::{
-    CanvasFile, Fault, File, GraphFile, GuidesFile, LaneFile, Manifest, MetaFile, Moment, Notice, Number, Numbering,
-    Read, ScalesFile, SettingsFile, Wrong,
+    CanvasFile, Fault, File, GraphFile, GuidesFile, LaneFile, Manifest, MetaFile, Notice, Number, Numbering, Read,
+    ScalesFile, SettingsFile, Wrong,
 };
 use mutos_timeline::{Content, Lane, Letter, Role, Timeline};
 
@@ -106,9 +107,9 @@ fn every_file_of_a_song_comes_back() {
     );
     let meta = known(MetaFile::read(META));
     assert_eq!(meta.write().as_deref(), Ok(META));
-    assert_eq!(meta.created.map(Moment::seconds), Some(1_798_167_600));
+    assert_eq!(meta.work.created.map(Moment::seconds), Some(1_798_167_600));
     let of = |what: &str| {
-        let entries = meta.entries.iter().filter(|entry| entry.name.as_str() == what);
+        let entries = meta.work.entries.iter().filter(|entry| entry.name.as_str() == what);
         entries.map(|entry| entry.text.clone()).collect::<Vec<_>>()
     };
     assert_eq!(
@@ -310,7 +311,7 @@ fn a_manifest_passes_over_nothing_that_it_knows() {
         (format!("medium sha512-{digest} audio/wav channels=2"), Fault::Missing),
         (
             format!("medium sha512-{digest} audio/wav channels=2 frames=1 rate=0"),
-            Fault::Missing,
+            Fault::Number,
         ),
         ("next #2".to_owned(), Fault::Twice),
     ] {

@@ -10,6 +10,7 @@
 
 use std::fmt::{self, Write as _};
 
+use mutos_edit::Frame;
 use mutos_graph::{Constant, Digest, Id, Layout, Name, Real, Space, Table};
 use mutos_timeline::{
     Audio, Beats, ChannelControl, Choice, Clip, Content, Control, ControlPoint, Fade, Gesture, Lane, Layer, Mark,
@@ -41,7 +42,7 @@ pub struct LaneFile {
 
 /// To what the points belong that come now.
 #[derive(Clone)]
-enum Holder {
+pub(crate) enum Holder {
     Lane,
     Note(NoteController, bool),
     Channel(ChannelControl),
@@ -152,6 +153,8 @@ struct Place {
     numbers: Numbering,
     keeper: Keeper,
     filling: Option<Filling<Target>>,
+    /// The number that the lane has by the name of its file, where that is known.
+    named: Option<Id>,
     head: Option<Head>,
     /// The number of a lane whose line cannot be read otherwise, that line, and why. Nothing behind it is read.
     strange: Option<(Id, usize, Fault)>,
@@ -309,6 +312,9 @@ impl Place {
         // Without its number, it is the lane of no node.
         let wrong = |what| Stop::At(Wrong { line: at.0, what });
         let id = words.read(id).map_err(wrong)?;
+        if self.named.is_some_and(|named| named != id) {
+            return Err(Fault::Lane.into());
+        }
         let (head, unknown) = match Head::read(id, words) {
             Err(why) if why.is_of_words() => {
                 self.strange = Some((id, at.0, why));
@@ -713,8 +719,14 @@ impl LaneFile {
     ///
     /// Likewise.
     pub fn read_with(text: &str, numbers: &mut Numbering) -> Result<Read<Self>, Wrong> {
+        Self::read_as(text, numbers, None)
+    }
+
+    /// Reads it as that of the lane which has this number, if one is told.
+    pub(crate) fn read_as(text: &str, numbers: &mut Numbering, named: Option<Id>) -> Result<Read<Self>, Wrong> {
         let mut place = Place {
             numbers: *numbers,
+            named,
             ..Place::default()
         };
         let read = place.read_all(text, "lane");
@@ -756,20 +768,8 @@ impl LaneFile {
 
     /// Takes the values of clips as those of the spaces that the lanes have for which they are.
     pub fn settle(&mut self, space: impl Fn(Id) -> Option<Space>) {
-        let Some(Lane {
-            content: Content::Audio(audio),
-            ..
-        }) = &mut self.lane
-        else {
-            return;
-        };
-        for (_, clip) in audio.clips.entries_mut() {
-            for (lane, points) in clip.controls.entries_mut() {
-                let Some(space) = space(*lane) else {
-                    continue;
-                };
-                points.0.entries_mut().for_each(|(_, point)| settle(point, &space));
-            }
+        if let Some(lane) = &mut self.lane {
+            settle_clips(lane, space);
         }
     }
 
@@ -786,10 +786,36 @@ impl LaneFile {
             all.push_str(whole);
             return Ok(all);
         };
+        Writer { kept: &self.kept }.file(self.id, lane)
+    }
+}
+
+/// Takes the values of the clips of a lane as those of the spaces that the lanes have for which they are.
+pub(crate) fn settle_clips(lane: &mut Lane, space: impl Fn(Id) -> Option<Space>) {
+    let Content::Audio(audio) = &mut lane.content else {
+        return;
+    };
+    for (_, clip) in audio.clips.entries_mut() {
+        for (lane, points) in clip.controls.entries_mut() {
+            let Some(space) = space(*lane) else {
+                continue;
+            };
+            points.0.entries_mut().for_each(|(_, point)| settle(point, &space));
+        }
+    }
+}
+
+/// How the things of a lane are written: with what this version does not know of them.
+pub(crate) struct Writer<'a> {
+    pub(crate) kept: &'a Kept,
+}
+
+impl Writer<'_> {
+    pub(crate) fn file(&self, id: Id, lane: &Lane) -> Result<String, fmt::Error> {
         let mut page = Page::new("lane")?;
         self.kept.head(&mut page)?;
-        self.kept.before(&mut page, 0, self.id)?;
-        write!(page, "lane #{} ", self.id)?;
+        self.kept.before(&mut page, 0, id)?;
+        write!(page, "lane #{id} ")?;
         match &lane.content {
             Content::Notes(_) => page.write_str("notes"),
             Content::Control(control) => write!(page, "control {}", Kind(&control.space)),
@@ -799,33 +825,58 @@ impl LaneFile {
         named(&mut page, &lane.name)?;
         let icon = |icon: &Name| write!(page, " icon={icon}");
         lane.icon.as_ref().map_or(Ok(()), icon)?;
-        self.kept.whole(&mut page, 0, Some(self.id), "")?;
+        self.kept.whole(&mut page, 0, Some(id), "")?;
         for (role, guide) in lane.goes_by.entries() {
-            write!(page, "by {} ", role.name())?;
-            match guide {
-                Some(guide) => write!(page, "#{guide}"),
-                None => page.write_str("none"),
-            }?;
-            self.kept
-                .whole(&mut page, 0, None, format_args!("by {}", role.name()))?;
+            self.by(&mut page, role, *guide)?;
         }
         match &lane.content {
-            Content::Notes(notes) => self.notes(&mut page, notes),
-            Content::Control(control) => self.points(&mut page, 0, None, &Holder::Lane, &control.points),
+            Content::Notes(notes) => {
+                for (id, layer) in notes.layers.entries() {
+                    self.layer(&mut page, *id, layer)?;
+                }
+                for (at, layer) in notes.chosen.entries() {
+                    self.layer_choice(&mut page, *at, *layer)?;
+                }
+            }
+            Content::Control(control) => self.points(&mut page, 0, None, &Holder::Lane, &control.points)?,
             Content::Audio(audio) => {
-                let mut clips = audio.clips.entries().iter();
-                clips.try_for_each(|(id, clip)| self.clip(&mut page, *id, clip))
+                for (id, clip) in audio.clips.entries() {
+                    self.clip(&mut page, *id, clip)?;
+                }
             }
             Content::Marks(marks) => {
-                let mut marks = marks.entries().iter();
-                marks.try_for_each(|(id, mark)| self.mark(&mut page, *id, mark))
+                for (id, mark) in marks.entries() {
+                    self.mark(&mut page, *id, mark)?;
+                }
             }
-        }?;
+        }
         self.kept.within(&mut page, 0, None, "")?;
         Ok(page.finish())
     }
 
-    /// The points of a control, below the line that tells to what they belong.
+    /// The guide by which the lane goes for a role, or that it goes by none.
+    pub(crate) fn by(&self, page: &mut Page, role: &Role, guide: Option<Id>) -> fmt::Result {
+        write!(page, "by {} ", role.name())?;
+        match guide {
+            Some(guide) => write!(page, "#{guide}"),
+            None => page.write_str("none"),
+        }?;
+        self.kept.whole(page, 0, None, format_args!("by {}", role.name()))
+    }
+
+    /// A point of a control, below the line that tells to what it belongs.
+    pub(crate) fn point<T: Copy + Ord + Into<Rational>>(
+        &self,
+        page: &mut Page,
+        depth: usize,
+        (within, holder): (Option<Id>, &Holder),
+        (at, point): (T, &ControlPoint),
+    ) -> fmt::Result {
+        write!(page, "{:1$}point {2} {3}", "", 2 * depth, told(at), Point(point))?;
+        self.kept
+            .whole(page, depth, within, format_args!("{holder} point {}", told(at)))
+    }
+
     fn points<T: Copy + Ord + Into<Rational>>(
         &self,
         page: &mut Page,
@@ -834,39 +885,44 @@ impl LaneFile {
         holder: &Holder,
         points: &Points<T>,
     ) -> fmt::Result {
-        for (at, point) in points.0.entries() {
-            write!(page, "{:1$}point {2} {3}", "", 2 * depth, told(*at), Point(point))?;
-            self.kept
-                .whole(page, depth, within, format_args!("{holder} point {}", told(*at)))?;
-        }
-        Ok(())
+        let mut points = points.0.entries().iter();
+        points.try_for_each(|(at, point)| self.point(page, depth, (within, holder), (*at, point)))
     }
 
-    fn notes(&self, page: &mut Page, notes: &Notes) -> fmt::Result {
-        for (id, layer) in notes.layers.entries() {
-            self.kept.before(page, 0, *id)?;
-            write!(page, "layer #{id}")?;
-            self.kept.end(page, Some(*id), "")?;
-            for (id, note) in layer.notes.entries() {
-                self.note(page, *id, note)?;
-            }
-            for (control, points) in layer.controls.entries() {
-                let holder = Holder::Channel(control.clone());
-                write!(page, "  {holder}")?;
-                self.kept.end(page, Some(*id), &holder)?;
-                self.points(page, 2, Some(*id), &holder, points)?;
-                self.kept.within(page, 2, Some(*id), &holder)?;
-            }
-            self.kept.within(page, 1, Some(*id), "")?;
-        }
-        for (at, layer) in notes.chosen.entries() {
-            write!(page, "use {} #{layer}", told(*at))?;
-            self.kept.whole(page, 0, None, format_args!("use {}", told(*at)))?;
-        }
-        Ok(())
+    /// A control with its points, in the layer or the clip of a number.
+    pub(crate) fn control<T: Copy + Ord + Into<Rational>>(
+        &self,
+        page: &mut Page,
+        within: Id,
+        holder: &Holder,
+        points: &Points<T>,
+    ) -> fmt::Result {
+        write!(page, "  {holder}")?;
+        self.kept.end(page, Some(within), holder)?;
+        self.points(page, 2, Some(within), holder, points)?;
+        self.kept.within(page, 2, Some(within), holder)
     }
 
-    fn note(&self, page: &mut Page, id: Id, note: &Note) -> fmt::Result {
+    pub(crate) fn layer(&self, page: &mut Page, id: Id, layer: &Layer) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        write!(page, "layer #{id}")?;
+        self.kept.end(page, Some(id), "")?;
+        for (id, note) in layer.notes.entries() {
+            self.note(page, *id, note)?;
+        }
+        for (control, points) in layer.controls.entries() {
+            self.control(page, id, &Holder::Channel(control.clone()), points)?;
+        }
+        self.kept.within(page, 1, Some(id), "")
+    }
+
+    /// The layer that is heard from a beat on.
+    pub(crate) fn layer_choice(&self, page: &mut Page, at: Beats, layer: Id) -> fmt::Result {
+        write!(page, "use {} #{layer}", told(at))?;
+        self.kept.whole(page, 0, None, format_args!("use {}", told(at)))
+    }
+
+    pub(crate) fn note(&self, page: &mut Page, id: Id, note: &Note) -> fmt::Result {
         self.kept.before(page, 1, id)?;
         write!(page, "  note #{id} {} {} ", told(note.at), told(note.length))?;
         match &note.pitch {
@@ -910,13 +966,13 @@ impl LaneFile {
         for (name, constant) in note.marks.entries() {
             write!(page, "    mark {name} {}", Fixed(constant))?;
             self.kept.end(page, Some(id), format_args!("mark {name}"))?;
-            Below(constant, &self.kept, Some(id), format_args!("mark {name}")).write(page, 3)?;
+            Below(constant, self.kept, Some(id), format_args!("mark {name}")).write(page, 3)?;
             self.kept.within(page, 3, Some(id), format_args!("mark {name}"))?;
         }
         self.kept.within(page, 2, Some(id), "")
     }
 
-    fn mark(&self, page: &mut Page, id: Id, mark: &Mark) -> fmt::Result {
+    pub(crate) fn mark(&self, page: &mut Page, id: Id, mark: &Mark) -> fmt::Result {
         self.kept.before(page, 0, id)?;
         let Mark { at, length, sort, says } = mark;
         write!(
@@ -927,58 +983,63 @@ impl LaneFile {
             Fixed(says)
         )?;
         self.kept.end(page, Some(id), "")?;
-        Below(says, &self.kept, Some(id), format_args!("")).write(page, 1)?;
+        Below(says, self.kept, Some(id), format_args!("")).write(page, 1)?;
         self.kept.within(page, 1, Some(id), "")
     }
 
-    fn clip(&self, page: &mut Page, id: Id, clip: &Clip) -> fmt::Result {
-        self.kept.before(page, 0, id)?;
+    /// The line of a clip.
+    pub(crate) fn frame(&self, page: &mut Page, id: Id, frame: &Frame) -> fmt::Result {
         write!(page, "clip #{id} ")?;
-        match clip.at {
+        match frame.at {
             Position::Beat(beat) => write!(page, "beat {}", told(beat)),
             Position::Second(second) => write!(page, "second {}", told(second)),
         }?;
-        write!(
-            page,
-            " anchor={} from={} to={}",
-            told(clip.anchor),
-            told(clip.from),
-            told(clip.to)
-        )?;
-        write!(page, " level={}", Decimal(clip.level.get()))?;
-        for (name, fade) in [("in", clip.fade_in), ("out", clip.fade_out)] {
+        let (anchor, from, to) = (told(frame.anchor), told(frame.from), told(frame.to));
+        write!(page, " anchor={anchor} from={from} to={to}")?;
+        write!(page, " level={}", Decimal(frame.level.get()))?;
+        for (name, fade) in ["in", "out"].into_iter().zip(frame.fades) {
             if fade != Fade::NONE {
                 write!(page, " {name}={}", Faded(fade))?;
             }
         }
-        self.kept.end(page, Some(id), "")?;
+        self.kept.end(page, Some(id), "")
+    }
+
+    pub(crate) fn clip(&self, page: &mut Page, id: Id, clip: &Clip) -> fmt::Result {
+        self.kept.before(page, 0, id)?;
+        self.frame(page, id, &Frame::of(clip))?;
         for (id, take) in clip.takes.entries() {
-            self.kept.before(page, 1, *id)?;
-            write!(page, "  take #{id} {} {}", told(take.at), told(take.length))?;
-            write!(page, " channels={}", Listed(&take.channels))?;
-            if take.from != Seconds::ZERO {
-                write!(page, " from={}", told(take.from))?;
-            }
-            write!(page, " medium={}", Named(take.medium))?;
-            self.kept.whole(page, 1, Some(*id), "")?;
+            self.take(page, *id, take)?;
         }
         for (at, choice) in clip.chosen.entries() {
-            write!(page, "  use {} #{}", told(*at), choice.take)?;
-            if choice.fade != Fade::NONE {
-                write!(page, " fade={}", Faded(choice.fade))?;
-            }
-            self.kept.whole(page, 1, Some(id), format_args!("use {}", told(*at)))?;
+            self.take_choice(page, id, *at, *choice)?;
         }
-        let has_levels = !clip.levels.0.is_empty() || self.kept.has(Some(id), Holder::Level)?;
-        let levels = has_levels.then_some((Holder::Level, &clip.levels));
-        let values = clip.controls.entries().iter();
-        let values = values.map(|(lane, points)| (Holder::Clip(*lane), points));
-        for (holder, points) in levels.into_iter().chain(values) {
-            write!(page, "  {holder}")?;
-            self.kept.end(page, Some(id), &holder)?;
-            self.points(page, 2, Some(id), &holder, points)?;
-            self.kept.within(page, 2, Some(id), &holder)?;
+        if !clip.levels.0.is_empty() || self.kept.has(Some(id), Holder::Level)? {
+            self.control(page, id, &Holder::Level, &clip.levels)?;
+        }
+        for (lane, points) in clip.controls.entries() {
+            self.control(page, id, &Holder::Clip(*lane), points)?;
         }
         self.kept.within(page, 1, Some(id), "")
+    }
+
+    pub(crate) fn take(&self, page: &mut Page, id: Id, take: &Take) -> fmt::Result {
+        self.kept.before(page, 1, id)?;
+        write!(page, "  take #{id} {} {}", told(take.at), told(take.length))?;
+        write!(page, " channels={}", Listed(&take.channels))?;
+        if take.from != Seconds::ZERO {
+            write!(page, " from={}", told(take.from))?;
+        }
+        write!(page, " medium={}", Named(take.medium))?;
+        self.kept.whole(page, 1, Some(id), "")
+    }
+
+    /// The take of a clip that is heard from one of its seconds on.
+    pub(crate) fn take_choice(&self, page: &mut Page, clip: Id, at: Seconds, choice: Choice) -> fmt::Result {
+        write!(page, "  use {} #{}", told(at), choice.take)?;
+        if choice.fade != Fade::NONE {
+            write!(page, " fade={}", Faded(choice.fade))?;
+        }
+        self.kept.whole(page, 1, Some(clip), format_args!("use {}", told(at)))
     }
 }

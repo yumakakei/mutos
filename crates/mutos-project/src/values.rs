@@ -25,9 +25,6 @@ use crate::words::{Fault, Page, Quoted, id, text, whole};
 
 /// A name.
 pub(crate) fn name(word: &str) -> Result<Name, Fault> {
-    if !word.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return Err(Fault::Word);
-    }
     Name::new(word).map_err(|error| match error {
         NameError::Characters => Fault::Word,
         NameError::Memory(_) => Fault::Memory,

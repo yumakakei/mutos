@@ -242,6 +242,12 @@ impl<K, V> Table<K, V> {
     pub fn entries(&self) -> &[(K, V)] {
         &self.entries
     }
+
+    /// The entries themselves, in this order.
+    #[must_use]
+    pub fn into_entries(self) -> Vec<(K, V)> {
+        self.entries
+    }
 }
 
 /// Adds an item to the end of a list where there is memory for it.
