@@ -477,6 +477,8 @@ fn saves_once(
             Err(Unsaved::Changed(files)) => assert!(!files.is_empty() && files.iter().all(|file| !over.contains(file))),
             Err(Unsaved::Unfit(file)) => assert!(now.texts.get(file).is_none(), "{file}"),
             Err(Unsaved::Failed(Broken) | Unsaved::Unsure(Broken)) => {}
+            // What is not given, is missing.
+            Err(Unsaved::Medium(own)) => panic!("{own:?} is not asked for"),
         }
         may_be_cut_short(disk, drawn, is_cut);
         let after = disk.files();

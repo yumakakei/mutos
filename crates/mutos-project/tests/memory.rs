@@ -9,13 +9,12 @@
 //! Wherever memory runs out while a file is read or written, that is told, and nothing else is made of it: the files of a
 //! song, as they are and with anything changed in them, and the folder in which they are saved.
 
-use std::collections::{BTreeMap, TryReserveError};
 use std::fmt::{self, Debug};
 
 use mutos_edit::{History, Refused};
 use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
-use mutos_project::folder::{Folder, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
+use mutos_project::folder::{Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{
     CanvasFile, Deed, Document, Fault, File, GraphFile, GuidesFile, Kept, LIBRARY, LaneFile, Manifest, MetaFile,
     Numbering, Read, ScalesFile, SettingsFile, Unread, Written, Wrong,
@@ -23,11 +22,13 @@ use mutos_project::{
 use mutos_timeline::Medium;
 
 mod documents;
+mod plenty;
 #[path = "../../mutos-graph/tests/scarce/mod.rs"]
 mod scarce;
 
 use documents::Parts;
 use documents::files::{self as properties, SONG};
+use plenty::{Files, NoMemory};
 use scarce::{whatever_is_refused, with_all};
 
 /// Whether a text is a file of a form, and whatever is refused while it is read and written.
@@ -210,101 +211,6 @@ fn what_is_done_is_told_heard_and_followed_with_any_memory() {
         }
     }
     assert!(done > 20, "{done}");
-}
-
-/// A folder whose own memory is always there.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Files {
-    files: BTreeMap<String, Vec<u8>>,
-    /// Whether the texts get no names, as where the power fails once the manifest is replaced.
-    is_cut_short: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct NoMemory;
-
-impl From<TryReserveError> for NoMemory {
-    fn from(_: TryReserveError) -> Self {
-        Self
-    }
-}
-
-impl From<fmt::Error> for NoMemory {
-    fn from(_: fmt::Error) -> Self {
-        Self
-    }
-}
-
-impl Files {
-    /// The names in a directory: those of its files, or of its directories.
-    fn within(&self, directory: &str, are_files: bool) -> Vec<String> {
-        let rest = |path: &String| match directory {
-            "" => Some(path.clone()),
-            _ => Some(path.strip_prefix(directory)?.strip_prefix('/')?.to_owned()),
-        };
-        let first = |rest: String| match rest.split_once('/') {
-            Some((name, _)) => (name.to_owned(), false),
-            None => (rest, true),
-        };
-        let mut names: Vec<_> = self.files.keys().filter_map(rest).map(first).collect();
-        names.dedup();
-        names.retain(|(_, is_file)| *is_file == are_files);
-        names.into_iter().map(|(name, _)| name).collect()
-    }
-}
-
-impl Folder for Files {
-    type Error = NoMemory;
-
-    fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, NoMemory> {
-        with_all(|| Ok(self.files.get(path).cloned()))
-    }
-
-    fn has(&mut self, path: &str) -> Result<bool, NoMemory> {
-        Ok(self.files.contains_key(path))
-    }
-
-    fn names(&mut self, directory: &str) -> Result<Vec<String>, NoMemory> {
-        with_all(|| Ok(self.within(directory, true)))
-    }
-
-    fn directories(&mut self, directory: &str) -> Result<Vec<String>, NoMemory> {
-        with_all(|| Ok(self.within(directory, false)))
-    }
-
-    fn make(&mut self, _: &str) -> Result<(), NoMemory> {
-        Ok(())
-    }
-
-    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), NoMemory> {
-        with_all(|| self.files.insert(path.to_owned(), bytes.to_owned()));
-        Ok(())
-    }
-
-    fn rename(&mut self, from: &str, to: &str) -> Result<(), NoMemory> {
-        let is_text = |path: &str| {
-            !["manifest.", "media/", "states/"]
-                .iter()
-                .any(|own| path.starts_with(own))
-        };
-        if self.is_cut_short && is_text(to) {
-            return Err(NoMemory);
-        }
-        with_all(|| {
-            let bytes = self.files.remove(from).unwrap_or_else(|| panic!("there is no {from}"));
-            self.files.insert(to.to_owned(), bytes);
-        });
-        Ok(())
-    }
-
-    fn remove(&mut self, path: &str) -> Result<(), NoMemory> {
-        with_all(|| self.files.remove(path));
-        Ok(())
-    }
-
-    fn settle(&mut self, _: &str) -> Result<(), NoMemory> {
-        Ok(())
-    }
 }
 
 fn digest(text: &str) -> Digest {

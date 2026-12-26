@@ -9,7 +9,8 @@
 //! What a folder can hold under Linux and macOS to lead a reader elsewhere, or to make it wait.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::io::ErrorKind;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -278,4 +279,52 @@ fn no_length_is_trusted() {
                 .is_some_and(|bytes| bytes.len() > 100)
         );
     }
+}
+
+/// What MUTOS keeps for itself, no one else can open.
+#[test]
+fn a_directory_of_its_own_is_for_this_user_alone() {
+    let (path, _) = folder("private-rights");
+    let own = path.join("state/mutos");
+    let rights = |path: &Path| fs::metadata(path).expect("a directory").mode() & 0o7777;
+    Directory::private(&own, 100).expect("a directory");
+    assert_eq!([rights(&own), rights(&path.join("state"))], [0o700; 2]);
+    // One that others could open is shut, though not what it lies in, which may be there for something else as well.
+    for path in [&own, &path.join("state")] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("rights");
+    }
+    Directory::private(&own, 100).expect("a directory");
+    assert_eq!([rights(&own), rights(&path.join("state"))], [0o700, 0o755]);
+    // The user may have put it elsewhere by a link.
+    symlink(&own, path.join("link")).expect("a link");
+    Directory::private(&path.join("link"), 100).expect("a directory");
+    // The system's own directories belong to the administrator. As that one, this does not try to have them.
+    if fs::metadata(&own).expect("a directory").uid() != 0 {
+        let found = Directory::private(Path::new("/usr"), 100);
+        assert!(matches!(found, Err(Failed::System(error)) if error.kind() == ErrorKind::PermissionDenied));
+    }
+}
+
+#[test]
+fn no_link_is_taken_for_a_lock_or_a_file_that_grows() {
+    let (path, own) = linked("links-and-locks");
+    for file in FILES {
+        assert!(matches!(own.lock(file), Err(Failed::Link)), "{file}");
+        assert!(matches!(own.settling(file), Err(Failed::Link)), "{file}");
+    }
+    for directory in DIRECTORIES {
+        for name in ["one", "lock"] {
+            let path = format!("{directory}/{name}");
+            assert!(matches!(own.lock(&path), Err(Failed::Link)), "{path}");
+            assert!(matches!(own.settling(&path), Err(Failed::Link)), "{path}");
+            assert!(matches!(own.grow(&path, 0), Err(Failed::Link)), "{path}");
+        }
+        assert!(matches!(own.directory(directory), Err(Failed::Link)), "{directory}");
+        own.remove_directory(directory).expect_err("a link");
+    }
+    // A file that begins anew takes the place of a link.
+    let mut file = own.grow("up.txt", 0).expect("a file");
+    file.add(b"one").expect("room");
+    assert_eq!(own.read("up.txt").expect("a file"), Some(b"one".to_vec()));
+    assert!(is_untouched(&path));
 }

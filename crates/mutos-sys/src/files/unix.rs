@@ -9,13 +9,13 @@
 //! What Linux and macOS have alike: the functions that take a directory that is open and a name in it.
 
 use std::ffi::{CStr, c_char, c_int};
-use std::fs::{File, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
-use super::system::{Mode, WAITS_FOR_NO_ONE};
+use super::system::{Mode, REMOVE_DIRECTORY, WAITS_FOR_NO_ONE};
 
 unsafe extern "C" {
     fn mkdirat(directory: c_int, name: *const c_char, mode: Mode) -> c_int;
@@ -48,6 +48,18 @@ pub fn chosen(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).custom_flags(WAITS_FOR_NO_ONE).open(path)
 }
 
+/// A directory for this user alone.
+pub fn private(path: &Path) -> io::Result<File> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    let own = chosen(path)?;
+    let found = own.metadata()?;
+    // One of another user that this one can open has such rights too, and the system does not let this one change them.
+    if found.is_dir() && found.mode() & 0o077 != 0 {
+        own.set_permissions(Permissions::from_mode(0o700))?;
+    }
+    Ok(own)
+}
+
 /// Makes a directory, unless something has the name.
 pub fn make(directory: &File, name: &str) -> io::Result<()> {
     let made = terminated(name, |name| {
@@ -77,8 +89,17 @@ pub fn rename(directory: &File, from: &str, to: &str) -> io::Result<()> {
 
 /// Takes away a name that is not that of a directory.
 pub fn remove(directory: &File, name: &str) -> io::Result<()> {
+    remove_as(directory, name, 0)
+}
+
+/// Takes away a directory in which there is nothing.
+pub fn remove_directory(directory: &File, name: &str) -> io::Result<()> {
+    remove_as(directory, name, REMOVE_DIRECTORY)
+}
+
+fn remove_as(directory: &File, name: &str, flags: c_int) -> io::Result<()> {
     terminated(name, |name| {
         // SAFETY: the name ends with a zero byte and is only read, and the descriptor is that of a directory that is open.
-        done(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) })
+        done(unsafe { unlinkat(directory.as_raw_fd(), name.as_ptr(), flags) })
     })
 }

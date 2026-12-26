@@ -17,6 +17,7 @@
 //! What a user puts into the folder stays, and what someone changes in a file while MUTOS has the project open is not written
 //! over, unless the user gives it up, file by file.
 
+use std::borrow::Cow;
 use std::collections::TryReserveError;
 use std::fmt::{self, Write as _};
 
@@ -25,9 +26,10 @@ use mutos_hash::sha512;
 use mutos_sys::files::{Directory, Failed};
 use mutos_timeline::Medium;
 
-use crate::document::Written;
+use crate::document::{Fingerprint, Written};
+use crate::journal::Imprint;
 use crate::kept::{Notice, Read};
-use crate::manifest::{File, Manifest};
+use crate::manifest::{File, MANIFEST, Manifest};
 use crate::values::Named;
 use crate::words::{Fault, Wrong};
 
@@ -142,8 +144,7 @@ impl Folder for Directory {
     }
 }
 
-/// The manifest, and the one of the save before the last.
-const MANIFEST: &str = "manifest.txt";
+/// The manifest of the save before the last.
 const OLD: &str = "manifest.old.txt";
 /// What stands behind the name of a file that is to take the place of the one without it. It tells whose it is, so that no
 /// copy that a user makes has it.
@@ -210,6 +211,8 @@ pub enum Unsaved<E> {
     Changed(Vec<File>),
     /// The text of this one is not given, or is another one than the manifest tells of. The project is still as it was before.
     Unfit(File),
+    /// The medium or state of this digest is not in the folder, and cannot be had. The project is still as it was before.
+    Medium(Digest),
     /// It failed. The project is still as it was before.
     Failed(E),
     /// It failed where the manifest was replaced. Which of the two is on the medium is not known, though either is whole.
@@ -223,6 +226,44 @@ pub enum Saved<E> {
     Whole,
     /// The project is saved, but not all files have their names yet: [`finish`] goes on, or the next one who opens it.
     Unfinished(E),
+}
+
+/// Where the media and states of a project are that its folder does not have yet.
+pub trait Media {
+    /// Whether one of this digest is here.
+    ///
+    /// # Errors
+    ///
+    /// Where there is no memory to tell.
+    fn has(&mut self, own: Digest) -> Result<bool, fmt::Error>;
+
+    /// What one of those holds; none where it cannot be had after all, for which nothing is saved.
+    ///
+    /// # Errors
+    ///
+    /// Where there is no memory for it.
+    fn read(&mut self, own: Digest) -> Result<Option<Cow<'_, [u8]>>, fmt::Error>;
+
+    /// Whether the project is saved without one that is neither here nor in the folder.
+    fn does_without(&self, own: Digest) -> bool;
+}
+
+/// These alone. What is not among them and not in the folder is missing there.
+struct Given<'a>(&'a [(Digest, &'a [u8])]);
+
+impl Media for Given<'_> {
+    fn has(&mut self, own: Digest) -> Result<bool, fmt::Error> {
+        Ok(self.0.iter().any(|(given, _)| *given == own))
+    }
+
+    fn read(&mut self, own: Digest) -> Result<Option<Cow<'_, [u8]>>, fmt::Error> {
+        let given = self.0.iter().find(|(given, _)| *given == own);
+        Ok(given.map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn does_without(&self, _: Digest) -> bool {
+        true
+    }
 }
 
 /// The directory of a path, and nothing for what lies in the project itself.
@@ -255,12 +296,30 @@ fn medium_path(digest: Digest, medium: &Medium) -> Result<String, TryReserveErro
     path(format_args!("media/{}.{}", Named(digest), medium.format), "")
 }
 
-fn state_path(digest: Digest) -> Result<String, TryReserveError> {
+pub(crate) fn state_path(digest: Digest) -> Result<String, TryReserveError> {
     path(format_args!("states/{}", Named(digest)), "")
 }
 
 fn is_whole(bytes: &[u8], digest: Digest) -> bool {
     sha512(bytes) == digest.0
+}
+
+/// The path of a medium of a project, or of a state.
+fn path_of(manifest: &Manifest, own: Digest) -> Result<String, TryReserveError> {
+    match manifest.media.get(&own) {
+        Some(medium) => medium_path(own, medium),
+        None => state_path(own),
+    }
+}
+
+/// A medium or a state of a project in a folder where that has been; none where it is not there, or is not what its name tells.
+///
+/// # Errors
+///
+/// Where it cannot be read.
+pub fn medium<F: Folder>(folder: &mut F, manifest: &Manifest, own: Digest) -> Result<Option<Vec<u8>>, F::Error> {
+    let found = folder.read(&path_of(manifest, own)?)?;
+    Ok(found.filter(|bytes| is_whole(bytes, own)))
 }
 
 /// A manifest of a folder, or what is wrong with it; none where there is no such file.
@@ -350,6 +409,33 @@ pub fn open<F: Folder>(folder: &mut F) -> Result<Opened, Unopened<F::Error>> {
         missing,
         is_from_old,
     })
+}
+
+/// By what the project that was read from a folder is known again. That is made of what stands there, whatever the manifest tells
+/// of it. Only a state that is missing counts as if it were there, as nothing but what its name tells can ever come there.
+///
+/// It waits until the manifest is on the medium by its name. A save may have been cut short right before that, and whoever goes by
+/// what stands there would build upon a project that is gone where the power fails.
+///
+/// # Errors
+///
+/// Where something cannot be read.
+pub fn imprint<F: Folder>(folder: &mut F, opened: &Opened) -> Result<Imprint, F::Error> {
+    folder.settle("")?;
+    let manifest = folder.read(MANIFEST)?.unwrap_or_default();
+    let manifest = Digest(sha512(&manifest));
+    let mut all = Fingerprint::default();
+    all.add(MANIFEST, manifest)?;
+    for (file, (bytes, _)) in opened.texts.entries() {
+        all.add(file, Digest(sha512(bytes)))?;
+    }
+    for (state, ()) in opened.manifest.states.entries() {
+        let path = state_path(*state)?;
+        let own = folder.read(&path)?.map_or(*state, |bytes| Digest(sha512(&bytes)));
+        all.add(path, own)?;
+    }
+    let fingerprint = all.finish()?;
+    Ok(Imprint { fingerprint, manifest })
 }
 
 /// Goes on with a save that has replaced the manifest, and clears away what one has left that has not: gives the texts that are
@@ -496,6 +582,21 @@ pub fn save<F: Folder>(
     others: &[(Digest, &[u8])],
     over: &[File],
 ) -> Result<Saved<F::Error>, Unsaved<F::Error>> {
+    save_from(folder, last, now, &mut Given(others), over)
+}
+
+/// The same, with media and states that are read one after the other, and only those that the folder does not have.
+///
+/// # Errors
+///
+/// Likewise, and where one of them is neither in the folder nor to be had.
+pub fn save_from<F: Folder, M: Media>(
+    folder: &mut F,
+    last: Last<'_>,
+    now: &Written,
+    media: &mut M,
+    over: &[File],
+) -> Result<Saved<F::Error>, Unsaved<F::Error>> {
     let found = manifest(folder, MANIFEST).map_err(Unsaved::Failed)?;
     let old = manifest(folder, OLD).map_err(Unsaved::Failed)?.and_then(Result::ok);
     let before = match (found, last) {
@@ -520,7 +621,11 @@ pub fn save<F: Folder>(
         // place.
         go_on(folder, before, old.as_ref(), over).map_err(Unsaved::Failed)?;
     }
-    let unfit = prepare(folder, [before, old.as_ref()], now, others, over);
+    let before_that = old.as_ref();
+    if let Some(own) = bring(folder, [before, before_that], &now.manifest, media).map_err(Unsaved::Failed)? {
+        return Err(Unsaved::Medium(own));
+    }
+    let unfit = prepare(folder, [before, before_that], now, over);
     if let Some(unfit) = unfit.map_err(Unsaved::Failed)? {
         return Err(Unsaved::Unfit(unfit));
     }
@@ -561,13 +666,59 @@ fn changed<F: Folder>(
     Ok(changed)
 }
 
-/// Writes all that is new beside what is there, and the manifest that is to be, and waits for all of it. It tells of a file whose
-/// text is not what the manifest promises, and has written no manifest then.
+/// Waits until all names in the directories of these projects are on the medium.
+fn settle<F: Folder>(folder: &mut F, projects: [Option<&Manifest>; 3]) -> Result<(), F::Error> {
+    let directories = directories(projects)?;
+    directories.iter().try_for_each(|directory| folder.settle(directory))
+}
+
+/// Writes the media and states that the folder does not have. It tells of one that it cannot have.
+fn bring<F: Folder, M: Media>(
+    folder: &mut F,
+    [before, old]: [Option<&Manifest>; 2],
+    now: &Manifest,
+    others: &mut M,
+) -> Result<Option<Digest>, F::Error> {
+    // A name that a save before this one has given may not be on the medium yet, nor that one is gone which it has taken away. A new
+    // file by the old one of these names would take its place.
+    settle(folder, [Some(now), before, old])?;
+    let media = now.media.entries().iter().map(|(own, _)| *own);
+    for own in media.chain(now.states.entries().iter().map(|(own, ())| *own)) {
+        let has = |manifest: &Manifest| manifest.media.get(&own).is_some() || manifest.states.get(&own).is_some();
+        let is_known = [before, old].into_iter().flatten().any(has);
+        let is_here = others.has(own)?;
+        // One that the project has had is there, or whoever opened it was told that it is not.
+        if !is_here && (is_known || others.does_without(own)) {
+            continue;
+        }
+        let path = path_of(now, own)?;
+        // One that the project has had is whole. Of one that a save has left which did not come to its end, no one knows.
+        if is_known && folder.has(&path)? {
+            continue;
+        }
+        let bytes = if is_here {
+            others.read(own)?
+        } else {
+            // The project may have had it long ago. It is written anew, as no one knows whether it is on the medium.
+            medium(folder, now, own)?.map(Cow::Owned)
+        };
+        let Some(bytes) = bytes else {
+            return Ok(Some(own));
+        };
+        let new = self::path(&path, NEW)?;
+        folder.make(directory(&path))?;
+        folder.write(&new, &bytes)?;
+        folder.rename(&new, &path)?;
+    }
+    Ok(None)
+}
+
+/// Writes all texts that are new beside what is there, and the manifest that is to be, and waits for all of it. It tells of a file
+/// whose text is not what the manifest promises, and has written no manifest then.
 fn prepare<F: Folder>(
     folder: &mut F,
     [before, old]: [Option<&Manifest>; 2],
     now: &Written,
-    others: &[(Digest, &[u8])],
     over: &[File],
 ) -> Result<Option<File>, F::Error> {
     let Written {
@@ -575,25 +726,6 @@ fn prepare<F: Folder>(
         texts,
         missing,
     } = now;
-    // A name that a save before this one has given may not be on the medium yet, nor that one is gone which it has taken away. A new
-    // file by the old one of these names would take its place.
-    let directories = directories([Some(now), before, old])?;
-    let settle = |folder: &mut F| directories.iter().try_for_each(|directory| folder.settle(directory));
-    settle(folder)?;
-    for (digest, bytes) in others {
-        let path = match now.media.get(digest) {
-            Some(medium) => medium_path(*digest, medium)?,
-            None => state_path(*digest)?,
-        };
-        // One that the project has had is whole. Of one that a save has left which did not come to its end, no one knows.
-        let has = |manifest: &Manifest| manifest.media.get(digest).is_some() || manifest.states.get(digest).is_some();
-        if ![before, old].into_iter().flatten().any(has) || !folder.has(&path)? {
-            let new = self::path(&path, NEW)?;
-            folder.make(directory(&path))?;
-            folder.write(&new, bytes)?;
-            folder.rename(&new, &path)?;
-        }
-    }
     for (file, digest) in now.files.entries() {
         let own = path(file, "")?;
         let stays = !over.contains(file) && before.and_then(|before| before.files.get(file)) == Some(digest);
@@ -618,6 +750,6 @@ fn prepare<F: Folder>(
     }
     folder.write(&path(MANIFEST, NEW)?, now.write()?.as_bytes())?;
     // The manifest tells of all that is there, among which may be what a save has left that did not come to its end.
-    settle(folder)?;
+    settle(folder, [Some(now), before, old])?;
     Ok(None)
 }

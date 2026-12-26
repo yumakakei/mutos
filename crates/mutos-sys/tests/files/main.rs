@@ -16,10 +16,13 @@ use mutos_sys::files::{Directory, Failed};
 
 #[path = "../any/mod.rs"]
 mod any;
+mod growing;
 #[cfg(windows)]
 mod junctions;
 #[cfg(unix)]
 mod links;
+#[cfg(target_os = "linux")]
+mod room;
 
 /// An empty folder of its own for a test, and the same as a directory that is open.
 fn folder(name: &str) -> (PathBuf, Directory) {
@@ -140,6 +143,11 @@ fn no_path_leads_out() {
         assert!(matches!(project.write(path, b""), Err(Failed::Name)), "{path:?}");
         assert!(matches!(project.remove(path), Err(Failed::Name)), "{path:?}");
         assert!(matches!(project.settle(path), Err(Failed::Name)), "{path:?}");
+        assert!(matches!(project.directory(path), Err(Failed::Name)), "{path:?}");
+        assert!(matches!(project.grow(path, 0), Err(Failed::Name)), "{path:?}");
+        assert!(matches!(project.settling(path), Err(Failed::Name)), "{path:?}");
+        assert!(matches!(project.lock(path), Err(Failed::Name)), "{path:?}");
+        assert!(matches!(project.remove_directory(path), Err(Failed::Name)), "{path:?}");
         assert!(matches!(project.rename(path, "b"), Err(Failed::Name)), "{path:?}");
         assert!(matches!(project.rename("a", path), Err(Failed::Name)), "{path:?}");
     }

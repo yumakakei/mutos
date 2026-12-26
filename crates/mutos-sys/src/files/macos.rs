@@ -16,7 +16,7 @@ use std::mem::offset_of;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _, OwnedFd};
 use std::ptr::NonNull;
 
-pub use super::unix::{LONGEST, chosen, make, remove, rename};
+pub use super::unix::{LONGEST, chosen, make, private, remove, remove_directory, rename};
 use super::unix::{done, terminated};
 use super::{Failed, Kind};
 
@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn openat(directory: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
     fn fstatat(directory: c_int, name: *const c_char, found: *mut Found, flags: c_int) -> c_int;
     fn fsync(file: c_int) -> c_int;
+    fn fcntl(file: c_int, command: c_int, ...) -> c_int;
     fn fdopendir(directory: c_int) -> *mut c_void;
     fn readdir(listing: *mut c_void) -> *const Entry;
     fn closedir(listing: *mut c_void) -> c_int;
@@ -51,6 +52,16 @@ struct Entry {
     name: [c_char; 1024],
 }
 
+/// `struct fstore` of `sys/fcntl.h`: how much room a file is to have beyond what it has.
+#[repr(C)]
+struct Room {
+    flags: u32,
+    place: c_int,
+    from: i64,
+    length: i64,
+    done: i64,
+}
+
 /// The rights of a file as the functions of the system take them.
 pub type Mode = u16;
 
@@ -65,6 +76,12 @@ const CLOSE_ON_EXEC: c_int = 0x100_0000;
 const NO_LINKS: c_int = 0x2000_0000;
 /// `AT_SYMLINK_NOFOLLOW`: of a link the kind is its own.
 const LINK_ITSELF: c_int = 0x20;
+/// `AT_REMOVEDIR`.
+pub const REMOVE_DIRECTORY: c_int = 0x80;
+/// `F_PREALLOCATE`, with `F_ALLOCATEALL` and `F_PEOFPOSMODE`: all of the room or none, behind what the file has.
+const RESERVE: c_int = 42;
+const ALL: u32 = 0x4;
+const BEHIND: c_int = 3;
 
 /// How a directory is opened that the user has chosen: not as a terminal, and without waiting for anyone, whatever stands there.
 pub const WAITS_FOR_NO_ONE: c_int = NO_WAIT | NO_TERMINAL;
@@ -133,6 +150,29 @@ pub fn anew(directory: &File, name: &str) -> io::Result<File> {
     open(directory, name, WRITE | CREATE | EXCLUSIVE | NO_TERMINAL, 0o666)
 }
 
+/// A file that is there, for writing.
+pub fn again(directory: &File, name: &str) -> io::Result<File> {
+    open(directory, name, WRITE | NO_WAIT | NO_TERMINAL, 0)
+}
+
+/// Sets room aside for a file, from its end or that of the room which it has.
+pub fn reserve(file: &File, from: u64, to: u64) -> io::Result<()> {
+    let mut room = Room {
+        flags: ALL,
+        place: BEHIND,
+        from: 0,
+        length: i64::try_from(to.saturating_sub(from)).map_err(|_| ErrorKind::InvalidInput)?,
+        done: 0,
+    };
+    // SAFETY: the descriptor is that of a file that is open, and what this command reads and writes is there and has its form.
+    let answer = unsafe { fcntl(file.as_raw_fd(), RESERVE, &raw mut room) };
+    if answer == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 /// Waits until the names in a directory are on the medium.
 pub fn settle_names(directory: &File) -> io::Result<()> {
     settle(directory)
@@ -146,6 +186,11 @@ pub fn settle(file: &File) -> io::Result<()> {
         // SAFETY: the descriptor is that of a file that is open.
         done(unsafe { fsync(file.as_raw_fd()) })
     })
+}
+
+/// The same, as macOS has nothing less.
+pub fn settle_contents(file: &File) -> io::Result<()> {
+    settle(file)
 }
 
 /// The names of a directory while they are read.

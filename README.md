@@ -25,7 +25,7 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-The first of the computational parts that nodes share, milestone M1 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14), are in place. Milestone M2, the graph, the timeline and the project files, is under way. MUTOS makes no sound yet.
+Milestones M1 and M2 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §14) are in place: the first of the computational parts that nodes share, and the graph, the timeline, the project files and the recovery of work that is not saved. The engine, milestone M3, is next. MUTOS makes no sound yet.
 
 `mutos-math` holds the elementary functions: sines, powers, logarithms, tanh and the like. Each errs by at most a little more than half a unit in the last place, the least that a rounding can, where those of the systems' own libraries err by up to several.
 
@@ -46,11 +46,13 @@ A note has any pitch, by its name or by a number, with the sign of any tradition
 
 `mutos-graph` holds the graph: nodes, the edges between their typed ports, and subgraphs, one in another as deep as one likes. It checks that types and channel layouts fit and that no signal goes round for ever, without expanding the subgraphs, and expands them.
 
-`mutos-sys` opens the files of a project by their names below its folder. A folder that someone else has made does not lead out of itself: no link is followed, only regular files are read, and nothing that stands in the place of one makes MUTOS wait. It calls the functions of Linux, macOS and Windows that can do this, which it declares by hand.
+`mutos-sys` opens the files of a project by their names below its folder. A folder that someone else has made does not lead out of itself: no link is followed, only regular files are read, and nothing that stands in the place of one makes MUTOS wait. It calls the functions of Linux, macOS and Windows that can do this, which it declares by hand. It also keeps files that no other user can open, to which more is added while a thread waits for them to be on the disk, and locks by which a second MUTOS stays away.
 
 `mutos-edit` changes a project: by steps, each of which is made as a whole or not at all, tells which nodes and which part of which lanes it concerns, and can be undone and made again. A project in which something is wrong, as in files that someone has edited by hand, can be put right step by step.
 
 `mutos-project` reads and writes the files of a project: text in lines, easy to edit by hand, for the graph, the lanes, the scales and all else, and a manifest with the SHA-512 hash of every file, which `mutos-hash` computes. It reads all files of a project together and tells at once what is wrong with any of them. What it does not know in a file, such as what a later version has added, it keeps and writes back. It brings a library of more than 500 scales, chords and tunings from many traditions, each with where it is from. It tells each edit in lines of the same form too, by which another copy of the project can follow it. It saves a project as a folder such that, at whatever moment the power fails, the folder holds the project whole, as it was before or as it is after, and it writes over nothing that someone else has changed.
+
+`mutos-core` holds a project while someone works on it. Whatever is done goes into a recovery journal right after it has been done, and the journal is gone once the project is saved. Where MUTOS or the system comes to an end in between, the work is taken up again from there.
 
 Apart from `mutos-tools`, the other 12 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 
@@ -63,6 +65,7 @@ Apart from `mutos-tools`, the other 12 crates are still empty. Around them stand
 | `mutos-timeline` | The timeline: lanes, time in beats and in seconds as rational numbers, the tempo map | M2 |
 | `mutos-edit` | Edit operations, undo and redo, and what of a project a change concerns | M2 |
 | `mutos-project` | Project files: the folder form and the single-file form | M2, M8 |
+| `mutos-core` | The core process: the one state of a project, saving it, the recovery journal, and later the other processes | M2, M5, M6 |
 | `mutos-engine` | The engine: compiling the graph, running it in parallel | M3 |
 | `mutos-mixer` | The mixers: stereo, and spatial later | M3 |
 | `mutos-nodes` | The built-in nodes | M3, M8 |

@@ -11,6 +11,19 @@ name = "mutos-capi"
 version = "0.1.0"
 
 [[package]]
+name = "mutos-core"
+version = "0.1.0"
+dependencies = [
+ "mutos-edit",
+ "mutos-graph",
+ "mutos-hash",
+ "mutos-math",
+ "mutos-project",
+ "mutos-sys",
+ "mutos-timeline",
+]
+
+[[package]]
 name = "mutos-edit"
 version = "0.1.0"
 dependencies = [

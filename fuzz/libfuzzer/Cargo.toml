@@ -36,6 +36,7 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
+mutos-core = { path = "../../crates/mutos-core" }
 mutos-edit = { path = "../../crates/mutos-edit" }
 mutos-graph = { path = "../../crates/mutos-graph" }
 mutos-hash = { path = "../../crates/mutos-hash" }
@@ -147,6 +148,13 @@ bench = false
 [[bin]]
 name = "tempo"
 path = "fuzz_targets/tempo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "works"
+path = "fuzz_targets/works.rs"
 test = false
 doc = false
 bench = false

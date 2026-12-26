@@ -15,3 +15,4 @@
 //! The crate gains each function with the first milestone that needs it.
 
 pub mod files;
+pub mod random;

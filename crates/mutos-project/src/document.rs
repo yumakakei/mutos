@@ -10,7 +10,7 @@
 //! does not know, which stays where it stands however often the project is read and written.
 
 use std::collections::TryReserveError;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use mutos_edit::{Project, Refused};
 use mutos_graph::{Digest, Id, Kind, Space, Table};
@@ -18,15 +18,17 @@ use mutos_hash::sha512;
 use mutos_timeline::Content;
 
 use crate::canvas::{self, CanvasFile};
+use crate::folder::state_path;
 use crate::graph::{self, GraphFile};
 use crate::guides::{self, GuidesFile};
+use crate::journal::Imprint;
 use crate::kept::{Kept, Notice, Read};
 use crate::lane::{self, LaneFile};
-use crate::manifest::{self, File, Manifest, Number};
+use crate::manifest::{self, File, MANIFEST, Manifest, Number};
 use crate::meta::{self, MetaFile};
 use crate::scales::{self, ScalesFile};
 use crate::settings::{self, SettingsFile};
-use crate::words::{Fault, Numbering, Wrong};
+use crate::words::{Fault, Numbering, Page, Wrong, written};
 
 /// A project with all that its files hold.
 #[derive(Debug, PartialEq)]
@@ -154,6 +156,45 @@ pub struct Written {
     pub texts: Table<File, Vec<u8>>,
     /// Those of which no one has the text any more, though the manifest tells of them, so that they count once they are back.
     pub missing: Vec<File>,
+}
+
+impl Written {
+    /// By what the project is known again once it has been saved in a folder.
+    ///
+    /// # Errors
+    ///
+    /// Where there is no memory to look at it.
+    pub fn imprint(&self) -> Result<Imprint, fmt::Error> {
+        let manifest = Digest(sha512(self.manifest.write()?.as_bytes()));
+        let mut all = Fingerprint::default();
+        all.add(MANIFEST, manifest)?;
+        for (file, bytes) in self.texts.entries() {
+            all.add(file, Digest(sha512(bytes)))?;
+        }
+        for (state, ()) in self.manifest.states.entries() {
+            all.add(state_path(*state).map_err(memory)?, *state)?;
+        }
+        let fingerprint = all.finish()?;
+        Ok(Imprint { fingerprint, manifest })
+    }
+}
+
+/// The digest of the paths and the digests of all files, in the order of their paths, as `sha512sum` tells them.
+#[derive(Default)]
+pub(crate) struct Fingerprint(Vec<(String, Digest)>);
+
+impl Fingerprint {
+    pub(crate) fn add(&mut self, path: impl fmt::Display, digest: Digest) -> fmt::Result {
+        push(&mut self.0, (written(path)?, digest)).map_err(memory)
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Digest, fmt::Error> {
+        self.0.sort_unstable();
+        let mut all = Page::bare();
+        let mut files = self.0.iter();
+        files.try_for_each(|(path, digest)| writeln!(all, "{digest:?}  {path}"))?;
+        Ok(Digest(sha512(all.as_str().as_bytes())))
+    }
 }
 
 fn push<T>(list: &mut Vec<T>, item: T) -> Result<(), TryReserveError> {

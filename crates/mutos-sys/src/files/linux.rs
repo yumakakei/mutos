@@ -13,14 +13,15 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Seek as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 
-use super::unix::terminated;
-pub use super::unix::{LONGEST, chosen, make, remove, rename};
+pub use super::unix::{LONGEST, chosen, make, private, remove, remove_directory, rename};
+use super::unix::{done, terminated};
 use super::{Failed, Kind};
 
 unsafe extern "C" {
     // glibc has no function of its own for openat2.
     fn syscall(number: c_long, ...) -> c_long;
     fn getdents64(directory: c_int, entries: *mut c_void, length: usize) -> isize;
+    fn fallocate(file: c_int, mode: c_int, from: i64, length: i64) -> c_int;
 }
 
 /// The number of openat2, which is the same on all architectures.
@@ -44,6 +45,11 @@ const CLOSE_ON_EXEC: u64 = 0o2_000_000;
 const PLACE: u64 = 0o10_000_000;
 /// `RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_SYMLINKS` and `RESOLVE_BENEATH`.
 const NO_LINKS: u64 = 0x02 | 0x04 | 0x08;
+
+/// `AT_REMOVEDIR`.
+pub const REMOVE_DIRECTORY: c_int = 0x200;
+/// `FALLOC_FL_KEEP_SIZE`: the file has room, but no more bytes than before.
+const KEEP_SIZE: c_int = 0x1;
 
 /// ELOOP: what openat2 says of a link.
 const LOOP: i32 = 40;
@@ -117,9 +123,27 @@ pub fn anew(directory: &File, name: &str) -> io::Result<File> {
     open(directory, name, WRITE | CREATE | EXCLUSIVE | NO_TERMINAL, 0o666)
 }
 
+/// A file that is there, for writing.
+pub fn again(directory: &File, name: &str) -> io::Result<File> {
+    open(directory, name, WRITE | NO_WAIT | NO_TERMINAL, 0)
+}
+
+/// Sets room aside for a file, from its end or that of the room which it has.
+pub fn reserve(file: &File, from: u64, to: u64) -> io::Result<()> {
+    let length = i64::try_from(to.saturating_sub(from)).map_err(|_| ErrorKind::InvalidInput)?;
+    let from = i64::try_from(from).map_err(|_| ErrorKind::InvalidInput)?;
+    // SAFETY: the call takes numbers alone, and the descriptor is that of a file that is open.
+    done(unsafe { fallocate(file.as_raw_fd(), KEEP_SIZE, from, length) })
+}
+
 /// Waits until a file is on the medium.
 pub fn settle(file: &File) -> io::Result<()> {
     file.sync_all()
+}
+
+/// Waits until what a file holds is on the medium, though not when it was changed last, by `fdatasync`.
+pub fn settle_contents(file: &File) -> io::Result<()> {
+    file.sync_data()
 }
 
 /// Waits until the names in a directory are on the medium.

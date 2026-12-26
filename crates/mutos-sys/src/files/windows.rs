@@ -223,6 +223,12 @@ pub fn chosen(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// A directory that is as private as the one in which it lies.
+pub fn private(path: &Path) -> io::Result<File> {
+    std::fs::create_dir_all(path)?;
+    chosen(path)
+}
+
 /// What stands at a place, which is not read for that.
 pub fn kind(within: &File, path: &str) -> io::Result<Kind> {
     let found = open(within, path, 0, OPEN, 0)?.metadata()?;
@@ -248,6 +254,11 @@ pub fn directory(within: &File, path: &str) -> io::Result<File> {
 /// A file that was not there.
 pub fn anew(directory: &File, name: &str) -> io::Result<File> {
     open(directory, name, WRITE, CREATE, NO_DIRECTORY)
+}
+
+/// A file that is there, for writing.
+pub fn again(directory: &File, name: &str) -> io::Result<File> {
+    open(directory, name, WRITE, OPEN, NO_DIRECTORY)
 }
 
 /// Makes a directory, unless one is there.
@@ -303,21 +314,41 @@ pub fn rename(directory: &File, from: &str, to: &str) -> io::Result<()> {
 
 /// Takes away a name that is not that of a directory.
 pub fn remove(directory: &File, name: &str) -> io::Result<()> {
-    let own = open_itself(directory, name, DELETE, OPEN, NO_DIRECTORY)?;
+    remove_itself(&open_itself(directory, name, DELETE, OPEN, NO_DIRECTORY)?)
+}
+
+/// Takes away a directory in which there is nothing.
+pub fn remove_directory(directory: &File, name: &str) -> io::Result<()> {
+    remove_itself(&open(directory, name, DELETE, OPEN, DIRECTORY)?)
+}
+
+fn remove_itself(own: &File) -> io::Result<()> {
     // `FileDispositionInformationEx`: at once, though someone reads it, and though it is read-only.
-    tell(&own, &(0x1_u32 | 0x2 | 0x10), 64).or_else(|error| {
+    tell(own, &(0x1_u32 | 0x2 | 0x10), 64).or_else(|error| {
         // `FileDispositionInformation`: once no one has it open.
         if is_unknown(&error) {
-            tell(&own, &1_u8, 13)
+            tell(own, &1_u8, 13)
         } else {
             Err(error)
         }
     })
 }
 
+/// Sets room aside for a file, up to so many bytes, by `FileAllocationInformation`. It is never less than the file has, which would
+/// cut it off.
+pub fn reserve(file: &File, _: u64, to: u64) -> io::Result<()> {
+    let to = i64::try_from(to).map_err(|_| ErrorKind::InvalidInput)?;
+    tell(file, &to, 19)
+}
+
 /// Waits until a file is on the medium.
 pub fn settle(file: &File) -> io::Result<()> {
     file.sync_all()
+}
+
+/// The same, as Windows has nothing less that would do.
+pub fn settle_contents(file: &File) -> io::Result<()> {
+    settle(file)
 }
 
 /// Waits until the names in a directory are on the medium. That takes the right to add a file to it, with which it is opened once

@@ -297,7 +297,80 @@ impl Ground {
             }
         }
         assert!(is_as(&says(&self.own.settle(path)), &expected), "{path:?}: {there:?}");
+        // The folder itself is open already.
+        if !path.is_empty() {
+            let below = self.own.directory(path);
+            assert!(is_as(&says(&below), &expected), "{path:?}: {there:?}, {below:?}");
+            assert_eq!(
+                below.is_ok_and(|below| below.is_some()),
+                there == At::Directory,
+                "{path:?}"
+            );
+        }
         expected
+    }
+
+    /// Takes a lock, or waits for a file, and tells what came of it.
+    fn holds(&self, path: &str, is_lock: bool) -> Says {
+        let there = at(&self.project, path);
+        let expected = match &there {
+            At::Name => Says::Name,
+            At::Link | At::OwnLink => Says::Link,
+            At::Kind | At::Directory => Says::Kind,
+            At::Nothing | At::File(_) => Says::Done,
+        };
+        if is_lock {
+            let above = path.rsplit_once('/').map_or("", |(above, _)| above);
+            let has_place = above.is_empty() || at(&self.project, above) == At::Directory;
+            let lock = self.own.lock(path);
+            let said = says(&lock);
+            if there == At::Nothing && !has_place {
+                assert_eq!(said, Says::Missing, "{path:?}");
+                return said;
+            }
+            assert!(is_as(&said, &expected), "{path:?}: {there:?}, {lock:?}");
+            if let Ok(lock) = lock {
+                assert!(lock.is_some(), "{path:?}: no one else has it");
+                // What the file holds is as it was, though now it is there.
+                let there = if let At::File(bytes) = there { bytes } else { vec![] };
+                assert_eq!(at(&self.project, path), At::File(there), "{path:?}");
+                assert!(self.own.lock(path).is_ok_and(|again| again.is_none()), "{path:?}");
+            }
+        } else {
+            let settling = self.own.settling(path);
+            assert!(is_as(&says(&settling), &expected), "{path:?}: {there:?}, {settling:?}");
+            let settling = settling.ok().flatten();
+            assert_eq!(settling.is_some(), matches!(there, At::File(_)), "{path:?}");
+            settling
+                .map_or(Ok(()), mutos_sys::files::Settling::wait)
+                .expect("a file on the medium");
+        }
+        expected
+    }
+
+    /// Takes a directory away, which only comes to something where it is empty.
+    fn takes_directory_away(&self, path: &str, there: &At, within: Says) -> Says {
+        let is_empty = || {
+            let mut within = fs::read_dir(self.project.join(path)).expect("a directory");
+            within.next().is_none()
+        };
+        let is_gone = *there == At::Directory && is_empty();
+        let said = says(&self.own.remove_directory(path));
+        match there {
+            At::Directory if is_gone => {
+                assert_eq!(said, Says::Done, "{path:?}");
+                assert_eq!(at(&self.project, path), At::Nothing, "{path:?}");
+            }
+            At::Directory | At::File(_) | At::OwnLink => {
+                assert_ne!(said, Says::Done, "{path:?}: {there:?}");
+                assert_eq!(at(&self.project, path), *there, "{path:?}");
+            }
+            _ => {
+                let within = if within == Says::Missing { Says::Done } else { within };
+                assert!(is_as(&said, &within), "{path:?}: {said:?}, not {within:?}");
+            }
+        }
+        said
     }
 
     /// Changes something by a path, and tells what came of it.
@@ -313,10 +386,21 @@ impl Ground {
             At::Kind | At::File(_) => Says::Kind,
         };
         let is_directory = there == At::Directory;
-        match drawn.below(4) {
-            0 => {
-                let bytes = drawn.bytes();
-                let said = says(&self.own.write(path, &bytes));
+        match drawn.below(6) {
+            which @ (0 | 4) => {
+                let mut bytes = drawn.bytes();
+                let said = if which == 0 {
+                    says(&self.own.write(path, &bytes))
+                } else {
+                    // The same in two parts.
+                    let more = drawn.bytes();
+                    let grown = self.own.grow(path, 1 << (4 * drawn.below(5))).and_then(|mut file| {
+                        file.add(&bytes)?;
+                        file.add(&more)
+                    });
+                    bytes.extend(&more);
+                    says(&grown)
+                };
                 if is_directory {
                     assert_ne!(said, Says::Done, "{path:?}");
                 } else {
@@ -340,6 +424,7 @@ impl Ground {
                 }
                 said
             }
+            5 => self.takes_directory_away(path, &there, within),
             2 => {
                 let to = drawn.one(&["a", "b", "graph.txt", "a/b", ".."]);
                 let to = if drawn.below(4) == 0 || above.is_empty() {
@@ -400,12 +485,13 @@ pub fn paths(path: &Path, bytes: &[u8]) -> Counts {
     let mut counts = Counts::default();
     while !drawn.0.is_empty() {
         let own = |drawn: &mut Drawn<'_>| drawn.any_path();
-        let said = match drawn.below(4) {
-            0 | 1 => {
+        let said = match drawn.below(10) {
+            0..5 => {
                 ground.someone_changes(&mut drawn);
                 continue;
             }
-            2 => ground.looks(&own(&mut drawn)),
+            5 | 6 => ground.looks(&own(&mut drawn)),
+            which @ (7 | 8) => ground.holds(&own(&mut drawn), which == 7),
             _ => {
                 let path = own(&mut drawn);
                 ground.changes(&path, &mut drawn)

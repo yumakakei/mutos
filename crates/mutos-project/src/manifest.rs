@@ -20,6 +20,9 @@ use crate::reader::{Filling, Reader, Whole};
 use crate::values::{Fraction, Named, digest, fraction, name};
 use crate::words::{Fault, Gathered, Page, Quoted, Stop, Words, Wrong, id, text, whole};
 
+/// The path of the manifest itself.
+pub(crate) const MANIFEST: &str = "manifest.txt";
+
 /// A file of text of a project. No name in a manifest leads out of the project.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum File {

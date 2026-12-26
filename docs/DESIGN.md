@@ -2244,6 +2244,8 @@ A lane of a sort that is not known is kept as a whole.
 | 6 | The texts take their names, and the files of lanes that are gone are removed | The project as saved. Of two files the one counts whose hash the manifest has, and the next one who opens the project goes on with this step |
 
 - Media are addressed by content and never change, so new ones are only added.
+- **A medium that is nowhere is told, and not left out.** Where neither the project's folder nor that of the work (§11.11) has a medium or a state of which the project tells, nothing is saved, and the user decides whether to go without it. One that was missing when the project was opened is not asked about again.
+- **Whoever saves elsewhere takes the media along.** They are read one after the other from the folder where the project has been and from that of the work, and compared with their hashes. The first folder stays as it is. No project is saved into a folder that has one already.
 - The previous manifest is kept, one of it, and the project is restored from it where the manifest is damaged.
 - This is tested on a model of a disk. On it, a name that has not been made durable may be the old one or the new one, in any combination, and what a file holds may be all, half or nothing. After every step of a save, each such state opens as one of the two projects.
 - Replacing the manifest takes different steps on each system (in files of each system):
@@ -2342,6 +2344,8 @@ The basis of the defence is not to run dangerous code in isolation, but **not to
 - **The trust level is never put into the project.** Otherwise, whoever made the project could write "trusted" there. It is recorded in the local data of the application, and §11.8 sets the defences against tampering with it. It does not affect the sound. It is the judgement of the machine's owner, so the rule of principle 5 that settings which affect the sound are saved in the project does not cover it.
 - What is recorded is not the path but a **fingerprint of the contents**: the SHA-512 of the names and the SHA-512, in the order of the names, of all the files of the manifest, the graph, the timeline, the metadata and the states of the plugins.
   - **The SHA-512 are computed from the files themselves. Those written in the manifest are not used.** Files that are edited by hand are read even where their hashes do not match (§11.5), so trusting the values of the manifest would open a project whose graph alone was exchanged as trusted still.
+  - Each file is a line of the text of which the fingerprint is taken: its SHA-512 in 128 hexadecimal digits, two spaces and its path, as `sha512sum` writes them. So anyone can compute it with that alone.
+  - A state that is missing counts with the hash that its name tells. That it is missing is told in another way (§11.2), and no one gains anything by taking it away.
   - Media are left out of the fingerprint, as the graph and the manifest point to them by the hashes of their contents. Their contents are compared with their names when they are read.
 - When MUTOS saves a project that is trusted or restricted, the new fingerprint is recorded at the same level. Projects of one's own open without being asked about.
 - **Trusted folders:** projects in the folders that the user has registered open as trusted even when they are unknown. This serves where the contents change outside MUTOS, as in projects under Git.
@@ -2629,6 +2633,28 @@ Neither the crash of a process nor a power failure is to lose the work. The rele
 - **An operation is written after it has been applied.** Written first, an operation that crashes the core process while it is applied would remain in the journal, and every recovery would crash. Written after, it never enters the journal, and the recovery goes back to right before it.
 - **Nothing is ever appended to an old journal.** After a recovery, a new journal is made. Operations written behind an end that was cut off could not be read.
 
+#### The files of a journal
+
+**A work has a folder of its own in the local data.** In it lie its journals, `1.journal`, `2.journal` and so on, of which the one with the greatest number counts, and the media and states that are not saved yet, named by their hashes.
+
+- No other user can open these folders. On Linux and macOS MUTOS gives them the rights 0700, and on Windows the folder of the local data has such rights already.
+- Each folder of a work has a file `lock`, which MUTOS keeps locked as long as the work is open. So another MUTOS of the same user does not offer it for recovery. The system frees the lock when the process ends, in whatever way.
+- Room is set aside for a journal before it is needed, by default 1 MiB at a time (`fallocate`, `F_PREALLOCATE` and `FileAllocationInformation`), which does not make the file longer.
+
+| Part of a journal | What it is |
+| --- | --- |
+| Its beginning | The line `mutos journal 1`, and 64 random bytes. These stand in the place of a code before the first entry, so that nothing which an older file has left on the disk is taken for an entry |
+| The length and the number of an entry | 8 bytes each, the least first. Numbers begin with 0 |
+| The contents | As many bytes as the length tells |
+| The authentication code | 64 bytes: HMAC-SHA-512 over the first line, the code before it, the length, the number and the contents |
+
+| First word of the contents | What the entry tells |
+| --- | --- |
+| `whole` | The first entry alone: where the project's folder is, by what the project there is known again, whether something had been done to it already, and all files of the project |
+| `made`, `undone`, `redone` | A step, as below |
+| `saving` | By what the project is known that a save is about to make of the one in the folder |
+| `given-up` | That the user has given up what is not saved |
+
 #### How a step is told
 
 **The contents of an entry are lines of text, the same as in the files of the project (§11.3, §11.4).** So what reads and writes the files serves the journal too, and people can read what was done.
@@ -2691,10 +2717,29 @@ Entries that have been written remain even when a process is ended. The danger i
 
 #### How a journal starts, and how it matches the project
 
-- The head of a journal holds **the whole graph and timeline at that time**, so that the journal suffices for the recovery, even where the project has changed. When it has grown long, a new journal that starts from the present whole is written into another file and committed, and then takes over. The old one is not deleted before that.
+- The head of a journal holds **the whole graph and timeline at that time**, so that the journal suffices for the recovery, even where the project has changed. When it has grown long, a new journal that starts from the present whole is written into another file, and whatever is done after that goes there. The old one is not deleted before the new one is on the disk. How long it may grow is a setting, by default 16 MiB beside the project itself.
 - The states of plugins and imported media are written and committed **first**, as files named by the hash of their contents, and the entry that points to them after. The recovery checks the hashes.
 - **Where a save was interrupted:** a save writes the fingerprint (§11.7) of the project to come into the journal, replaces the manifest (§11.5), commits, and then deletes the journal. Where the fingerprint of the project matches that of the journal at the next start, the save was completed, and only the operations after it are left to recover. Where it does not match, the save did not take place.
 - Where the project has been changed outside MUTOS (by Git and so on) and matches neither, nothing is merged automatically: what was recovered opens as another project.
+
+| What stands in the folder at the next start | What MUTOS offers |
+| --- | --- |
+| What the last save was about to make, and nothing has been done since | Nothing, as all is saved. The manifest alone tells this, so that it stays so where a hand has changed another file since |
+| What stood there when the journal began, or what one of the saves was about to make | To go on with the work, which is not saved yet |
+| Something else, or nothing | To open what was recovered as another project |
+
+**What is built upon is committed first.** The end of a process leaves everything as it was, but not everything on the disk, and the power may fail soon after. The steps are taken in such an order that this loses nothing either:
+
+| Step | What could happen otherwise |
+| --- | --- |
+| At the start, the manifest in the folder and the journal that was read are committed before anything goes by them | A save that was completed is lost, or a recovered work that the user has seen |
+| What is recovered is written whole into a new journal and committed, before the user goes on with it | The same, where a commit had failed before. The system may still give the contents then, and call a later commit a success, though they never reach the disk |
+| The last journal that is on the disk stays until a later one is there | Everything is lost, as the new journal alone is not on the disk yet |
+| The names in the folder of the work are committed before a new work begins there | A deleted journal could come back, and count for more than the new one |
+| When all is saved, the journals are deleted in the order of their numbers, and each deletion is committed before the next one | An older one, which knows nothing of the save, would offer what is saved already |
+| A medium gets its name when all of it has been committed | Half a medium could be taken for a whole one |
+| Where a save cannot be told in the journal, a new journal begins before the project is saved | The project in the folder would not be known again |
+| Where it is not known whether a save has come to its end, every later journal tells of both projects from its first entry on | The same |
 
 #### The steps of a recovery
 
@@ -2706,7 +2751,8 @@ Entries that have been written remain even when a process is ended. The danger i
 #### What is tested
 
 - The journals of arbitrary sequences of edit operations are cut at **every position**, have **every byte** broken one at a time, and lose random sectors after the last commit. In every case, the recovered state matches, byte for byte, the state after some number of the operations, applied from the first, and no committed operation is lost.
-- Processes are killed at random moments during edits, the change to a new journal, and saves, with the same result.
+- Processes that work on real files are killed at random moments during edits, the change to a new journal, and saves, over and over in the same folders, with the same result.
+- The folder of the project and that of the work lie on a model of a disk together (§11.5). Someone does anything there, some of which fails, and at any moment MUTOS ends or the power fails. The work is taken up again, over and over. Where MUTOS has ended, only what it was about to do may be lost, and where the power has failed, only what was done since the last commit.
 - With the notifications of a memory shortage simulated, no operation made so far is lost, even if the power failed right after the commit. The core process allocates no memory during a commit (checked by the detection of allocations of §5).
 
 ### 11.12 Safe mode and finding the cause
@@ -2873,6 +2919,7 @@ crates/
   mutos-plugin-host/    the executable that hosts plugins (in an isolated process), the ABIs of CLAP, VST3 and AUv2 declared by hand in Rust
   mutos-edit/           edit operations, steps, and the history of undo and redo (§3.6)
   mutos-project/        reading and writing project files
+  mutos-core/           the core process (§8.4): applying and handing out edit operations, saving, the recovery journal, watching the external processes
   mutos-media/          importing media: telling formats, decoders, taking audio tracks out of containers (§11.5)
   mutos-tools/          tools without a user interface: export (mutos-tools render), checks, benchmarks (mutos-tools bench)
   mutos-canvas/         layout, hit testing, display lists, accessibility trees
@@ -2887,7 +2934,6 @@ Directories to come:
 
 ```
 crates/
-  mutos-core/           the core process (§8.4): applying and handing out edit operations, saving, the recovery journal, watching the external processes
   mutos-proc/           what the processes share: starting, noticing the end, non-blocking exchange, shared memory
   mutos-asio-host/      the executable that loads ASIO drivers (Windows, §8.2), their ABI declared by hand in Rust
   mutos-dialog-host/    the executable that opens file dialogs and does operations of the shell (Windows, §10.12)
@@ -2929,8 +2975,8 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **Input from external devices:** MIDI and UMP messages, and the results of negotiating formats with audio devices.
 - **The cache of prerendering:** the files in the cache's folder are taken as inputs that other processes can rewrite. Reading checks the key against the hash of the file, and what does not match is not used but made again (§5.2). The index of the cache and every chunk of BW64 are fuzzed.
 - **The boundaries between the core process, the audio process and the UI process (§8.4, §8.5):** edit operations, their copies, the hashes that compare them, and connecting again after a restart. Messages of types that may not be sent, answers of an old generation or not asked for, and starting the core process with arbitrary file descriptors and environment variables.
-- **The recovery journal (§11.11):** entries that are cut off, broken, out of order, or from another journal. The lines that tell of steps: a copy of the project follows any steps by them, and has the same files after each; and any other lines are refused, or lead to a project that can be written and read.
-- **The names and kinds of files (§11.13):** paths that lead outside, links, named pipes, devices, reserved names, names that clash by normalization.
+- **The recovery journal (§11.11):** entries that are cut off, broken, out of order, or from another journal, and entries of any contents, with a code that is right. Someone who works for a while, in whose folder and journal any operation may fail, while MUTOS ends or the power fails at any moment: nothing is lost that is kept. The lines that tell of steps: a copy of the project follows any steps by them, and has the same files after each; and any other lines are refused, or lead to a project that can be written and read.
+- **The names and kinds of files (§11.13):** any operations by any paths, among which are locks and files that grow, in a folder that someone else changes meanwhile. Paths that lead outside, links, named pipes, devices, reserved names, names that clash by normalization.
 - **The strings that are shown (§11.13):** tags of markup, control characters, characters that change the direction, escape sequences, extremely long names.
 - **Nesting and expansion (§13.3):** extremely deep nesting, subgraphs that grow exponentially.
 - **The records of where a crash happened (§11.12):** the file of the stages, and the nodes being computed in shared memory. Neither broken values nor those that a plugin has faked crash the core process or loosen the defences.
@@ -3023,4 +3069,4 @@ These belong to the conditions of none of the stages, and come after M6.
 - The strict package of SELinux (§10.11): it is made once the ordinary policy of SELinux is stable.
 - Protection by the user's signature (§11.9): the format of the protected record (§11.8), when M6 sets it, leaves room for a signature to be added later.
 
-M1, the shared computational parts, is the present stage.
+The parts of M1 and M2 are in place, and M3, the engine, is the present stage.

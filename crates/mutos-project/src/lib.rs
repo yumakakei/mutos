@@ -21,6 +21,7 @@ mod edits;
 pub mod folder;
 mod graph;
 mod guides;
+pub mod journal;
 mod kept;
 mod lane;
 mod library;

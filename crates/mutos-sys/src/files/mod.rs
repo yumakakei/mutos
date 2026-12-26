@@ -12,12 +12,16 @@
 //!
 //! Each system has functions that look up a name below a directory that is open already, so that no one can put a link into the
 //! way between a check and what it is for. What they do alike is here, and each has a file of its own.
+//!
+//! What MUTOS keeps for itself, such as the recovery journal (§11.11), lies in a directory that no other user can open. There files
+//! grow while others wait until they are on the medium, and a lock tells whether another process works there.
 
 use std::collections::TryReserveError;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -53,6 +57,8 @@ pub enum Failed {
     Large,
     /// There is no memory for it.
     Memory,
+    /// Someone has waited in vain for this file before. What it holds may not be on the medium, whatever the system says now.
+    Lost,
     /// The system says so.
     System(io::Error),
 }
@@ -65,6 +71,7 @@ impl fmt::Display for Failed {
             Self::Kind => f.write_str("it is another kind of file"),
             Self::Large => f.write_str("the file is too large"),
             Self::Memory => f.write_str("there is not enough memory"),
+            Self::Lost => f.write_str("what was written to it before may not be on the disk"),
             Self::System(error) => error.fmt(f),
         }
     }
@@ -139,12 +146,37 @@ impl Directory {
     ///
     /// Where there is none, or it cannot be read.
     pub fn open(path: &Path, limit: u64) -> Result<Self, Failed> {
-        let own = system::chosen(path)?;
+        Self::of(system::chosen(path)?, limit)
+    }
+
+    /// Opens a directory of MUTOS's own, and makes it where it is not there, with those in which it lies. No other user can open what
+    /// is in it, as far as the system knows users: where one could, that ends here. On Windows it is as private as the
+    /// directory in which it lies, as the local data of a user are.
+    ///
+    /// # Errors
+    ///
+    /// Where it cannot be made, or belongs to another user.
+    pub fn private(path: &Path, limit: u64) -> Result<Self, Failed> {
+        Self::of(system::private(path)?, limit)
+    }
+
+    fn of(own: File, limit: u64) -> Result<Self, Failed> {
         if own.metadata()?.is_dir() {
             Ok(Self { own, limit })
         } else {
             Err(Failed::Kind)
         }
+    }
+
+    /// A directory below this one, by itself; none where there is none.
+    ///
+    /// # Errors
+    ///
+    /// Where something else stands there, or it cannot be read.
+    pub fn directory(&self, path: &str) -> Result<Option<Self>, Failed> {
+        check(path)?;
+        let own = unless_missing(system::directory(&self.own, path))?;
+        own.map(|own| Self::of(own, self.limit)).transpose()
     }
 
     /// Does something with a directory below this one; none where there is no such directory.
@@ -291,6 +323,80 @@ impl Directory {
         Ok(written.ok_or(io::Error::from(ErrorKind::NotFound))?)
     }
 
+    /// Begins a file anew, as [`Self::write`] does, to which more is added from time to time. For so many bytes more than it has, room is
+    /// set aside on the medium, where the file system can do so.
+    ///
+    /// # Errors
+    ///
+    /// Where that fails, or the directory is not there.
+    pub fn grow(&self, path: &str, room: u64) -> Result<Growing, Failed> {
+        let begun = self.beside(path, |directory, name| {
+            unless_missing(system::remove(directory, name))?;
+            let shared = Shared::new(system::anew(directory, name)?, directory)?;
+            let (length, set_aside) = (0, 0);
+            Ok(Growing {
+                shared,
+                length,
+                set_aside,
+                room,
+            })
+        })?;
+        Ok(begun.ok_or(io::Error::from(ErrorKind::NotFound))?)
+    }
+
+    /// What waits until a file that is there is on the medium by this name; none where there is none.
+    ///
+    /// # Errors
+    ///
+    /// Where something else than a regular file stands there, or it cannot be written.
+    pub fn settling(&self, path: &str) -> Result<Option<Settling>, Failed> {
+        if !self.has(path)? {
+            return Ok(None);
+        }
+        let found = self.beside(path, |directory, name| {
+            let Some(file) = unless_missing(system::again(directory, name))? else {
+                return Ok(None);
+            };
+            if !file.metadata()?.is_file() {
+                return Err(Failed::Kind);
+            }
+            Ok(Some(Settling(Shared::new(file, directory)?)))
+        })?;
+        Ok(found.flatten())
+    }
+
+    /// Takes hold of something for this process alone, by a file that is made for that if it is not there. None where someone else
+    /// has it. No one waits.
+    ///
+    /// # Errors
+    ///
+    /// Where the directory is not there, something else than a regular file has the name, or the file system knows no locks.
+    pub fn lock(&self, path: &str) -> Result<Option<Lock>, Failed> {
+        // As with what is read, nothing is opened that is no file.
+        self.has(path)?;
+        let file = self.beside(path, |directory, name| {
+            loop {
+                if let Some(file) = unless_missing(system::file(directory, name))? {
+                    return Ok(file);
+                }
+                // Someone else may make it, or take it away, meanwhile.
+                match system::anew(directory, name) {
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    made => return Ok(made?),
+                }
+            }
+        })?;
+        let file = file.ok_or(io::Error::from(ErrorKind::NotFound))?;
+        if !file.metadata()?.is_file() {
+            return Err(Failed::Kind);
+        }
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Lock(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
     /// Gives a file another name in the same directory, at once in the place of what has it. Where both are names of one file
     /// already, it may keep them.
     ///
@@ -317,6 +423,18 @@ impl Directory {
         Ok(())
     }
 
+    /// Takes a directory away in which there is nothing, if it is there.
+    ///
+    /// # Errors
+    ///
+    /// Where there is something in it, or something else than a directory stands there.
+    pub fn remove_directory(&self, path: &str) -> Result<(), Failed> {
+        self.beside(path, |directory, name| {
+            unless_missing(system::remove_directory(directory, name))
+        })?;
+        Ok(())
+    }
+
     /// Waits until the names in a directory are on the medium as they are now, if there is such a directory.
     ///
     /// # Errors
@@ -327,3 +445,114 @@ impl Directory {
         Ok(())
     }
 }
+
+/// What belongs both to whoever adds to a file and to whoever waits for it.
+#[derive(Debug)]
+struct Shared {
+    file: File,
+    /// The directory in which it has its name.
+    directory: File,
+    /// How it stands on the medium. Whoever waits for it holds this, so that no two wait for one file at once: a system tells of what
+    /// has failed to one of them alone.
+    settled: Mutex<Settled>,
+}
+
+#[derive(Debug, Default)]
+struct Settled {
+    is_named: bool,
+    has_failed: bool,
+}
+
+impl Shared {
+    fn new(file: File, directory: &File) -> Result<Arc<Self>, Failed> {
+        let settled = Mutex::default();
+        // Where a lock takes memory, it does so the first time, which is now, and not when there is little left.
+        drop(settled.lock());
+        Ok(Arc::new(Self {
+            file,
+            directory: directory.try_clone()?,
+            settled,
+        }))
+    }
+}
+
+/// A file to which more and more is added.
+#[derive(Debug)]
+pub struct Growing {
+    shared: Arc<Shared>,
+    /// How many bytes it has, and for how many there is room.
+    length: u64,
+    set_aside: u64,
+    /// For how many more there shall be room.
+    room: u64,
+}
+
+impl Growing {
+    /// Adds something to its end.
+    ///
+    /// # Errors
+    ///
+    /// Where that fails. Any part of it may be there then.
+    pub fn add(&mut self, bytes: &[u8]) -> Result<(), Failed> {
+        let length = self
+            .length
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        if length > self.set_aside && self.room > 0 {
+            let more = length.saturating_add(self.room);
+            // Where this fails, the file grows without it, or cannot, which is told then.
+            _ = system::reserve(&self.shared.file, self.set_aside.max(self.length), more);
+            self.set_aside = more;
+        }
+        (&self.shared.file).write_all(bytes)?;
+        self.length = length;
+        Ok(())
+    }
+
+    /// What waits until all that has been added until now is on the medium.
+    #[must_use]
+    pub fn settling(&self) -> Settling {
+        Settling(Arc::clone(&self.shared))
+    }
+}
+
+/// What waits until a file is on the medium, by its name and with all that it had when this was asked for. As that may take long,
+/// another thread can do so. No memory is needed for it.
+#[derive(Debug)]
+pub struct Settling(Arc<Shared>);
+
+impl Settling {
+    /// Waits.
+    ///
+    /// # Errors
+    ///
+    /// Where that fails, or has failed for this file before. No one knows then what is on the medium, and a system would say the next
+    /// time that all is well.
+    pub fn wait(self) -> Result<(), Failed> {
+        let Shared {
+            file,
+            directory,
+            settled,
+        } = &*self.0;
+        let mut settled = settled.lock().unwrap_or_else(PoisonError::into_inner);
+        if settled.has_failed {
+            return Err(Failed::Lost);
+        }
+        settled.has_failed = true;
+        system::settle_contents(file)?;
+        // A name that is there once stays there. Whoever gives the file another one waits for that apart.
+        if !settled.is_named {
+            settle_names(directory)?;
+            settled.is_named = true;
+        }
+        settled.has_failed = false;
+        Ok(())
+    }
+}
+
+/// Something that this process holds alone, until this is dropped or the process ends, in whatever way.
+#[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "the file is open as long as this is there, and that is all there is to it"
+)]
+pub struct Lock(File);
