@@ -10,11 +10,14 @@
 //! for which no one has waited, and any part of what files hold for which no one has.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
-use mutos_project::folder::{Folder as _, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
+use mutos_project::folder::{Folder, Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{File, Kept, Manifest, Medium, Number};
+use mutos_sys::files::Directory;
 
 mod disk;
 
@@ -113,16 +116,16 @@ impl Project {
         }
     }
 
-    fn save(&self, disk: &mut Disk, before: Option<&Manifest>) -> Result<Saved<Broken>, Unsaved<Broken>> {
+    fn save<F: Folder>(&self, disk: &mut F, before: Option<&Manifest>) -> Result<Saved<F::Error>, Unsaved<F::Error>> {
         self.save_over(disk, before, &[])
     }
 
-    fn save_over(
+    fn save_over<F: Folder>(
         &self,
-        disk: &mut Disk,
+        disk: &mut F,
         before: Option<&Manifest>,
         over: &[File],
-    ) -> Result<Saved<Broken>, Unsaved<Broken>> {
+    ) -> Result<Saved<F::Error>, Unsaved<F::Error>> {
         let others: Vec<(Digest, &[u8])> = self
             .media
             .iter()
@@ -972,4 +975,76 @@ fn without_its_manifest_the_last_save_is_gone_on_with() {
             assert!(own.eq(texts), "{}", shown(&image));
         }
     }
+}
+
+/// All files in a folder of the system, by their paths below it.
+fn files_in(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut open = vec![folder.to_owned()];
+    while let Some(directory) = open.pop() {
+        for entry in fs::read_dir(directory).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                open.push(path);
+                continue;
+            }
+            let own = path.strip_prefix(folder).expect("a path below the folder");
+            let words: Vec<_> = own.iter().map(|word| word.to_string_lossy()).collect();
+            files.insert(words.join("/"), fs::read(&path).expect("a file"));
+        }
+    }
+    files
+}
+
+/// An empty folder with these files.
+fn folder_of(path: &Path, files: &BTreeMap<String, Vec<u8>>) -> Directory {
+    if path.exists() {
+        fs::remove_dir_all(path).expect("an earlier folder");
+    }
+    fs::create_dir_all(path).expect("a folder");
+    for (own, bytes) in files {
+        let file = path.join(own);
+        fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
+        fs::write(file, bytes).expect("a file");
+    }
+    Directory::open(path, 1 << 20).expect("the folder")
+}
+
+/// A folder of the system comes to hold what the model does, after whole saves and after what a failure of the power has left of one.
+#[test]
+fn a_folder_of_the_system_is_saved_alike() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("saving");
+    let mut drawn = Drawn(7);
+    let mut cut = 0;
+    for _ in 0..6 {
+        let mut disk = Disk::new();
+        disk.is_other = true;
+        let mut folder = folder_of(&path, &BTreeMap::new());
+        let mut before = None::<Project>;
+        for _ in 0..4 {
+            let now = drawn.project();
+            let manifest = before.as_ref().map(Project::manifest);
+            disk.moments = Some(vec![]);
+            assert_eq!(now.save(&mut disk, manifest.as_ref()), Ok(Saved::Whole));
+            let saved = now.save(&mut folder, manifest.as_ref());
+            assert!(matches!(saved, Ok(Saved::Whole)), "{saved:?}");
+            assert_eq!(files_in(&path), disk.files());
+            assert_eq!(open(&mut folder).ok(), opened(&disk).ok());
+            let moments = disk.moments.take().expect("the moments of a save");
+            before = Some(now);
+            if drawn.below(2) == 0 {
+                // The model is cut short, the folder gets what is left there, and the next save goes on from that.
+                let last = moments[moments.len() - 1 - drawn.below(moments.len() / 3)].after(|ways| drawn.below(ways));
+                if before.as_ref().is_some_and(|now| now.is_on(&last)) {
+                    cut += usize::from(last.files().keys().any(|own| own.contains(".mutos-new")));
+                    // Windows keeps the name of a directory that is open.
+                    drop(folder);
+                    folder = folder_of(&path, &last.files());
+                    assert_eq!(open(&mut folder).ok(), opened(&last).ok());
+                    disk = last;
+                }
+            }
+        }
+    }
+    assert!(cut > 2, "{cut}");
 }

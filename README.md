@@ -46,11 +46,13 @@ A note has any pitch, by its name or by a number, with the sign of any tradition
 
 `mutos-graph` holds the graph: nodes, the edges between their typed ports, and subgraphs, one in another as deep as one likes. It checks that types and channel layouts fit and that no signal goes round for ever, without expanding the subgraphs, and expands them.
 
+`mutos-sys` opens the files of a project by their names below its folder. A folder that someone else has made does not lead out of itself: no link is followed, only regular files are read, and nothing that stands in the place of one makes MUTOS wait. It calls the functions of Linux, macOS and Windows that can do this, which it declares by hand.
+
 `mutos-edit` changes a project: by steps, each of which is made as a whole or not at all, tells which nodes and which part of which lanes it concerns, and can be undone and made again. A project in which something is wrong, as in files that someone has edited by hand, can be put right step by step.
 
-`mutos-project` reads and writes the files of a project: text in lines, easy to edit by hand, for the graph, the lanes, the scales and all else, and a manifest with the SHA-512 hash of every file, which `mutos-hash` computes. What it does not know in a file, such as what a later version has added, it keeps and writes back. It brings a library of more than 500 scales, chords and tunings from many traditions, each with where it is from. It saves a project as a folder such that, at whatever moment the power fails, the folder holds the project whole, as it was before or as it is after, and it writes over nothing that someone else has changed. The part beneath that works on the files of each operating system is to follow.
+`mutos-project` reads and writes the files of a project: text in lines, easy to edit by hand, for the graph, the lanes, the scales and all else, and a manifest with the SHA-512 hash of every file, which `mutos-hash` computes. What it does not know in a file, such as what a later version has added, it keeps and writes back. It brings a library of more than 500 scales, chords and tunings from many traditions, each with where it is from. It saves a project as a folder such that, at whatever moment the power fails, the folder holds the project whole, as it was before or as it is after, and it writes over nothing that someone else has changed.
 
-Apart from `mutos-tools`, the other 13 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
+Apart from `mutos-tools`, the other 12 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |

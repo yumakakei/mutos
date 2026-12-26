@@ -42,6 +42,7 @@ mutos-hash = { path = "../../crates/mutos-hash" }
 mutos-kernels = { path = "../../crates/mutos-kernels" }
 mutos-math = { path = "../../crates/mutos-math" }
 mutos-project = { path = "../../crates/mutos-project" }
+mutos-sys = { path = "../../crates/mutos-sys" }
 mutos-timeline = { path = "../../crates/mutos-timeline" }
 libfuzzer-sys = "=0.4.13"
 
@@ -111,6 +112,13 @@ bench = false
 [[bin]]
 name = "math"
 path = "fuzz_targets/math.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "paths"
+path = "fuzz_targets/paths.rs"
 test = false
 doc = false
 bench = false

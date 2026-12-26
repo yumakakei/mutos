@@ -12,4 +12,6 @@
 //! appearing only on the declarations of modules, and each call is one unsafe block whose comment
 //! says what makes it sound.
 //!
-//! Nothing is here yet: the crate gains each function with the first milestone that needs it.
+//! The crate gains each function with the first milestone that needs it.
+
+pub mod files;

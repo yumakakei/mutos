@@ -22,6 +22,7 @@ use std::fmt::{self, Write as _};
 
 use mutos_graph::{Digest, Table};
 use mutos_hash::sha512;
+use mutos_sys::files::{Directory, Failed};
 
 use crate::manifest::{File, Manifest, Medium};
 use crate::values::Named;
@@ -95,6 +96,47 @@ pub trait Folder {
     ///
     /// Where that fails.
     fn settle(&mut self, directory: &str) -> Result<(), Self::Error>;
+}
+
+/// One of the system, in which no link is followed and nothing but regular files is read (docs/DESIGN.md §11.13).
+impl Folder for Directory {
+    type Error = Failed;
+
+    fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, Failed> {
+        Self::read(self, path)
+    }
+
+    fn has(&mut self, path: &str) -> Result<bool, Failed> {
+        Self::has(self, path)
+    }
+
+    fn names(&mut self, directory: &str) -> Result<Vec<String>, Failed> {
+        Self::names(self, directory)
+    }
+
+    fn directories(&mut self, directory: &str) -> Result<Vec<String>, Failed> {
+        Self::directories(self, directory)
+    }
+
+    fn make(&mut self, directory: &str) -> Result<(), Failed> {
+        Self::make(self, directory)
+    }
+
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), Failed> {
+        Self::write(self, path, bytes)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), Failed> {
+        Self::rename(self, from, to)
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), Failed> {
+        Self::remove(self, path)
+    }
+
+    fn settle(&mut self, directory: &str) -> Result<(), Failed> {
+        Self::settle(self, directory)
+    }
 }
 
 /// The manifest, and the one of the save before the last.

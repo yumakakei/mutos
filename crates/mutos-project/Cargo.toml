@@ -19,6 +19,7 @@ publish.workspace = true
 [dependencies]
 mutos-graph = { path = "../mutos-graph" }
 mutos-hash = { path = "../mutos-hash" }
+mutos-sys = { path = "../mutos-sys" }
 mutos-timeline = { path = "../mutos-timeline" }
 
 [dev-dependencies]
