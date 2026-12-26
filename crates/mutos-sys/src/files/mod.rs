@@ -366,7 +366,7 @@ impl Directory {
     }
 
     /// Takes hold of something for this process alone, by a file that is made for that if it is not there. None where someone else
-    /// has it. No one waits.
+    /// has it. No one waits. What the file holds does not matter, and on Windows no one else can read it meanwhile.
     ///
     /// # Errors
     ///

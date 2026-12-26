@@ -331,10 +331,12 @@ impl Ground {
             assert!(is_as(&said, &expected), "{path:?}: {there:?}, {lock:?}");
             if let Ok(lock) = lock {
                 assert!(lock.is_some(), "{path:?}: no one else has it");
+                assert!(self.own.lock(path).is_ok_and(|again| again.is_none()), "{path:?}");
+                // On Windows no one else can read it before that.
+                drop(lock);
                 // What the file holds is as it was, though now it is there.
                 let there = if let At::File(bytes) = there { bytes } else { vec![] };
                 assert_eq!(at(&self.project, path), At::File(there), "{path:?}");
-                assert!(self.own.lock(path).is_ok_and(|again| again.is_none()), "{path:?}");
             }
         } else {
             let settling = self.own.settling(path);
