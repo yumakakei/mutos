@@ -92,6 +92,97 @@ impl<K: Ord, V> Table<K, V> {
         }
     }
 
+    /// Exchanges what the table has at each of these keys, which rise, with what is given there: none takes the entry away, and
+    /// what was not there is given back as none. This takes a time in proportion to the table at most, however many keys
+    /// there are, and for keys that stay or come last to the logarithm of the way from each to the next.
+    ///
+    /// Made again, it brings back what was there, and for that there always is memory: the table keeps the room that it had.
+    ///
+    /// # Errors
+    ///
+    /// If there is no memory for it; the table and what is given are as before then.
+    pub fn exchange(&mut self, given: &mut [(K, Option<V>)]) -> Result<(), TryReserveError>
+    where
+        K: Clone,
+    {
+        /// So many entries are put into the middle of a table or taken out one by one: each moves all behind it.
+        const FEW: usize = 8;
+        debug_assert!(given.is_sorted_by(|(a, _), (b, _)| a < b), "keys that do not rise");
+        // Those whose keys are there, and those that are not, and where the first of these stands.
+        let (mut goes, mut comes, mut first) = (0_usize, 0_usize, self.entries.len());
+        let mut from = 0;
+        for (key, value) in given.iter() {
+            let found = after(&self.entries[from..], key)
+                .map(|at| from + at)
+                .map_err(|at| from + at);
+            let (Ok(at) | Err(at)) = found;
+            match (found, value) {
+                (Ok(_), None) => (goes, first) = (goes + 1, first.min(at)),
+                (Err(_), Some(_)) => (comes, first) = (comes + 1, first.min(at)),
+                _ => {}
+            }
+            from = at;
+        }
+        // The room for all that is there and all that comes, though some may go: with as much, all can go back as well.
+        let room = self.entries.capacity().max(self.entries.len().saturating_add(comes));
+        let mut all = Vec::new();
+        let is_few = goes + comes <= FEW || first == self.entries.len();
+        if !is_few && all.try_reserve_exact(room).is_ok() {
+            self.merge(given, all);
+            return Ok(());
+        }
+        self.entries.try_reserve(comes)?;
+        // From the last key on, as what stands before it stays in its order.
+        let mut ordered = self.entries.len();
+        for (key, value) in given.iter_mut().rev() {
+            let found = before(&self.entries[..ordered], key);
+            match (found, &mut *value) {
+                (Ok(at), Some(value)) => std::mem::swap(value, &mut self.entries[at].1),
+                (Ok(at), None) if is_few => *value = Some(self.entries.remove(at).1),
+                (Ok(at), None) => *value = Some(self.entries.swap_remove(at).1),
+                (Err(at), Some(_)) => {
+                    let at = if is_few { at } else { self.entries.len() };
+                    if let Some(value) = value.take() {
+                        self.entries.insert(at, (key.clone(), value));
+                    }
+                }
+                (Err(_), None) => {}
+            }
+            let (Ok(at) | Err(at)) = found;
+            ordered = at;
+        }
+        if !is_few {
+            self.entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        Ok(())
+    }
+
+    /// The same in one pass, with the entries in another list, which has room for all.
+    fn merge(&mut self, given: &mut [(K, Option<V>)], mut all: Vec<(K, V)>)
+    where
+        K: Clone,
+    {
+        let mut given = given.iter_mut().peekable();
+        for (key, mut value) in std::mem::take(&mut self.entries) {
+            while let Some((new, value)) = given.next_if(|(new, _)| *new < key) {
+                all.extend(value.take().map(|value| (new.clone(), value)));
+            }
+            match given.next_if(|(new, _)| *new == key) {
+                Some((_, new @ None)) => {
+                    *new = Some(value);
+                    continue;
+                }
+                Some((_, Some(new))) => std::mem::swap(new, &mut value),
+                None => {}
+            }
+            all.push((key, value));
+        }
+        for (new, value) in given {
+            all.extend(value.take().map(|value| (new.clone(), value)));
+        }
+        self.entries = all;
+    }
+
     /// Takes a key's entry out.
     pub fn remove(&mut self, key: &K) -> Option<V> {
         self.position(key).map(|at| self.entries.remove(at).1)
@@ -104,6 +195,30 @@ impl<K: Ord, V> Table<K, V> {
         let rest = &self.entries[from..];
         &rest[..rest.partition_point(|(key, _)| within(key))]
     }
+}
+
+/// Where a key stands among entries whose keys rise, or where it would, found from the first one on: by steps that double,
+/// and then by halves. So keys that follow one another are found in a time in proportion to the logarithm of the way from each
+/// to the next.
+fn after<K: Ord, V>(entries: &[(K, V)], key: &K) -> Result<usize, usize> {
+    let (mut passed, mut step) = (0, 1);
+    while passed + step <= entries.len() && entries[passed + step - 1].0 < *key {
+        (passed, step) = (passed + step, 2 * step);
+    }
+    let end = entries.len().min(passed + step);
+    let found = entries[passed..end].binary_search_by(|(own, _)| own.cmp(key));
+    found.map(|at| passed + at).map_err(|at| passed + at)
+}
+
+/// The same, from the last one back.
+fn before<K: Ord, V>(entries: &[(K, V)], key: &K) -> Result<usize, usize> {
+    let (mut left, mut step) = (entries.len(), 1);
+    while step <= left && entries[left - step].0 > *key {
+        (left, step) = (left - step, 2 * step);
+    }
+    let start = left.saturating_sub(step);
+    let found = entries[start..left].binary_search_by(|(own, _)| own.cmp(key));
+    found.map(|at| start + at).map_err(|at| start + at)
 }
 
 impl<K, V> Table<K, V> {
@@ -146,7 +261,22 @@ pub(crate) fn filled<T: Clone>(value: T, count: usize) -> Result<Vec<T>, TryRese
 
 #[cfg(test)]
 mod tests {
-    use super::Table;
+    use super::{Table, after, before};
+
+    #[test]
+    fn a_key_is_found_from_either_end() {
+        for length in 0..70 {
+            let entries: Vec<(u32, ())> = (0..length).map(|k| (2 * k + 1, ())).collect();
+            for key in 0..2 * length + 3 {
+                let found = entries.binary_search_by(|(own, ())| own.cmp(&key));
+                assert_eq!(
+                    (after(&entries, &key), before(&entries, &key)),
+                    (found, found),
+                    "{key} in {length}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn entries_lie_in_the_order_of_their_keys() {
@@ -169,6 +299,39 @@ mod tests {
         assert_eq!(table.part(|key| *key < 5, |key| *key < 9), [(5, 50), (7, 70)]);
         assert_eq!(table.part(|key| *key < 10, |_| true), []);
         assert!(!table.is_empty());
+    }
+
+    #[test]
+    fn many_entries_are_exchanged_as_one_by_one() {
+        // Tables of up to 24 of 40 keys, and any of these exchanged, by the bits of numbers that are drawn.
+        let mut state = 1_u64;
+        let mut draw = || {
+            state = state
+                .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                .wrapping_add(0x1405_7B7E_F767_814F);
+            state ^ (state >> 32)
+        };
+        for _ in 0..4_000 {
+            let (own, keys, values) = (draw() & draw(), draw() & draw(), draw());
+            let of = |bits: u64| (0..40_u32).filter(move |key| bits >> key & 1 == 1);
+            let table = || Table::of(of(own).map(|key| (key, key * 10)).collect()).expect("different keys");
+            let mut given: Vec<(u32, Option<u32>)> = of(keys)
+                .map(|key| (key, (values >> key & 1 == 1).then_some(key * 10 + 1)))
+                .collect();
+            let (mut at_once, mut one_by_one) = (table(), table());
+            let mut expected = given.clone();
+            for (key, value) in &mut expected {
+                *value = match value.take() {
+                    Some(value) => one_by_one.insert(*key, value).expect("memory"),
+                    None => one_by_one.remove(key),
+                };
+            }
+            at_once.exchange(&mut given).expect("memory");
+            assert_eq!((&at_once, &given), (&one_by_one, &expected));
+            // Once more, and all is as it was.
+            at_once.exchange(&mut given).expect("memory");
+            assert_eq!(at_once, table());
+        }
     }
 
     #[test]

@@ -40,6 +40,24 @@ pub enum GuideContent {
     Signs(Signs),
 }
 
+impl Guide {
+    /// Whether it tells of the scale of this number anywhere.
+    #[must_use]
+    pub fn tells_of(&self, scale: Id) -> bool {
+        match &self.content {
+            GuideContent::Harmony(points) => {
+                let mut rooted = points.entries().iter().filter_map(|(_, rooted)| rooted.as_ref());
+                rooted.any(|rooted| rooted.scale == scale)
+            }
+            GuideContent::Tuning(points) => {
+                let mut tuned = points.entries().iter().filter_map(|(_, tuned)| tuned.as_ref());
+                tuned.any(|tuned| tuned.scale == scale)
+            }
+            GuideContent::Tempo(_) | GuideContent::Metres(_) | GuideContent::Signs(_) => false,
+        }
+    }
+}
+
 /// A tempo that changes on its way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tempo {

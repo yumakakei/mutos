@@ -70,10 +70,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mutos-edit"
+version = "0.1.0"
+dependencies = [
+ "mutos-graph",
+ "mutos-timeline",
+]
+
+[[package]]
 name = "mutos-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
+ "mutos-edit",
  "mutos-graph",
  "mutos-hash",
  "mutos-kernels",

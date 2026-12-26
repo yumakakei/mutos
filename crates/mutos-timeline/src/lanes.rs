@@ -15,7 +15,7 @@ use std::fmt;
 use mutos_graph::{Constant, Id, Name, Output, Space, Table};
 use mutos_math::dd::DoubleDouble;
 
-use crate::clips::{Audio, ClipFault, TakeFault};
+use crate::clips::{Audio, Clip, ClipFault, TakeFault};
 use crate::control::{ControlFault, Points};
 use crate::notes::{ChannelControl, NoteController, NoteFault, Notes};
 use crate::{
@@ -215,6 +215,21 @@ pub enum Holder {
     Level(Id),
 }
 
+/// Something in a lane that can be looked at by itself, as nothing else there tells of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// A note of a layer.
+    Note(Id, Id),
+    /// A control of a layer.
+    Control(Id, ChannelControl),
+    /// A point of a lane of values.
+    Point(Beats),
+    /// A clip.
+    Clip(Id),
+    /// A mark.
+    Mark(Id),
+}
+
 /// What a check has found so far.
 #[derive(Default)]
 struct Findings {
@@ -245,6 +260,42 @@ impl Findings {
     ) -> Result<(), TryReserveError> {
         self.add(faults.map(|(at, fault)| Problem::Point(holder.clone(), at.into(), fault)))
     }
+
+    /// A control of a layer.
+    fn control(&mut self, layer: Id, control: &ChannelControl, points: &Points) -> Result<(), TryReserveError> {
+        let wrong = !control.controller.is_one();
+        self.add(wrong.then(|| Problem::Controller(layer, control.clone())))?;
+        self.points(
+            &Holder::Layer(layer, control.clone()),
+            control.controller.faults(points),
+        )
+    }
+
+    /// Refuses, if there is any problem, all of them, each once, those of numbers that come twice among them.
+    fn end(self) -> Result<(), Refusal> {
+        let Self {
+            mut problems,
+            mut numbers,
+        } = self;
+        numbers.sort_unstable();
+        let twice = numbers.windows(2).filter(|pair| pair[0] == pair[1]);
+        problems.try_reserve(twice.clone().count())?;
+        problems.extend(twice.map(|pair| Problem::Number(pair[0])));
+        problems.sort_unstable();
+        problems.dedup();
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Refusal::Problems(problems))
+        }
+    }
+}
+
+impl Mark {
+    /// Whether it ends before it begins, or where there is no fraction any more.
+    fn is_wrong(&self) -> bool {
+        self.length < Beats::ZERO || self.at.checked_add(self.length).is_none()
+    }
 }
 
 impl Timeline {
@@ -273,27 +324,52 @@ impl Timeline {
                 Content::Audio(audio) => self.check_clips(audio, &mut found)?,
                 Content::Marks(marks) => {
                     found.number(marks)?;
-                    let wrong = |mark: &Mark| mark.length < Beats::ZERO || mark.at.checked_add(mark.length).is_none();
-                    let wrong = marks.entries().iter().filter(|(_, mark)| wrong(mark));
+                    let wrong = marks.entries().iter().filter(|(_, mark)| mark.is_wrong());
                     found.add(wrong.map(|(id, _)| Problem::Mark(*id)))?;
                 }
             }
         }
-        let Findings {
-            mut problems,
-            mut numbers,
-        } = found;
-        numbers.sort_unstable();
-        let twice = numbers.windows(2).filter(|pair| pair[0] == pair[1]);
-        problems.try_reserve(twice.clone().count())?;
-        problems.extend(twice.map(|pair| Problem::Number(pair[0])));
-        problems.sort_unstable();
-        problems.dedup();
-        if problems.is_empty() {
-            Ok(maps)
-        } else {
-            Err(Refusal::Problems(problems))
+        found.end().map(|()| maps)
+    }
+
+    /// Looks at a part of a lane alone, where the rest has been found to be right before. That no number comes twice, this does
+    /// not tell. It takes a time in proportion to the size of the part. One that is not there is right.
+    ///
+    /// # Errors
+    ///
+    /// As those of [`Self::check`].
+    pub fn check_part(&self, lane: Id, part: &Part) -> Result<(), Refusal> {
+        let mut found = Findings::default();
+        let content = self.lanes.get(&lane).map(|lane| &lane.content);
+        match (content, part) {
+            (Some(Content::Notes(notes)), Part::Note(layer, id)) => {
+                if let Some(note) = notes.layers.get(layer).and_then(|layer| layer.notes.get(id)) {
+                    self.check_note(*id, note, &mut found)?;
+                }
+            }
+            (Some(Content::Notes(notes)), Part::Control(id, control)) => {
+                if let Some(points) = notes.layers.get(id).and_then(|layer| layer.controls.get(control)) {
+                    found.control(*id, control, points)?;
+                }
+            }
+            (Some(Content::Control(control)), Part::Point(at)) => {
+                let point = control.points.0.get(at);
+                let fault = point.and_then(|point| point.fault(&control.space));
+                found.add(fault.map(|fault| Problem::Point(Holder::Lane(lane), at.0, fault)))?;
+            }
+            (Some(Content::Audio(audio)), Part::Clip(id)) => {
+                if let Some(clip) = audio.clips.get(id) {
+                    self.check_clip(*id, clip, audio.layout.channels().len(), &mut found)?;
+                }
+            }
+            (Some(Content::Marks(marks)), Part::Mark(id)) => {
+                let wrong = marks.get(id).is_some_and(Mark::is_wrong);
+                found.add(wrong.then_some(Problem::Mark(*id)))?;
+            }
+            _ => {}
         }
+        found.numbers.clear();
+        found.end()
     }
 
     fn check_scales(&self, found: &mut Findings) -> Result<(), TryReserveError> {
@@ -430,45 +506,52 @@ impl Timeline {
         found.add(missing.map(|(at, _)| Problem::NoLayer(lane, *at)))?;
         for (id, layer) in notes.layers.entries() {
             for (control, points) in layer.controls.entries() {
-                let wrong = !control.controller.is_one();
-                found.add(wrong.then(|| Problem::Controller(*id, control.clone())))?;
-                found.points(&Holder::Layer(*id, control.clone()), control.controller.faults(points))?;
+                found.control(*id, control, points)?;
             }
             found.number(&layer.notes)?;
             for (id, note) in layer.notes.entries() {
-                found.add(note.fault().map(|fault| Problem::Note(*id, fault)))?;
-                for (controller, gesture) in note.controls.entries() {
-                    found.points(&Holder::Note(*id, controller.clone()), controller.faults(gesture))?;
-                }
-                let lost = note.rows.iter().enumerate().filter(|(_, member)| {
-                    let statement = self.statements.get(&member.statement);
-                    let row = statement.and_then(|statement| self.rows.get(&statement.row));
-                    row.is_none_or(|row| usize::try_from(member.at).map_or(true, |at| at >= row.order.len()))
-                });
-                found.add(lost.map(|(at, _)| Problem::Member(*id, at)))?;
+                self.check_note(*id, note, found)?;
             }
         }
         Ok(())
+    }
+
+    fn check_note(&self, id: Id, note: &Note, found: &mut Findings) -> Result<(), TryReserveError> {
+        found.add(note.fault().map(|fault| Problem::Note(id, fault)))?;
+        for (controller, gesture) in note.controls.entries() {
+            found.points(&Holder::Note(id, controller.clone()), controller.faults(gesture))?;
+        }
+        let lost = note.rows.iter().enumerate().filter(|(_, member)| {
+            let statement = self.statements.get(&member.statement);
+            let row = statement.and_then(|statement| self.rows.get(&statement.row));
+            row.is_none_or(|row| usize::try_from(member.at).map_or(true, |at| at >= row.order.len()))
+        });
+        found.add(lost.map(|(at, _)| Problem::Member(id, at)))
     }
 
     fn check_clips(&self, audio: &Audio, found: &mut Findings) -> Result<(), TryReserveError> {
         found.number(&audio.clips)?;
         let channels = audio.layout.channels().len();
         for (id, clip) in audio.clips.entries() {
-            found.add(clip.fault().map(|fault| Problem::Clip(*id, fault)))?;
-            found.points(&Holder::Level(*id), clip.levels.faults(&Space::Decibels))?;
-            found.number(&clip.takes)?;
-            let takes = clip.takes.entries().iter();
-            found.add(takes.filter_map(|(take, content)| Some(Problem::Take(*take, content.fault(channels)?))))?;
-            let choices = clip.chosen.entries().iter();
-            let wrong = choices.filter(|(_, choice)| clip.takes.get(&choice.take).is_none() || !choice.fade.is_one());
-            found.add(wrong.map(|(at, _)| Problem::Choice(*id, *at)))?;
-            for (lane, points) in clip.controls.entries() {
-                let holder = Holder::Clip { clip: *id, lane: *lane };
-                match self.lanes.get(lane).map(|lane| &lane.content) {
-                    Some(Content::Control(control)) => found.points(&holder, points.faults(&control.space))?,
-                    _ => found.add([Problem::NoControl { clip: *id, lane: *lane }])?,
-                }
+            self.check_clip(*id, clip, channels, found)?;
+        }
+        Ok(())
+    }
+
+    fn check_clip(&self, id: Id, clip: &Clip, channels: usize, found: &mut Findings) -> Result<(), TryReserveError> {
+        found.add(clip.fault().map(|fault| Problem::Clip(id, fault)))?;
+        found.points(&Holder::Level(id), clip.levels.faults(&Space::Decibels))?;
+        found.number(&clip.takes)?;
+        let takes = clip.takes.entries().iter();
+        found.add(takes.filter_map(|(take, content)| Some(Problem::Take(*take, content.fault(channels)?))))?;
+        let choices = clip.chosen.entries().iter();
+        let wrong = choices.filter(|(_, choice)| clip.takes.get(&choice.take).is_none() || !choice.fade.is_one());
+        found.add(wrong.map(|(at, _)| Problem::Choice(id, *at)))?;
+        for (lane, points) in clip.controls.entries() {
+            let holder = Holder::Clip { clip: id, lane: *lane };
+            match self.lanes.get(lane).map(|lane| &lane.content) {
+                Some(Content::Control(control)) => found.points(&holder, points.faults(&control.space))?,
+                _ => found.add([Problem::NoControl { clip: id, lane: *lane }])?,
             }
         }
         Ok(())

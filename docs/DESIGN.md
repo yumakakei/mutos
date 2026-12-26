@@ -238,12 +238,28 @@ A plugin in another process (§10) can add delay for the exchange between proces
 
 ### 3.6 Edit operations, undo and redo
 
-- Every change to the graph, the timeline and the settings of the project is a **typed edit operation**. Each operation has an inverse. Every path of change (the user interface, scripts, imports and so on) goes through one function that applies them.
-  - The types of edit operations are inputs of fuzzing as they are (the arbitrary sequences of edit operations of §13.1). After each operation, the invariants of the graph and the timeline (a DAG, types, one rate and so on) are checked to hold. Applying any sequence of operations and then undoing it in reverse is checked to give back the original state byte for byte (compared through the deterministic writing of §11.2).
-  - Each operation reports the scope that it affects (nodes and a range of time), which the invalidation of prerendered outputs (§5.2) uses.
-- The history of undo and redo is held in memory alone and is not saved in the project (as the project keeps no history of files, §11.5). The history is linear: a new operation after an undo discards the history of redo.
-  - The limits of the history (a number of operations, the memory used) are settings, with no limit by default (as far as memory allows). Where memory cannot be allocated, the oldest operations are discarded first.
-- **Coalescing:** a continuous gesture, such as dragging a knob from its start to its end, becomes one operation.
+Every change to the graph, the timeline and the settings of the project is a **typed edit operation**. Every path of change (the user interface, scripts, imports and so on) goes through one function that applies them.
+
+**An operation sets any entries of one table, or takes them away.** Nodes, edges, settings, notes, points, clips and all else that a project has lie in such tables, by their numbers, names or places, so that all operations have one form.
+
+| Part | What it is |
+| --- | --- |
+| Operation | Some entries of one table, each with the value that it comes to have, or with none where it goes |
+| Inverse | The operation itself. Where it is made, it takes over the values that stood there before. Made again, it brings them back exactly |
+| Step | What the user does at once: any number of operations, all of which are made or none. What is wrong between two of them is no harm, as where a lane goes together with its node, its edges and its place in the order |
+| Check | What a step has changed is looked at, and the whole graph or timeline where others refer to it. The answer is that of a check of everything |
+| Scope | Which nodes, and which beats or seconds of which lanes, a step concerns. The invalidation of prerendered outputs (§5.2) uses it |
+
+- Many entries are changed in one pass through their table. To take 100,000 notes out of a million takes a tenth of a second so, and some twelve minutes one by one (on an i7-1360P), as each that goes from the middle moves all behind it.
+- **A project in which something is wrong can be edited all the same.** Files can be edited by hand (§11.5) and may then hold several mistakes. As long as one is left, a step may leave something wrong too, so that they are put right one after the other. Where all is right, no step makes anything wrong.
+- The operations are inputs of fuzzing as they are (the arbitrary sequences of edit operations of §13.1). A step is compared with a plain way of making it on a copy, entry by entry with a check of everything: it is made or refused alike, and to the same end. What is undone is exactly as it was.
+
+#### The history
+
+- The history of undo and redo is held in memory alone and is not saved in the project (as the project keeps no history of files, §11.5). The history is linear: a new step after an undo discards the history of redo.
+- **To undo and to redo takes no memory, and so it never fails.** Where there is no memory for a new step, the history gives up what had been undone, and then its oldest steps.
+- The limits of the history (a number of steps, the memory used) are settings, with no limit by default (as far as memory allows).
+- **Coalescing:** a continuous gesture, such as dragging a knob from its start to its end, becomes one step. Of an entry that it changes many times, the value before the first change is kept.
 - **Operations inside a plugin's GUI:** the changes of parameters that a plugin announces (CLAP's `begin_gesture` and `end_gesture`, VST3's `beginEdit` and `endEdit` and so on) are recorded as ordinary operations on parameters. Other changes (state that is not exposed as parameters) are invisible to MUTOS. When the GUI is closed, the state is saved and its hash compared (at the same point as in §5.2), and a difference is recorded as an operation "from state A to state B". Undoing it loads state A into the plugin.
   - Hence the changes that are not parameters, while a GUI is open, make one operation until it is closed, and cannot be undone in finer steps.
 - **Cleaning up media:** when the project is saved, the media that neither the project nor the history of undo in memory refers to are taken out of the manifest, and their files are deleted. An import that is undone does not delete its file while the history of redo still holds it.
@@ -265,6 +281,20 @@ MUTOS has a screen and functions for counterpoint.
 - The intervals between notes that sound together are shown as numbers, and the motion of the voices (contrary, oblique, parallel) as signs.
 - Where a passage touches a rule, a mark stands there, and a sentence says what the matter is and why.
 - **Notes can carry their spelling.** An augmented fourth and a diminished fifth are equally wide on a keyboard, but counterpoint treats them differently, and the number of a MIDI note cannot tell them apart. The key is data of the timeline, as the tempo is, and spells the notes that carry no spelling (§4.5).
+
+#### One theory for all styles
+
+Harmony, scales, counterpoint and rows rest on one foundation (principle 8). It has data of two kinds, and users change both and add their own:
+
+| Kind | What it is | For instance |
+| --- | --- | --- |
+| Rule | A quantity of notes that sound together or follow one another, with a weight | How far the voices move, how far notes lie outside the key, a bass that falls by a fifth, a tritone that resolves |
+| Change | A way to write a chord otherwise that keeps what it does, with what this costs | IVm in a major key is IV as the parallel minor has it |
+
+- **What has many names comes from few rules.** A dominant seventh, its substitute a tritone away, an augmented sixth and a diminished chord between two others have the same tritone, which resolves alike, while the bass falls by a fifth or goes by a semitone. In a blues, the tritone goes on by semitones as a whole. II–V–I is one motion of the bass made twice. Styles differ in the weights and the costs.
+- **A rule is an expression** over intervals, motions, the weights of beats, places in a scale, spellings and the like, with arithmetic, comparisons, the larger or the smaller of two, and conditions. It has no loops and reaches nothing outside itself. So it always ends, and a set of rules that someone else has written can do no harm.
+- **The same rules serve three ends:** to suggest chords and voices, to tell what the chords of a piece are and what they do, and to find the weights by which a piece is as one would expect.
+- An analysis leaves no note out: one that belongs to no chord is told to be such a note. Where notes can be read in several ways, as C6 and Am7, it shows them all with what each costs. A chord of many notes is read as several chords at once too: Cmaj13 as C, G7 and Dm, or G9sus4 as Dm7 over G, and each of them counts in what the chord does.
 
 #### Making and improving voices
 
@@ -291,6 +321,8 @@ MUTOS has a screen and functions for counterpoint.
 
 - **Everything that can be changed has a number:** nodes, the rows of mixers, the definitions of subgraphs, lanes, clips, notes and marks, what lanes go by (§4.4), scales, and rows (§4.5). The numbers are integers of 64 bits, counted from 1 on for all of these together.
 - **A number is never given again,** even when what had it is deleted. Edit operations (§3.6), the recovery journal (§11.11) and people who work together (§8.9) name things by their numbers, and a number given twice would lead them to something else.
+  - What goes to another place in one step, as a note to another layer, keeps its number.
+  - Whoever adds something to a file by hand gives it any number that nothing else has. The next number that MUTOS gives lies behind the largest one that there is.
 - A lane of the timeline and its source node (§3.3) belong together one to one, and have the same number.
 - **Ports and parameters have short names of ASCII,** by which edges and files refer to them. Where a node has several alike, as a mixer has a level for every row, the number of the row goes with the name. An edge then stays with its row when the rows are put in another order.
 - What a screen shows is another text, in the user's language.
@@ -2762,6 +2794,7 @@ crates/
   mutos-ipc/            shared memory with the processes of plugins, synchronization, the checking of messages
   mutos-sandbox/        isolation on each system (seccomp, Landlock, AppContainer and so on), used by the hosts of plugins, the media reader and others
   mutos-plugin-host/    the executable that hosts plugins (in an isolated process), the ABIs of CLAP, VST3 and AUv2 declared by hand in Rust
+  mutos-edit/           edit operations, steps, and the history of undo and redo (§3.6)
   mutos-project/        reading and writing project files
   mutos-media/          importing media: telling formats, decoders, taking audio tracks out of containers (§11.5)
   mutos-tools/          tools without a user interface: export (mutos-tools render), checks, benchmarks (mutos-tools bench)
@@ -2783,7 +2816,7 @@ crates/
   mutos-dialog-host/    the executable that opens file dialogs and does operations of the shell (Windows, §10.12)
   mutos-probe/          the executable of trial openings (in an isolated process, §11.12)
   mutos-media-reader/   the executable that reads ahead, decompresses and decodes in an isolated process (§11.7)
-  mutos-counterpoint/   the rules of counterpoint, their evaluation, and the making and improving of voices (§3.7)
+  mutos-theory/         the theory of music: rules and changes of chords, their evaluation, and the making and improving of voices and chords (§3.7)
   mutos-net/            the network process of people who work together (§8.9)
   mutos-session/        the session processes: the cryptography of a connection, the interpretation of its messages (§8.9)
 shell/

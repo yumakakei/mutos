@@ -29,6 +29,9 @@ macro_rules! base {
             /// The origin, or no length.
             pub const ZERO: Self = Self(Rational::ZERO);
 
+            /// The first place that there is.
+            pub const LEAST: Self = Self(Rational::LEAST);
+
             /// The sum, exact or the nearest that there is; none beyond the range.
             #[must_use]
             pub fn checked_add(self, other: Self) -> Option<Self> {

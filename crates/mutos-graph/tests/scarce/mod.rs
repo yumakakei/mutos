@@ -26,6 +26,8 @@ enum Supply {
     Of { more: usize, for_good: bool },
     /// The same once something has been refused.
     Refused { for_good: bool },
+    /// So many requests are refused, and then all are met.
+    Late(usize),
 }
 
 thread_local! {
@@ -54,6 +56,8 @@ fn is_refused(size: usize) -> bool {
             false,
         ),
         Supply::Refused { for_good } => (Supply::Refused { for_good }, for_good),
+        Supply::Late(0) => (Supply::Late(0), false),
+        Supply::Late(more) => (Supply::Late(more - 1), true),
     };
     SUPPLY.set(supply);
     is_refused
@@ -97,6 +101,22 @@ static ALLOCATOR: Scarce = Scarce;
 /// Does something of the test's own, which gets all the memory that it asks for.
 pub fn with_all<T>(what: impl FnOnce() -> T) -> T {
     let supply = SUPPLY.replace(Supply::All);
+    let done = what();
+    SUPPLY.set(supply);
+    done
+}
+
+/// Does something that gets no memory at all.
+pub fn with_none<T>(what: impl FnOnce() -> T) -> T {
+    let supply = SUPPLY.replace(Supply::Refused { for_good: true });
+    let done = what();
+    SUPPLY.set(supply);
+    done
+}
+
+/// Does something of which the first so many requests are refused.
+pub fn with_refused<T>(many: usize, what: impl FnOnce() -> T) -> T {
+    let supply = SUPPLY.replace(Supply::Late(many));
     let done = what();
     SUPPLY.set(supply);
     done

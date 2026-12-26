@@ -1,0 +1,418 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of MUTOS. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! The project that edits change, and how a step of several of them is made as a whole or not at all.
+
+use std::collections::{HashMap, HashSet, TryReserveError};
+use std::fmt;
+
+use mutos_graph::{Constant, Constants, Graph, Id, Interface, Kind, Kinds, Name, Node, Real, Table};
+use mutos_timeline::{Lane, Part, Timeline};
+
+use crate::edit::Edit;
+use crate::numbers::{Numbers, Space};
+use crate::scope::Scope;
+
+/// What edits change of a project.
+#[derive(Debug, PartialEq)]
+pub struct Project {
+    /// The graph.
+    pub graph: Graph,
+    /// The timeline.
+    pub timeline: Timeline,
+    /// What the user calls nodes, rows and definitions.
+    pub names: Table<Id, String>,
+    /// Where nodes stand on the screen: how far to the right and how far down.
+    pub places: Table<Id, [Real; 2]>,
+    /// The settings of the project.
+    pub settings: Table<Name, Constant>,
+    /// The number that the next thing gets. None that has been given is given again, whatever is undone or deleted.
+    pub next: Id,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            graph: Graph::default(),
+            timeline: Timeline::default(),
+            names: Table::EMPTY,
+            places: Table::EMPTY,
+            settings: Table::EMPTY,
+            next: Id::FIRST,
+        }
+    }
+}
+
+/// Why a step is not made. The project is as it was before then, and so are the edits.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// There is nothing of this number in which the entry could stand.
+    Nothing(Id),
+    /// The lane of this number is of a sort that has no such entry.
+    Sort(Id),
+    /// Something new has a number that has been given before, or one step gives it twice.
+    Number(Id),
+    /// It would leave something wrong.
+    Problems(Vec<Problem>),
+    /// There is no memory for it.
+    Memory,
+}
+
+/// Something that a step would leave wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// In the graph.
+    Graph(mutos_graph::Problem),
+    /// In the timeline.
+    Timeline(mutos_timeline::Problem),
+    /// The lane of this number is heard and has no node in the uppermost network, or the node of a lane has none that is heard.
+    Lane(Id),
+    /// Something in the graph and something in the timeline have this number, and are no lane and its node.
+    Number(Id),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Nothing(id) => write!(f, "there is no {id} any more"),
+            Self::Sort(id) => write!(f, "the lane {id} is of another sort"),
+            Self::Number(id) => write!(f, "the number {id} has been given before"),
+            Self::Problems(problems) => write!(f, "{} things would be wrong", problems.len()),
+            Self::Memory => write!(f, "there is no memory for it"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<TryReserveError> for Refused {
+    fn from(_: TryReserveError) -> Self {
+        Self::Memory
+    }
+}
+
+/// The kinds of nodes, those of lanes by what the lanes give.
+struct WithLanes<'a> {
+    lanes: &'a Table<Id, Lane>,
+    others: &'a dyn Kinds,
+}
+
+impl Kinds for WithLanes<'_> {
+    fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
+        let output = match node.kind {
+            Kind::Lane => self.lanes.get(&id).and_then(Lane::output),
+            _ => return self.others.interface(id, node, set),
+        };
+        let mut outputs = Table::EMPTY;
+        if let (Some(output), Ok(name)) = (output, Name::new("out")) {
+            outputs.insert(name.into(), output)?;
+        }
+        Ok(Some(Interface {
+            inputs: Table::EMPTY,
+            outputs,
+            parameters: Table::EMPTY,
+        }))
+    }
+}
+
+impl Project {
+    /// Looks whether all of the project is right.
+    ///
+    /// # Errors
+    ///
+    /// Where something is wrong, all of it that can be told at once, or where there is no memory to look at it.
+    pub fn check(&self, kinds: &dyn Kinds) -> Result<(), Refused> {
+        let mut problems = Vec::new();
+        let mut gather = |looked| match looked {
+            Err(Refused::Problems(more)) => {
+                problems.try_reserve(more.len())?;
+                problems.extend(more);
+                Ok(())
+            }
+            looked => looked,
+        };
+        gather(self.check_graph(kinds))?;
+        gather(self.check_timeline())?;
+        let lanes = self.timeline.lanes.entries().iter().map(|(id, _)| *id);
+        let nodes = self.graph.network.nodes.entries().iter();
+        let nodes = nodes.filter(|(_, node)| node.kind == Kind::Lane).map(|(id, _)| *id);
+        gather(self.check_pairs(lanes.chain(nodes)))?;
+        for id in Numbers::of(self)?.shared() {
+            problems.try_reserve(1)?;
+            problems.push(Problem::Number(id));
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Refused::Problems(problems))
+        }
+    }
+
+    /// Moves the next number behind all that there are, as those may be larger that someone has written into the files by hand.
+    ///
+    /// # Errors
+    ///
+    /// Where no number is larger than one of them, or there is no memory to look at them.
+    pub fn pass_numbers(&mut self) -> Result<(), Refused> {
+        if let Some(last) = Numbers::of(self)?.last()
+            && last >= self.next
+        {
+            self.next = last.next().ok_or(Refused::Number(last))?;
+        }
+        Ok(())
+    }
+
+    fn check_graph(&self, kinds: &dyn Kinds) -> Result<(), Refused> {
+        let lanes = &self.timeline.lanes;
+        let kinds = WithLanes { lanes, others: kinds };
+        match self.graph.check(&kinds) {
+            Ok(_) => Ok(()),
+            Err(mutos_graph::Refusal::Memory(_)) => Err(Refused::Memory),
+            Err(mutos_graph::Refusal::Problems(problems)) => Err(refused(problems, Problem::Graph)),
+        }
+    }
+
+    fn check_timeline(&self) -> Result<(), Refused> {
+        self.timeline.check().map(|_| ()).map_err(of_timeline)
+    }
+
+    /// Whether each lane that is heard has its node, and each node of a lane its lane.
+    fn check_pairs(&self, ids: impl Iterator<Item = Id>) -> Result<(), Refused> {
+        let mut wrong = Vec::new();
+        for id in ids {
+            let is_heard = self.timeline.lanes.get(&id).is_some_and(|lane| lane.output().is_some());
+            let node = self.graph.network.nodes.get(&id);
+            if is_heard != node.is_some_and(|node| node.kind == Kind::Lane) {
+                wrong.try_reserve(1)?;
+                wrong.push(id);
+            }
+        }
+        // The lane and the node may both be among those that are looked at.
+        wrong.sort_unstable();
+        wrong.dedup();
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(refused(wrong, Problem::Lane))
+        }
+    }
+
+    /// Looks at what edits that have been made can have made wrong, where all was right before.
+    fn check_after(&self, edits: &[Edit], kinds: &dyn Kinds) -> Result<(), Refused> {
+        if edits.iter().any(Edit::concerns_graph) {
+            self.check_graph(kinds)?;
+            self.check_pairs(edits.iter().flat_map(Edit::lanes_and_nodes))?;
+        }
+        if edits.iter().any(Edit::concerns_other_lanes) {
+            return self.check_timeline();
+        }
+        let look = |lane, part: &Part| self.timeline.check_part(lane, part).map_err(of_timeline);
+        edits.iter().try_for_each(|edit| edit.check_parts(look))
+    }
+
+    /// Makes all edits of a step, one after the other, each of which gets what stood there before. It tells what they
+    /// concern.
+    ///
+    /// Something new has a number from [`Self::next`] on. What one edit takes away, a later one of the step can put back
+    /// elsewhere with its number.
+    ///
+    /// Where something is wrong with the project already, as it may be with one whose files someone has edited by hand, a step
+    /// may leave something wrong too: what is wrong is put right one after the other, and that may bring to light more of it.
+    ///
+    /// # Errors
+    ///
+    /// Where an edit cannot be made, or something would be wrong where all is right. Then none is made.
+    pub fn apply(&mut self, edits: &mut [Edit], kinds: &dyn Kinds) -> Result<Scope, Refused> {
+        let mut scope = Scope::default();
+        let next = match self.make(edits, &mut scope) {
+            Ok(next) => next,
+            Err((count, refused)) => {
+                self.take_back(&mut edits[..count]);
+                return Err(refused);
+            }
+        };
+        if let Err(refused) = self.check_after(edits, kinds) {
+            self.take_back(edits);
+            match (&refused, self.check(kinds)) {
+                (Refused::Problems(_), Err(Refused::Problems(_))) => self.make_again(edits),
+                (Refused::Problems(_), Err(other)) => return Err(other),
+                _ => return Err(refused),
+            }
+        }
+        self.next = next;
+        Ok(scope)
+    }
+
+    /// Makes the edits up to the first that cannot be made, and tells how many have been made then, or which number is the next
+    /// one afterwards.
+    fn make(&mut self, edits: &mut [Edit], scope: &mut Scope) -> Result<Id, (usize, Refused)> {
+        // How often each number has been taken away and not been put back: where someone has given it twice by hand, more than
+        // once.
+        let mut free = [HashMap::new(), HashMap::new()];
+        let mut given = [HashSet::new(), HashSet::new()];
+        let mut next = self.next;
+        for (count, edit) in edits.iter_mut().enumerate() {
+            let at = |refused| (count, refused);
+            let space = edit.space();
+            let mut new = Vec::new();
+            edit.numbers(&mut new).map_err(|error| at(error.into()))?;
+            scope.add(self, std::slice::from_ref(edit));
+            self.exchange(edit).map_err(at)?;
+            // From here on this edit counts among those that are made.
+            let at = |refused| (count + 1, refused);
+            let mut old = Vec::new();
+            edit.numbers(&mut old).map_err(|error| at(error.into()))?;
+            scope.add(self, std::slice::from_ref(edit));
+            let (free, given) = match space {
+                Space::Graph => (&mut free[0], &mut given[0]),
+                Space::Timeline => (&mut free[1], &mut given[1]),
+            };
+            free.try_reserve(old.len()).map_err(|error| at(error.into()))?;
+            for id in old {
+                *free.entry(id).or_insert(0_usize) += 1;
+            }
+            given.try_reserve(new.len()).map_err(|error| at(error.into()))?;
+            for id in new {
+                let is_back = free.get_mut(&id).is_some_and(|count| {
+                    let is_free = *count > 0;
+                    *count -= usize::from(is_free);
+                    is_free
+                });
+                if !is_back && (id < self.next || !given.insert(id)) {
+                    return Err(at(Refused::Number(id)));
+                }
+                if id >= next {
+                    next = id.next().ok_or(at(Refused::Number(id)))?;
+                }
+            }
+        }
+        // Of what is new, only a lane and its node can have the same number.
+        let nodes = &self.graph.network.nodes;
+        let is_pair = |id: &Id| {
+            let is_lane = nodes.get(id).is_some_and(|node| node.kind == Kind::Lane);
+            is_lane && self.timeline.lanes.get(id).is_some()
+        };
+        let both = given[0].intersection(&given[1]).find(|id| !is_pair(id));
+        both.map_or(Ok(next), |id| Err((edits.len(), Refused::Number(*id))))
+    }
+
+    /// Takes edits back that have been made, the last one first.
+    pub(crate) fn take_back(&mut self, edits: &mut [Edit]) {
+        for edit in edits.iter_mut().rev() {
+            // What stood there was there before, so that there is room for it, and that in which it stood is there again.
+            let made = self.exchange(edit);
+            debug_assert!(made.is_ok(), "{made:?}");
+        }
+    }
+
+    /// Makes edits again that have been taken back.
+    pub(crate) fn make_again(&mut self, edits: &mut [Edit]) {
+        for edit in edits {
+            let made = self.exchange(edit);
+            debug_assert!(made.is_ok(), "{made:?}");
+        }
+    }
+}
+
+fn refused<T>(problems: Vec<T>, each: fn(T) -> Problem) -> Refused {
+    let mut all = Vec::new();
+    if all.try_reserve_exact(problems.len()).is_err() {
+        return Refused::Memory;
+    }
+    all.extend(problems.into_iter().map(each));
+    Refused::Problems(all)
+}
+
+fn of_timeline(refusal: mutos_timeline::Refusal) -> Refused {
+    match refusal {
+        mutos_timeline::Refusal::Memory => Refused::Memory,
+        mutos_timeline::Refusal::Problems(problems) => refused(problems, Problem::Timeline),
+    }
+}
+
+impl Edit {
+    /// Whether what it changes can make something wrong in the graph.
+    const fn concerns_graph(&self) -> bool {
+        matches!(
+            self,
+            Self::Nodes(..)
+                | Self::NodeRows(..)
+                | Self::Settings(..)
+                | Self::Edges(..)
+                | Self::Definitions(..)
+                | Self::Inputs(..)
+                | Self::Outputs(..)
+                | Self::Parameters(..)
+                | Self::Lanes(..)
+        )
+    }
+
+    /// The numbers of lanes that come or go, or of nodes that may be those of some.
+    fn lanes_and_nodes(&self) -> impl Iterator<Item = Id> {
+        let nodes = match self {
+            Self::Nodes(None, nodes) => nodes.entries(),
+            _ => &[],
+        };
+        let lanes = match self {
+            Self::Lanes(lanes) => lanes.entries(),
+            _ => &[],
+        };
+        nodes.iter().map(|(id, _)| *id).chain(lanes.iter().map(|(id, _)| *id))
+    }
+
+    /// Whether it changes something in the timeline of which others tell.
+    const fn concerns_other_lanes(&self) -> bool {
+        matches!(
+            self,
+            Self::Scales(..)
+                | Self::Steps(..)
+                | Self::Rows(..)
+                | Self::Statements(..)
+                | Self::Guides(..)
+                | Self::GoesBy(..)
+                | Self::Order(..)
+                | Self::Lanes(..)
+                | Self::LaneGoesBy(..)
+                | Self::Layers(..)
+                | Self::LayerChoices(..)
+        )
+    }
+
+    /// Looks at each part of a lane that it changes, of which nothing else tells, until one is wrong.
+    fn check_parts(&self, look: impl Fn(Id, &Part) -> Result<(), Refused>) -> Result<(), Refused> {
+        match self {
+            Self::Notes(lane, layer, notes) => {
+                let mut notes = notes.entries().iter();
+                notes.try_for_each(|(id, _)| look(*lane, &Part::Note(*layer, *id)))
+            }
+            Self::LayerControls(lane, layer, controls) => {
+                let mut controls = controls.entries().iter();
+                controls.try_for_each(|(control, _)| look(*lane, &Part::Control(*layer, control.clone())))
+            }
+            Self::LayerPoints(lane, layer, control, _) => look(*lane, &Part::Control(*layer, control.clone())),
+            Self::Points(lane, points) => {
+                let mut points = points.entries().iter();
+                points.try_for_each(|(at, _)| look(*lane, &Part::Point(*at)))
+            }
+            Self::Clips(lane, clips) => {
+                let mut clips = clips.entries().iter();
+                clips.try_for_each(|(id, _)| look(*lane, &Part::Clip(*id)))
+            }
+            Self::Frame(lane, id, _)
+            | Self::Takes(lane, id, _)
+            | Self::TakeChoices(lane, id, _)
+            | Self::ClipControls(lane, id, _)
+            | Self::ClipPoints(lane, id, ..) => look(*lane, &Part::Clip(*id)),
+            Self::Marks(lane, marks) => {
+                let mut marks = marks.entries().iter();
+                marks.try_for_each(|(id, _)| look(*lane, &Part::Mark(*id)))
+            }
+            _ => Ok(()),
+        }
+    }
+}

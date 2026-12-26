@@ -46,6 +46,8 @@ A note has any pitch, by its name or by a number, with the sign of any tradition
 
 `mutos-graph` holds the graph: nodes, the edges between their typed ports, and subgraphs, one in another as deep as one likes. It checks that types and channel layouts fit and that no signal goes round for ever, without expanding the subgraphs, and expands them.
 
+`mutos-edit` changes a project: by steps, each of which is made as a whole or not at all, tells which nodes and which part of which lanes it concerns, and can be undone and made again. A project in which something is wrong, as in files that someone has edited by hand, can be put right step by step.
+
 `mutos-project` reads and writes the files of a project: text in lines, easy to edit by hand, for the graph, the lanes, the scales and all else, and a manifest with the SHA-512 hash of every file, which `mutos-hash` computes. What it does not know in a file, such as what a later version has added, it keeps and writes back. It brings a library of more than 500 scales, chords and tunings from many traditions, each with where it is from. Saving a project as a folder is to follow.
 
 Apart from `mutos-tools`, the other 13 crates are still empty. Around them stand the settings of the lints and the toolchain, and a CI on Windows and Ubuntu (both on x86-64 and AArch64) and macOS.
@@ -57,6 +59,7 @@ Apart from `mutos-tools`, the other 13 crates are still empty. Around them stand
 | `mutos-graph` | The graph: nodes, typed ports and edges, channel layouts, the checks of types and of cycles, delay compensation | M2, M3 |
 | `mutos-hash` | SHA-512, the one hash of MUTOS, and authentication codes made with it | M2 |
 | `mutos-timeline` | The timeline: lanes, time in beats and in seconds as rational numbers, the tempo map | M2 |
+| `mutos-edit` | Edit operations, undo and redo, and what of a project a change concerns | M2 |
 | `mutos-project` | Project files: the folder form and the single-file form | M2, M8 |
 | `mutos-engine` | The engine: compiling the graph, running it in parallel | M3 |
 | `mutos-mixer` | The mixers: stereo, and spatial later | M3 |

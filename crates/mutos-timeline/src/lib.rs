@@ -45,7 +45,7 @@ pub use clips::{Audio, Choice, Clip, ClipFault, Fade, FadeShape, Position, Take,
 pub use control::{ControlFault, ControlPoint, Points, Way};
 pub use curve::{Fault, Shape};
 pub use guides::{Clock, Guide, GuideContent, Role, Rooted, Tempo};
-pub use lanes::{Content, Control, Holder, Lane, Maps, Mark, Problem, Refusal, Timeline};
+pub use lanes::{Content, Control, Holder, Lane, Maps, Mark, Part, Problem, Refusal, Timeline};
 pub use metre::{BarPosition, Group, Metre, MetreMap, MetrePoint};
 pub use midi::Scaling;
 pub use notes::{

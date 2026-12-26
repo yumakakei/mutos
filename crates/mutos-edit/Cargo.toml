@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of MUTOS. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
+
+[package]
+name = "mutos-edit"
+description = "Edits of a MUTOS project: typed operations that are their own inverses, what of a project they concern, and undoing and redoing them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mutos-graph = { path = "../mutos-graph" }
+mutos-timeline = { path = "../mutos-timeline" }
+
+[dev-dependencies]
+mutos-math = { path = "../mutos-math" }
+
+[lints]
+workspace = true

@@ -10,7 +10,7 @@
 
 use std::collections::TryReserveError;
 
-use mutos_graph::{Constants, Id, Interface, Kinds, Node, Refusal};
+use mutos_graph::{Constants, Id, Interface, Kinds, Node, Refusal, Table};
 
 mod properties;
 mod scarce;
@@ -50,4 +50,42 @@ fn graphs_are_checked_and_expanded_with_any_memory() {
         }
     }
     assert!(right > 100, "{right}");
+}
+
+#[test]
+fn a_table_gives_and_takes_with_any_memory_and_always_takes_back() {
+    let mut state = 11;
+    for _ in 0..400 {
+        let bytes = scarce::drawn(&mut state, 24);
+        let (own, given) = bytes.split_at(bytes.len() / 2);
+        // Many entries or few, of which each key comes once.
+        let keys = |of: &[u8]| of.iter().copied().collect::<std::collections::BTreeSet<u8>>();
+        let table = || {
+            let entries = keys(own).into_iter().map(|key| (key, u32::from(key)));
+            Table::of(entries.collect()).expect("different keys")
+        };
+        let changes = || {
+            let entries = keys(given).into_iter().map(|key| (key, u32::from(key) + 1000));
+            let some = entries.map(|(key, value)| (key, (!key.is_multiple_of(3)).then_some(value)));
+            some.collect::<Vec<_>>()
+        };
+        let what = format!("{own:?} and {given:?}");
+        whatever_is_refused(&what, || {
+            let (mut table, mut changes) = with_all(|| (table(), changes()));
+            let before = with_all(|| (table.clone(), changes.clone()));
+            if table.exchange(&mut changes).is_err() {
+                with_all(|| assert_eq!((table, changes), before));
+                return None;
+            }
+            // The way back needs no memory at all.
+            let (after, mut back) = with_all(|| (table.clone(), changes.clone()));
+            let none = scarce::with_none(|| table.exchange(&mut changes).is_ok());
+            with_all(|| {
+                assert!(none, "{what}");
+                assert_eq!((table, changes), before, "{what}");
+                back.shrink_to_fit();
+                Some((after, back))
+            })
+        });
+    }
 }
