@@ -454,7 +454,7 @@ fn noise(length: usize, seed: u64) -> Vec<f64> {
         .collect()
 }
 
-/// `engine.flush_below`'s and `engine.nonfinite_state`'s defaults, as the engine runs the parts.
+/// `flush-below`'s and `nonfinite-state`'s defaults, as the engine runs the parts.
 const FLUSH: Flush = Flush {
     below: f64::from_bits((1023 - 500) << 52),
     nonfinite: Nonfinite::Zero,

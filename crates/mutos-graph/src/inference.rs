@@ -22,8 +22,8 @@ use crate::problem::{Problem, Type, What};
 use crate::table::{filled, push};
 use crate::wiring::{Wired, Wiring};
 use crate::{
-    Constant, Constants, Definition, Domain, Entrance, Graph, Id, Input, Interface, Kind, Kinds, Layout, Name, Network,
-    Node, Output, Parameter, Setting, Sink, Slot, Source, Space, Table, Takes,
+    Constant, Constants, Definition, Entrance, Graph, Id, Input, Interface, Kind, Kinds, Layout, Name, Network, Node,
+    Output, Parameter, Sink, Slot, Source, Table, Takes, Weight,
 };
 
 /// The network of a definition whose structural parameters are set in one way, or the uppermost network.
@@ -183,7 +183,7 @@ impl<'a, 'w> Inference<'a, 'w> {
     pub(crate) fn enter(&mut self, definition: Option<usize>) -> Result<usize, TryReserveError> {
         let mut set = Vec::new();
         for (_, parameter) in self.parameters(definition).entries() {
-            push(&mut set, parameter.default.clone())?;
+            push(&mut set, parameter.settle(&parameter.default))?;
         }
         if let Some(known) = definition.and_then(|at| self.find(at, &set)) {
             return Ok(known);
@@ -251,38 +251,36 @@ impl<'a, 'w> Inference<'a, 'w> {
         at.ok().map(|at| entries[at].1)
     }
 
-    /// Whether a parameter of a node in a network can be set so.
-    fn fits(&self, definition: Option<usize>, setting: &Setting, domain: &Domain) -> bool {
-        match setting {
-            Setting::Constant(constant) => domain.admits(constant),
-            Setting::Outward(name) => {
-                let parameter = self.parameters(definition).get(name);
-                parameter.is_some_and(|parameter| domain.takes(&parameter.domain))
-            }
-        }
-    }
-
-    /// Whether a parameter that cannot be set so may be in a later version.
-    fn may_fit(&self, definition: Option<usize>, setting: &Setting, domain: &Domain) -> bool {
-        match setting {
-            Setting::Constant(constant) => domain.may_admit(constant),
-            Setting::Outward(name) => {
-                let parameter = self.parameters(definition).get(name);
-                parameter.is_some_and(|parameter| domain.may_take(&parameter.domain))
-            }
+    /// Tells of a parameter that cannot be set as it is, by what is in the way.
+    fn tell(
+        &mut self,
+        definition: Option<usize>,
+        id: Id,
+        slot: &Slot,
+        refused: Option<Weight>,
+    ) -> Result<(), TryReserveError> {
+        match refused {
+            None => Ok(()),
+            Some(Weight::Unknown) => self.add(definition, What::UnknownValue(id, slot.clone())),
+            Some(_) => self.add(definition, What::Setting(id, slot.clone())),
         }
     }
 
     /// What an instance sets for the structural parameters of its definition.
     fn set_at(&mut self, frame: &Frame, id: Id, node: &Node, inner: usize) -> Result<Vec<Constant>, TryReserveError> {
         let definition = self.definition(inner);
+        let constants = Constants {
+            node,
+            outward: self.parameters(frame.definition),
+            set: &frame.set,
+        };
         for (slot, setting) in node.settings.entries() {
             let plain = slot.row.is_none();
-            let right = match (definition.inputs.get(&slot.name), definition.parameters.get(&slot.name)) {
-                (Some(Entrance::Control { space, .. }), _) if plain => {
-                    matches!(setting, Setting::Constant(Constant::Value(value)) if space.admits(value))
+            let refused = match (definition.inputs.get(&slot.name), definition.parameters.get(&slot.name)) {
+                (Some(Entrance::Control { space, default }), _) if plain => {
+                    constants.refuses(setting, &Parameter::of_control(space, default))
                 }
-                (_, Some(parameter)) if plain => self.fits(frame.definition, setting, &parameter.domain),
+                (_, Some(parameter)) if plain => constants.refuses(setting, parameter),
                 (Some(Entrance::Unknown(_)), _) if plain => {
                     self.add(frame.definition, What::UnknownParameter(id, slot.clone()))?;
                     continue;
@@ -292,29 +290,12 @@ impl<'a, 'w> Inference<'a, 'w> {
                     continue;
                 }
             };
-            if !right {
-                let may_be = match (definition.inputs.get(&slot.name), definition.parameters.get(&slot.name)) {
-                    (Some(Entrance::Control { space, .. }), _) => may_be(space, setting),
-                    (_, Some(parameter)) => self.may_fit(frame.definition, setting, &parameter.domain),
-                    _ => false,
-                };
-                self.add(frame.definition, misfit(id, slot, may_be))?;
-            }
+            self.tell(frame.definition, id, slot, refused)?;
         }
         let mut set = Vec::new();
         set.try_reserve_exact(definition.parameters.len())?;
         for (name, parameter) in definition.parameters.entries() {
-            let setting = node.settings.get(&name.clone().into());
-            let setting = setting.filter(|setting| self.fits(frame.definition, setting, &parameter.domain));
-            let constant = match setting {
-                Some(Setting::Constant(constant)) => Some(constant),
-                Some(Setting::Outward(name)) => {
-                    let at = self.parameters(frame.definition).position(name);
-                    at.and_then(|at| frame.set.get(at))
-                }
-                None => None,
-            };
-            set.push(constant.unwrap_or(&parameter.default).clone());
+            set.push(constants.of(&name.clone().into(), parameter));
         }
         Ok(set)
     }
@@ -341,7 +322,7 @@ impl<'a, 'w> Inference<'a, 'w> {
                 _ => self.kinds.interface(*id, node, constants)?,
             };
             if let Some(interface) = &interface {
-                self.settings(definition, *id, node, interface)?;
+                self.settings(definition, (*id, constants), interface)?;
             }
             interfaces.push(interface);
         }
@@ -360,29 +341,21 @@ impl<'a, 'w> Inference<'a, 'w> {
     fn settings(
         &mut self,
         definition: Option<usize>,
-        id: Id,
-        node: &Node,
+        (id, constants): (Id, Constants<'_>),
         interface: &Interface,
     ) -> Result<(), TryReserveError> {
-        for (slot, setting) in node.settings.entries() {
-            let right = match (interface.inputs.get(slot), interface.parameters.get(slot)) {
-                (Some(Input::Control { space, .. }), _) => {
-                    matches!(setting, Setting::Constant(Constant::Value(value)) if space.admits(value))
+        for (slot, setting) in constants.node.settings.entries() {
+            let refused = match (interface.inputs.get(slot), interface.parameters.get(slot)) {
+                (Some(Input::Control { space, default }), _) => {
+                    constants.refuses(setting, &Parameter::of_control(space, default))
                 }
-                (_, Some(parameter)) => self.fits(definition, setting, &parameter.domain),
+                (_, Some(parameter)) => constants.refuses(setting, parameter),
                 _ => {
                     self.add(definition, What::UnknownParameter(id, slot.clone()))?;
                     continue;
                 }
             };
-            if !right {
-                let may_be = match (interface.inputs.get(slot), interface.parameters.get(slot)) {
-                    (Some(Input::Control { space, .. }), _) => may_be(space, setting),
-                    (_, Some(parameter)) => self.may_fit(definition, setting, &parameter.domain),
-                    _ => false,
-                };
-                self.add(definition, misfit(id, slot, may_be))?;
-            }
+            self.tell(definition, id, slot, refused)?;
         }
         Ok(())
     }
@@ -632,23 +605,6 @@ fn output(output: &Output, layout: Option<usize>) -> Told {
         Output::Unknown(_) => return Told::Strange,
     };
     Told::Port(Port { kind, layout })
-}
-
-/// Whether an input of a control that cannot have what is set may have it in a later version.
-fn may_be(space: &Space, setting: &Setting) -> bool {
-    match setting {
-        Setting::Constant(constant) => space.may_admit(constant),
-        Setting::Outward(_) => false,
-    }
-}
-
-/// What is wrong with a parameter that cannot be set as it is, by whether it may be in a later version.
-fn misfit(id: Id, slot: &Slot, may_be: bool) -> What {
-    if may_be {
-        What::UnknownValue(id, slot.clone())
-    } else {
-        What::Setting(id, slot.clone())
-    }
 }
 
 /// The set of one layout, or that of any.

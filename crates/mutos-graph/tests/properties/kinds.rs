@@ -14,12 +14,12 @@ use std::collections::TryReserveError;
 use std::sync::Arc;
 
 use mutos_graph::{
-    Constant, Constants, Domain, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output, Parameter, Real, Slot,
-    Space, Takes, Unit, Value,
+    Constant, Constants, Domain, Fraction, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output, Parameter,
+    Real, Slot, Space, Takes, Unit, Value,
 };
 
 /// The names of the kinds.
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 13] = [
     "gain",
     "sum",
     "mixer",
@@ -32,6 +32,7 @@ pub const NAMES: [&str; 12] = [
     "lfo",
     "add",
     "follower",
+    "delay",
 ];
 
 pub fn name(text: &str) -> Name {
@@ -59,6 +60,10 @@ pub fn number(x: f64) -> Value {
     Value::Number(Real::new(x).expect("a number"))
 }
 
+pub fn fraction(numerator: i64, denominator: i64) -> Value {
+    Value::Fraction(Fraction::new(numerator, denominator).expect("a fraction"))
+}
+
 /// The layouts and the spaces of which the tests make graphs.
 pub fn layouts() -> [Layout; 4] {
     ["mono", "stereo", "5.1", "mid-side"].map(layout)
@@ -77,6 +82,11 @@ pub fn spaces() -> [Space; 5] {
 /// The choices among those spaces, in another order and with one more.
 pub fn more_choices() -> Space {
     Space::Choice(Arc::new(["band", "high", "low"].map(name).to_vec()))
+}
+
+/// What says that there is nothing.
+pub fn none() -> Constant {
+    Constant::Value(Value::Choice(name("none")))
 }
 
 /// A value of each of these spaces.
@@ -103,8 +113,11 @@ pub fn value_of(space: &Space, which: usize) -> Value {
 /// What a kind of node takes and gives, as it is told below.
 type Ports = (Vec<(Slot, Input)>, Vec<(Slot, Output)>, Vec<(Slot, Parameter)>);
 
-/// The ports of a node, whose structural parameters are set to what `set` tells by their names.
-pub fn interface(node: &Node, set: &dyn Fn(&str) -> Option<Constant>) -> Option<Interface> {
+/// What a structural parameter of a node is, by its name and what it can be.
+pub type Set<'a> = &'a dyn Fn(&str, &Parameter) -> Constant;
+
+/// The ports of a node by what its structural parameters are.
+pub fn interface(node: &Node, set: Set<'_>) -> Option<Interface> {
     let (inputs, outputs, parameters) = match &node.kind {
         Kind::BuiltIn(kind) => ports(kind.as_str(), &node.rows, set)?,
         // The lanes of the tests give notes.
@@ -126,7 +139,7 @@ pub fn interface(node: &Node, set: &dyn Fn(&str) -> Option<Constant>) -> Option<
     Some(interface)
 }
 
-fn ports(kind: &str, rows: &[Id], set: &dyn Fn(&str) -> Option<Constant>) -> Option<Ports> {
+fn ports(kind: &str, rows: &[Id], set: Set<'_>) -> Option<Ports> {
     let audio = || Input::Audio(Takes::Own);
     let control = |space: Space| Input::Control {
         default: default_of(&space),
@@ -134,17 +147,17 @@ fn ports(kind: &str, rows: &[Id], set: &dyn Fn(&str) -> Option<Constant>) -> Opt
     };
     let one_of = |layouts| Input::Audio(Takes::OneOf(layouts));
     let (own, stereo) = (|| Output::Audio(None), || Output::Audio(Some(layout("stereo"))));
-    let parameter = |text, domain, default| vec![(slot(text), Parameter { domain, default })];
-    let to = match set("layout") {
-        Some(Constant::Layout(layout)) => layout,
-        _ => layout("stereo"),
+    let parameter = |domain, default| Parameter { domain, default };
+    let layouts = parameter(Domain::Layouts, Constant::Layout(layout("stereo")));
+    let Constant::Layout(to) = set("layout", &layouts) else {
+        panic!("a layout is no layout");
     };
-    let of_layout = || parameter("layout", Domain::Layouts, Constant::Layout(layout("stereo")));
-    let space = match set("space") {
-        Some(Constant::Space(space)) => space,
-        _ => Space::Decibels,
+    let of_layout = || vec![(slot("layout"), layouts.clone())];
+    let spaces = parameter(Domain::Spaces, Constant::Space(Space::Decibels));
+    let Constant::Space(space) = set("space", &spaces) else {
+        panic!("a space is no space");
     };
-    let of_space = || parameter("space", Domain::Spaces, Constant::Space(Space::Decibels));
+    let of_space = || vec![(slot("space"), spaces.clone())];
     Some(match kind {
         "gain" => (
             vec![(slot("in"), audio()), (slot("level"), control(Space::Decibels))],
@@ -171,13 +184,16 @@ fn ports(kind: &str, rows: &[Id], set: &dyn Fn(&str) -> Option<Constant>) -> Opt
             )
         }
         "compressor" => {
-            let linked = !matches!(set("linked"), Some(Constant::Value(Value::Switch(false))));
-            let key = if linked { Input::Audio(Takes::Key) } else { audio() };
-            let on = Constant::Value(Value::Switch(true));
+            let switch = parameter(Domain::Values(Space::Switch), Constant::Value(Value::Switch(true)));
+            let key = match set("linked", &switch) {
+                Constant::Value(Value::Switch(true)) => Input::Audio(Takes::Key),
+                Constant::Value(Value::Switch(false)) => audio(),
+                other => panic!("a switch is {other:?}"),
+            };
             (
                 vec![(slot("in"), audio()), (slot("key"), key)],
                 vec![(slot("out"), own())],
-                parameter("linked", Domain::Values(Space::Switch), on),
+                vec![(slot("linked"), switch)],
             )
         }
         "source" => (vec![], vec![(slot("out"), Output::Audio(Some(to)))], of_layout()),
@@ -206,6 +222,14 @@ fn ports(kind: &str, rows: &[Id], set: &dyn Fn(&str) -> Option<Constant>) -> Opt
             vec![(slot("out"), Output::Control(space))],
             of_space(),
         ),
+        "delay" => (
+            vec![
+                (slot("in"), audio()),
+                (slot("time"), control(Space::Linear(Unit::Seconds))),
+            ],
+            vec![(slot("out"), own())],
+            vec![(slot("tempo"), parameter(Domain::Things, none()))],
+        ),
         "follower" => (
             vec![(slot("in"), audio())],
             vec![(slot("out"), Output::Control(Space::Decibels))],
@@ -221,6 +245,6 @@ pub struct TestKinds;
 
 impl Kinds for TestKinds {
     fn interface(&self, _: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
-        Ok(interface(node, &|name| set.get(&slot(name)).cloned()))
+        Ok(interface(node, &|name, parameter| set.of(&slot(name), parameter)))
     }
 }

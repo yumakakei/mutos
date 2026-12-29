@@ -127,8 +127,20 @@ pub(crate) fn value(word: &str) -> Result<Value, Fault> {
         "inf" | "-inf" => Value::Number(real(word)?),
         _ if word.starts_with(|c: char| c.is_ascii_alphabetic()) => Value::Choice(name(word)?),
         _ if word.contains(['.', 'e']) => Value::Number(real(word)?),
-        _ => Value::Whole(whole(word)?),
+        _ => match word.split_once('/') {
+            None => Value::Whole(whole(word)?),
+            Some((numerator, denominator)) => quotient(whole(numerator)?, whole(denominator)?).ok_or(Fault::Number)?,
+        },
     })
+}
+
+/// A quotient of two whole numbers, the second above 0: a fraction, or a whole number where it is one.
+fn quotient(numerator: i64, denominator: i64) -> Option<Value> {
+    if denominator < 1 {
+        return None;
+    }
+    let whole = (numerator % denominator == 0).then(|| Value::Whole(numerator / denominator));
+    whole.or_else(|| mutos_graph::Fraction::new(numerator, denominator).map(Value::Fraction))
 }
 
 /// A value as it is written.
@@ -146,6 +158,7 @@ impl fmt::Display for Told<'_> {
         match self.0 {
             Value::Number(number) => Decimal(number.get()).fmt(f),
             Value::Whole(number) => number.fmt(f),
+            Value::Fraction(number) => write!(f, "{}/{}", number.numerator(), number.denominator()),
             Value::Switch(on) => f.write_str(if *on { "on" } else { "off" }),
             Value::Choice(name) => name.fmt(f),
             Value::Position(place) => several(f, place),
@@ -572,9 +585,24 @@ mod tests {
             "-inf",
             "(1.0,-2.5,0.0)",
             "(1.0,0.0,0.0,1e-9)",
+            "none",
+            "1/3",
+            "-48000000/1001",
+            "9223372036854775807/2",
         ] {
             let read = value(written).expect("a value");
             assert_eq!(Told(&read).to_string(), written);
+        }
+        // A fraction is told in lowest terms, and a whole number as one.
+        for (told, written) in [
+            ("6/4", "3/2"),
+            ("-6/9", "-2/3"),
+            ("4/2", "2"),
+            ("0/7", "0"),
+            ("-9223372036854775808/1", "-9223372036854775808"),
+            ("-9223372036854775808/6", "-4611686018427387904/3"),
+        ] {
+            assert_eq!(Told(&value(told).expect("a value")).to_string(), written, "{told}");
         }
         for wrong in [
             "",
@@ -586,6 +614,14 @@ mod tests {
             "-",
             "é",
             "3low",
+            "1/0",
+            "1/-3",
+            "1/",
+            "/3",
+            "1/2/3",
+            "0.5/2",
+            "1/3s",
+            "-9223372036854775808/3",
         ] {
             assert!(value(wrong).is_err(), "{wrong}");
         }

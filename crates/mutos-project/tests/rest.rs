@@ -76,7 +76,7 @@ fn computed(old: &str, new: &str) -> (Vec<u64>, Vec<Weight>) {
         ("graph.txt", GRAPH),
         ("scales.txt", SCALES),
         ("canvas.txt", "mutos canvas 1\n\nlanes #1 #2\n"),
-        ("settings.txt", "mutos settings 1\n\n"),
+        ("settings.txt", "mutos settings 1\n\nset rate 48000\n"),
         ("meta.txt", "mutos meta 1\n\n"),
         ("timelines/1/guides.txt", GUIDES),
         ("timelines/1/lanes/1.txt", NOTES),
@@ -195,6 +195,28 @@ fn what_a_later_version_knows_of_a_thing_keeps_that_alone_from_sounding() {
             vec![2],
             vec![Weight::Unknown; 2],
         ),
+    ] {
+        assert_eq!(computed(old, new), (silent, weights), "{new}");
+    }
+}
+
+/// By the settings of a project all is computed. So what is marked there and not known keeps all from sounding.
+#[test]
+fn a_marked_setting_that_is_not_known_silences_the_whole_project() {
+    let unknown = || vec![Weight::Unknown];
+    let all = || vec![1, 2, 3, 4, 5, 7];
+    for (old, new, silent, weights) in [
+        ("rate 48000", "rate 48000/1001", vec![], vec![]),
+        ("set rate 48000\n", "set rate 48000\nset later 1\n", vec![], unknown()),
+        ("set rate 48000\n", "set rate 48000\nset x-later 1\n", vec![], vec![]),
+        ("set rate 48000\n", "set rate 48000\n!set later 1\n", all(), unknown()),
+        ("set rate 48000", "!set rate 48000", vec![], vec![]),
+        ("rate 48000", "rate 0", vec![], vec![Weight::Part]),
+        ("rate 48000", "rate 4:8", vec![], unknown()),
+        ("set rate 48000", "!set rate 4:8", all(), unknown()),
+        ("rate 48000", "rate 48000 later=1", vec![], vec![]),
+        ("rate 48000", "rate 48000 !later=1", all(), vec![]),
+        ("set rate 48000\n", "!later 1\nset rate 48000\n", all(), vec![]),
     ] {
         assert_eq!(computed(old, new), (silent, weights), "{new}");
     }

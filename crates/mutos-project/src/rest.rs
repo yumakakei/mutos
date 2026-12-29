@@ -143,11 +143,32 @@ impl Document {
         silent.beside(kept)?;
         silent.within(kept, &rest.aside)?;
         self.lanes(&mut silent)?;
+        if self.is_set_by_a_later_version(&rest.aside)? {
+            // The nodes of the lanes are among these, and all that sounds comes through one of them.
+            let mut nodes = self.project.graph.network.nodes.entries().iter();
+            nodes.try_for_each(|(id, _)| silent.put(*id))?;
+        }
         let mut all = silent.all;
         all.sort_unstable();
         all.dedup();
         rest.silent = all;
         Ok(rest)
+    }
+
+    /// Whether something that is not known and is marked stands among the settings of the project, by which all is computed.
+    fn is_set_by_a_later_version(&self, aside: &[(Weight, Problem)]) -> Result<bool, Refused> {
+        let kept = &self.kept.settings;
+        if kept.vital().next().is_some() {
+            return Ok(true);
+        }
+        for (_, problem) in aside {
+            if let Problem::UnknownSetting(name) | Problem::UnknownValue(name) = problem
+                && kept.is_marked(None, format_args!("set {name}")).map_err(memory)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The lanes in whose files something stands that is not known and is marked, and those that go by such a tempo or, where

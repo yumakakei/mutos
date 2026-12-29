@@ -16,6 +16,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use mutos_graph::{Fraction, Value};
 use mutos_math::dd::DoubleDouble;
 
 #[cfg(kani)]
@@ -58,6 +59,18 @@ impl Rational {
             u128::from(numerator.unsigned_abs()),
             u128::from(denominator.unsigned_abs()),
         )
+    }
+
+    /// The number of a value, exactly but for a binary64 that has no fraction here, in whose place the nearest one stands. None of
+    /// a value that is no finite number, or beyond the range.
+    #[must_use]
+    pub fn of_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Whole(whole) => Self::new(*whole, 1),
+            Value::Fraction(fraction) => Some((*fraction).into()),
+            Value::Number(number) => Self::nearest(DoubleDouble::from_f64(number.get())),
+            _ => None,
+        }
     }
 
     /// The numerator in lowest terms, with the sign.
@@ -171,6 +184,14 @@ impl Rational {
     pub fn minus(self, other: Self) -> DoubleDouble {
         let ((a, b), (c, d)) = (self.wide(), other.wide());
         quotient(a * d - c * b, b * d)
+    }
+}
+
+impl From<Fraction> for Rational {
+    /// The same number: a fraction is in lowest terms, and both of its parts have 63 bits.
+    fn from(fraction: Fraction) -> Self {
+        let (numerator, denominator) = (fraction.numerator(), fraction.denominator());
+        Self { numerator, denominator }
     }
 }
 

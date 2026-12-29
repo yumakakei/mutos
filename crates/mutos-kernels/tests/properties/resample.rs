@@ -23,7 +23,7 @@ use mutos_math::dd::DoubleDouble;
 
 use super::errors::{LARGE, Reach, Reference, Reset, TINY, counted, gamma, variance};
 
-/// 2⁻⁵⁰⁰, `engine.flush_below`'s default.
+/// 2⁻⁵⁰⁰, `flush-below`'s default.
 pub const BELOW: f64 = f64::from_bits((1023 - 500) << 52);
 
 /// The largest half length of a windowed stage that the property designs, of Kaiser's estimate for
@@ -122,7 +122,7 @@ pub fn halfband_input(flags: u8, stages: &[(u8, u64, u64)], below: f64, seed: u6
 /// held to what they promise.
 ///
 /// The first byte's two lowest bits are the number of stages m, from 0 to 3, its bit 2 whether the
-/// threshold of `engine.flush_below` is read or is 2⁻⁵⁰⁰, its bit 3 whether non-finite states are
+/// threshold of `flush-below` is read or is 2⁻⁵⁰⁰, its bit 3 whether non-finite states are
 /// kept, and its bits 4 to 6 each stage's kind, elliptic where set. Each stage then reads a byte and
 /// two binary64: the byte's bit 0 takes the first as the passband with all its bits, or else maps
 /// its 53 high bits onto [0, 1/4), its bit 1 the second as the attenuation, or else onto
@@ -568,7 +568,7 @@ fn through(coefficients: &[f64], path: usize, length: usize) -> Reach {
 /// The exact run of a plan's stages from rest over this input, and the bounds of the error of any form of it, by the plan's
 /// `gains` that way over at least as many samples.
 ///
-/// The rule for states that are not finite applies as the plan's stages apply it, and that of `engine.flush_below` does
+/// The rule for states that are not finite applies as the plan's stages apply it, and that of `flush-below` does
 /// not: what it takes away is an error of theirs, of less than the threshold wherever and whenever it sets a state to
 /// 0. Numbers so small that binary64 holds few of their digits are taken 2⁶⁰⁰ times as large, exactly.
 #[must_use]
@@ -642,7 +642,7 @@ pub fn reference(plan: &Plan, way: Way, gains: &Gains, input: &[f64], flush: Flu
 struct Exact {
     way: Way,
     flush: Flush,
-    /// The least unit of a last place, and the threshold of `engine.flush_below`, times what the numbers are.
+    /// The least unit of a last place, and the threshold of `flush-below`, times what the numbers are.
     least: f64,
     below: f64,
     signal: Vec<DoubleDouble>,
@@ -662,7 +662,7 @@ enum Passage {
     },
     Elliptic {
         coefficients: Vec<f64>,
-        /// Of each section's samples, with whether the rule of `engine.nonfinite_state` set the state after it to 0.
+        /// Of each section's samples, with whether the rule of `nonfinite-state` set the state after it to 0.
         sections: Vec<Vec<(f64, bool)>>,
         /// Of a decimator's means of its paths.
         means: Vec<f64>,

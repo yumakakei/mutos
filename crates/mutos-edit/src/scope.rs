@@ -17,6 +17,7 @@ use mutos_timeline::{Beats, Clip, Content, ControlPoint, Lane, Note, Points, Pos
 
 use crate::edit::{Changes, Edit};
 use crate::project::Project;
+use crate::settings::{ProjectSetting, names};
 
 /// From where to where something is, both ends told; without an end, up to the end of all.
 type Range<T> = (T, Option<T>);
@@ -35,7 +36,8 @@ pub struct Extent {
 pub enum Scope {
     /// These parts of the project.
     These(Parts),
-    /// Perhaps all of it, as there was no memory to tell which parts.
+    /// All of it, as a setting of the project has changed by which everything is computed. Or perhaps all, as there was no memory to
+    /// tell which parts.
     All,
 }
 
@@ -125,8 +127,17 @@ impl Default for Scope {
 impl Scope {
     /// Joins what edits concern, as the project stands: that is asked before they are made and after it.
     pub(crate) fn add(&mut self, project: &Project, edits: &[Edit]) {
+        let is_all = |edit: &Edit| match edit {
+            Edit::Project(settings) => {
+                let mut settings = names(settings.entries()).filter_map(ProjectSetting::of);
+                settings.any(ProjectSetting::is_heard)
+            }
+            _ => false,
+        };
         if let Self::These(parts) = self
-            && edits.iter().any(|edit| parts.add(project, edit).is_err())
+            && edits
+                .iter()
+                .any(|edit| is_all(edit) || parts.add(project, edit).is_err())
         {
             *self = Self::All;
         }

@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use crate::{Constant, Domain, Id, Layout, Name, Slot, Space, Table, Value};
+use crate::{Constant, Domain, Id, Layout, Name, Slot, Space, Table, Value, Weight};
 
 /// The whole graph.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -78,7 +78,8 @@ pub enum Kind {
 pub enum Setting {
     /// This.
     Constant(Constant),
-    /// What is set, at each instance, for this structural parameter of the definition in which the node lies.
+    /// What is set, at each instance, for this structural parameter of the definition in which the node lies. An input of a
+    /// control can be bound so too: a parameter that has been structural may be a continuous one in a later version.
     Outward(Name),
 }
 
@@ -135,12 +136,47 @@ pub struct Parameter {
     pub default: Constant,
 }
 
-impl Node {
-    /// The value to which a control input is set, if it is.
-    pub(crate) fn value(&self, slot: &Slot) -> Option<&Value> {
-        match self.settings.get(slot) {
-            Some(Setting::Constant(Constant::Value(value))) => Some(value),
-            _ => None,
+impl Parameter {
+    /// What an input of a control can be set to while no edge leads there: the same as a structural parameter of its space.
+    pub(crate) fn of_control(space: &Space, default: &Value) -> Self {
+        Self {
+            domain: Domain::Values(space.clone()),
+            default: Constant::Value(default.clone()),
+        }
+    }
+
+    /// What is in the way of setting it to a constant. Nothing is where its domain admits that, and none can be set where it is the
+    /// default. Else a later version may know the constant, or it is wrong.
+    #[must_use]
+    pub fn refuses(&self, constant: &Constant) -> Option<Weight> {
+        if self.domain.admits(constant) || (self.default.is_none() && constant.is_none()) {
+            None
+        } else if self.domain.may_admit(constant) {
+            Some(Weight::Unknown)
+        } else {
+            Some(Weight::Part)
+        }
+    }
+
+    /// What is in the way of binding it to another parameter, so that it is whatever that is.
+    pub(crate) fn refuses_some_of(&self, other: &Self) -> Option<Weight> {
+        if other.default.is_none() && self.refuses(&other.default).is_some() {
+            Some(Weight::Part)
+        } else if self.domain.takes(&other.domain) {
+            None
+        } else if self.domain.may_take(&other.domain) {
+            Some(Weight::Unknown)
+        } else {
+            Some(Weight::Part)
+        }
+    }
+
+    /// A constant to which it can be set as one of its domain: a value as [`Space::settle`] gives it.
+    #[must_use]
+    pub fn settle(&self, constant: &Constant) -> Constant {
+        match (&self.domain, constant) {
+            (Domain::Values(space), Constant::Value(value)) => Constant::Value(space.settle(value.clone())),
+            _ => constant.clone(),
         }
     }
 }

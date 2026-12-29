@@ -91,7 +91,7 @@ impl Number for DoubleDouble {
     }
 }
 
-/// A run some of whose states the rule of `engine.nonfinite_state` has set to 0. An error that is on its way through a section
+/// A run some of whose states the rule of `nonfinite-state` has set to 0. An error that is on its way through a section
 /// goes on from there by the section's other states alone, so that the responses of the part, by which its errors are bounded
 /// otherwise, do not tell what becomes of it.
 pub trait Reset: Debug {

@@ -20,6 +20,7 @@ mod numbers;
 mod project;
 mod rest;
 mod scope;
+mod settings;
 mod work;
 
 pub use edit::{Changes, Edit, Frame};
@@ -27,4 +28,5 @@ pub use history::{History, Limits, Step};
 pub use project::{Problem, Project, Refused};
 pub use rest::Rest;
 pub use scope::{Extent, Parts, Scope};
+pub use settings::{Basis, ProjectSetting};
 pub use work::{Entry, Moment, Work};

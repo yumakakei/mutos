@@ -14,6 +14,7 @@ use mutos_timeline::Maps;
 
 use crate::numbers::Numbers;
 use crate::project::{Problem, Project, Refused, WithLanes, refused_by};
+use crate::settings::names;
 
 /// What can be computed of a project.
 #[derive(Debug)]
@@ -52,6 +53,8 @@ impl Project {
             Problem::Timeline(problem) => (problem.weight(), self.timeline.missing(problem)),
             Problem::Lane(id) => (Weight::Part, Some(*id)),
             Problem::Number(_) => (Weight::Whole, None),
+            Problem::Setting(_) => (Weight::Part, None),
+            Problem::UnknownSetting(_) | Problem::UnknownValue(_) => (Weight::Unknown, None),
         };
         if missing.is_some_and(|id| self.beyond.get(&id).is_some()) {
             Weight::Unknown
@@ -96,6 +99,9 @@ impl Project {
         Numbers::of(self)?
             .shared()
             .try_for_each(|id| put(Problem::Number(id)))?;
+        self.wrong_settings(names(self.settings.entries()))?
+            .into_iter()
+            .try_for_each(&mut put)?;
         let (Ok(graph), Ok(heard)) = (graph, timeline) else {
             return Ok(Looked::Nothing(aside));
         };

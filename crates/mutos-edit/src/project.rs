@@ -20,6 +20,7 @@ use mutos_timeline::{Lane, Medium, Part, Timeline};
 use crate::edit::Edit;
 use crate::numbers::{Numbers, Space};
 use crate::scope::Scope;
+use crate::settings::names;
 use crate::work::Work;
 
 /// What edits change of a project.
@@ -101,6 +102,12 @@ pub enum Problem {
     Lane(Id),
     /// Something in the graph and something in the timeline have this number, and are no lane and its node.
     Number(Id),
+    /// The project tells what its setting of this name is, and it cannot be that.
+    Setting(Name),
+    /// The project has a setting of this name, which this version does not know.
+    UnknownSetting(Name),
+    /// The setting of this name is something that this version cannot read, or a choice that it does not know.
+    UnknownValue(Name),
 }
 
 impl fmt::Display for Refused {
@@ -239,10 +246,18 @@ impl Project {
             self.check_graph(kinds)?;
             self.check_pairs(edits.iter().flat_map(Edit::lanes_and_nodes))?;
         }
+        for edit in edits {
+            if let Edit::Project(settings) = edit {
+                let wrong = self.wrong_settings(names(settings.entries()))?;
+                if !wrong.is_empty() {
+                    return Err(Refused::Problems(wrong));
+                }
+            }
+        }
+        let look = |lane, part: &Part| self.timeline.check_part(lane, part).map_err(of_timeline);
         if edits.iter().any(Edit::concerns_other_lanes) {
             return self.check_timeline();
         }
-        let look = |lane, part: &Part| self.timeline.check_part(lane, part).map_err(of_timeline);
         edits.iter().try_for_each(|edit| edit.check_parts(look))
     }
 

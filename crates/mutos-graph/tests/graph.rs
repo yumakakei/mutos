@@ -15,9 +15,9 @@ use std::sync::Arc;
 
 use mutos_graph::{
     Checked, Constant, Definition, Domain, Entrance, Feed, Graph, Id, Kind, Layout, Network, Node, Output, Parameter,
-    Problem, Refusal, Setting, Sink, Slot, Source, Table, Type, Value, Weight, What,
+    Problem, Refusal, Setting, Sink, Slot, Source, Space, Table, Type, Value, Weight, What,
 };
-use properties::kinds::{TestKinds, layout, more_choices, name, number, row, slot, spaces};
+use properties::kinds::{TestKinds, layout, more_choices, name, none, number, row, slot, spaces};
 
 fn id(number: u64) -> Id {
     Id::new(number).expect("a number above 0")
@@ -49,6 +49,24 @@ fn set(node: &mut Node, slot: &str, constant: Constant) {
     node.settings
         .insert(self::slot(slot), setting)
         .expect("memory for a setting");
+}
+
+/// Binds a parameter of a node to one of the definition in which it lies.
+fn bind(node: &mut Node, slot: &str, outward: &str) {
+    let setting = Setting::Outward(name(outward));
+    node.settings
+        .insert(self::slot(slot), setting)
+        .expect("memory for a setting");
+}
+
+/// Gives a definition a structural parameter, with its default.
+fn parameter(graph: &mut Graph, definition: u64, own: &str, domain: Domain, default: Constant) {
+    let definition = graph.definitions.get_mut(&id(definition)).expect("the definition");
+    let parameter = Parameter { domain, default };
+    definition
+        .parameters
+        .insert(name(own), parameter)
+        .expect("memory for a parameter");
 }
 
 /// Joins ports, each told by its node's number and its name, or by its name alone where it is one of the definition.
@@ -406,33 +424,21 @@ fn nesting_has_no_limit() {
 fn an_instance_sets_what_its_definition_leaves_open() {
     // A splitter, whose layout each instance sets, gives as many channels as that has.
     let mut inside = Network::default();
-    let splitter = node(&mut inside, 11, Kind::BuiltIn(name("split")));
-    let outward = Setting::Outward(name("of"));
-    splitter
-        .settings
-        .insert(slot("layout"), outward)
-        .expect("memory for a setting");
+    bind(node(&mut inside, 11, Kind::BuiltIn(name("split"))), "layout", "of");
     edge(&mut inside, "in", "11.in");
     edge(&mut inside, "11.out2", "third");
     let mut graph = Graph::default();
     let any = [("in", Entrance::Audio(None))];
     define(&mut graph, 10, &any, &[("third", Output::Audio(None))], inside);
-    let parameter = Parameter {
-        domain: Domain::Layouts,
-        default: Constant::Layout(layout("stereo")),
-    };
-    let definition = graph.definitions.get_mut(&id(10)).expect("the definition");
-    definition
-        .parameters
-        .insert(name("of"), parameter)
-        .expect("memory for a parameter");
+    let stereo = Constant::Layout(layout("stereo"));
+    parameter(&mut graph, 10, "of", Domain::Layouts, stereo);
     let instance = node(&mut graph.network, 1, Kind::Subgraph(id(10)));
     set(instance, "of", Constant::Layout(layout("5.1")));
     let all = checked(&graph);
     let expansion = all.expand().expect("memory");
     assert_eq!(
         expansion.constant(0, &slot("layout")),
-        Some(&Constant::Layout(layout("5.1")))
+        Some(Constant::Layout(layout("5.1")))
     );
 
     // Another instance leaves it stereo, where there is no third channel.
@@ -452,15 +458,8 @@ fn what_is_wrong_in_a_definition_is_told_once() {
     edge(&mut inside, "11.out", "12.in");
     let mut graph = Graph::default();
     define(&mut graph, 10, &[], &[], inside);
-    let parameter = Parameter {
-        domain: Domain::Layouts,
-        default: Constant::Layout(layout("stereo")),
-    };
-    let definition = graph.definitions.get_mut(&id(10)).expect("the definition");
-    definition
-        .parameters
-        .insert(name("of"), parameter)
-        .expect("memory for a parameter");
+    let stereo = Constant::Layout(layout("stereo"));
+    parameter(&mut graph, 10, "of", Domain::Layouts, stereo);
     for (at, of) in [(1, "mono"), (2, "5.1"), (3, "stereo")] {
         set(
             node(&mut graph.network, at, Kind::Subgraph(id(10))),
@@ -479,6 +478,21 @@ fn what_is_wrong_in_a_definition_is_told_once() {
         [Problem { within, what }],
         "though it is looked at in three ways"
     );
+}
+
+/// Of each node that has a level, what this is, in the order of the nodes expanded.
+fn levels(graph: &Graph) -> Vec<String> {
+    let checked = checked(graph);
+    let expansion = checked.expand().expect("memory");
+    let level = |at| {
+        let mut feeds = expansion.feeds(at).iter();
+        let (_, feed) = feeds.find(|(slot, _)| slot.name == name("level"))?;
+        Some(match feed {
+            Feed::Constant(Value::Number(level)) => format!("{}", level.get()),
+            other => format!("{other:?}"),
+        })
+    };
+    (0..expansion.nodes().len()).filter_map(level).collect()
 }
 
 #[test]
@@ -507,22 +521,6 @@ fn a_control_input_has_the_value_nearest_to_it() {
     set(instance, "level", Constant::Value(number(-3.0)));
     built_in(network, 3, "gain");
     edge(network, "2.same", "3.level");
-    // Of each node that has a level, what this is.
-    let levels = |graph: &Graph| -> Vec<String> {
-        let checked = checked(graph);
-        let expansion = checked.expand().expect("memory");
-        let level = |at| {
-            let (_, feed) = expansion
-                .feeds(at)
-                .iter()
-                .find(|(slot, _)| slot.name == name("level"))?;
-            Some(match feed {
-                Feed::Constant(Value::Number(level)) => format!("{}", level.get()),
-                other => format!("{other:?}"),
-            })
-        };
-        (0..expansion.nodes().len()).filter_map(level).collect()
-    };
     assert_eq!(
         levels(&graph),
         ["-3", "-6", "-3"],
@@ -532,6 +530,150 @@ fn a_control_input_has_the_value_nearest_to_it() {
     edge(&mut graph.network, "4.out", "2.level");
     let driven = "Node { at: 1, slot: out }";
     assert_eq!(levels(&graph), [driven, "-6", driven], "an edge comes before a value");
+}
+
+#[test]
+fn an_input_of_a_control_can_be_bound_to_what_each_instance_sets() {
+    let decibels = spaces()[0].clone();
+    let (gives, levels_of) = (Output::Control(decibels.clone()), Domain::Values(decibels.clone()));
+    let level = |x| Constant::Value(number(x));
+    let mut graph = Graph::default();
+    // What comes into definition 10 goes out again.
+    let mut wire = Network::default();
+    edge(&mut wire, "level", "same");
+    let input = Entrance::Control {
+        space: decibels,
+        default: number(0.0),
+    };
+    define(&mut graph, 10, &[("level", input)], &[("same", gives.clone())], wire);
+    // In 20, a gain and such a wire have what each instance sets, and the wire gives it to another gain and to the outside.
+    let mut inside = Network::default();
+    bind(node(&mut inside, 21, Kind::BuiltIn(name("gain"))), "level", "loud");
+    bind(node(&mut inside, 22, Kind::Subgraph(id(10))), "level", "loud");
+    built_in(&mut inside, 23, "gain");
+    edge(&mut inside, "22.same", "23.level");
+    edge(&mut inside, "22.same", "out");
+    define(&mut graph, 20, &[], &[("out", gives.clone())], inside);
+    parameter(&mut graph, 20, "loud", levels_of.clone(), level(-6.0));
+    // In 30, an instance of 20 has what each instance of 30 sets.
+    let mut around = Network::default();
+    bind(node(&mut around, 31, Kind::Subgraph(id(20))), "loud", "louder");
+    edge(&mut around, "31.out", "out");
+    define(&mut graph, 30, &[], &[("out", gives)], around);
+    parameter(&mut graph, 30, "louder", levels_of, level(-9.0));
+    for (at, definition, own) in [(1, 20, None), (2, 20, Some(-3.0)), (3, 30, None), (4, 30, Some(-1.0))] {
+        let instance = node(&mut graph.network, at, Kind::Subgraph(id(definition)));
+        if let Some(own) = own {
+            set(instance, if definition == 20 { "loud" } else { "louder" }, level(own));
+        }
+        built_in(&mut graph.network, 4 + at, "gain");
+        edge(&mut graph.network, &format!("{at}.out"), &format!("{}.level", 4 + at));
+    }
+    let in_each = ["-6", "-3", "-9", "-1"];
+    let twice: Vec<&str> = in_each.iter().flat_map(|level| [*level; 2]).collect();
+    assert_eq!(levels(&graph), [&in_each[..], &twice].concat());
+
+    // A frequency is no level, and a switch none either.
+    let hertz = Domain::Values(spaces()[1].clone());
+    parameter(&mut graph, 20, "loud", hertz, level(100.0));
+    let not_so = |id_of| Problem {
+        within: Some(id(20)),
+        what: What::Setting(id(id_of), slot("level")),
+    };
+    let found = problems(&graph);
+    assert!(found.contains(&not_so(21)) && found.contains(&not_so(22)), "{found:?}");
+}
+
+#[test]
+fn what_is_none_by_default_can_be_none() {
+    let thing = |number| Constant::Thing(id(number));
+    let mut graph = Graph::default();
+    for (at, tempo) in [(1, none()), (2, thing(9))] {
+        let delay = node(&mut graph.network, at, Kind::BuiltIn(name("delay")));
+        set(delay, "tempo", tempo);
+    }
+    checked(&graph);
+    // The layout of a source is one by default.
+    let source = node(&mut graph.network, 3, Kind::BuiltIn(name("source")));
+    set(source, "layout", none());
+    assert_eq!(problems(&graph), wrong(What::Setting(id(3), slot("layout"))));
+    graph.network.nodes.remove(&id(3));
+
+    // What is bound to a parameter of a definition is all that this can be: none too, where it is that by default.
+    let mut inside = Network::default();
+    bind(node(&mut inside, 11, Kind::BuiltIn(name("delay"))), "tempo", "tempo");
+    bind(node(&mut inside, 12, Kind::BuiltIn(name("source"))), "layout", "of");
+    define(&mut graph, 10, &[], &[], inside);
+    parameter(&mut graph, 10, "of", Domain::Layouts, Constant::Layout(layout("mono")));
+    for default in [thing(9), none()] {
+        parameter(&mut graph, 10, "tempo", Domain::Things, default);
+        checked(&graph);
+    }
+    let instance = node(&mut graph.network, 4, Kind::Subgraph(id(10)));
+    set(instance, "tempo", none());
+    checked(&graph);
+    parameter(&mut graph, 10, "of", Domain::Layouts, none());
+    let within = Some(id(10));
+    let what = What::Setting(id(12), slot("layout"));
+    assert_eq!(problems(&graph), [Problem { within, what }]);
+
+    // Of a control, none is a value where it is one of the choices, and only there.
+    let choice = |names: &[&str]| Space::Choice(Arc::new(names.iter().map(|text| name(text)).collect()));
+    for (names, is_right) in [(&["low", "none"][..], true), (&["low"], false)] {
+        let mut graph = Graph::default();
+        let (space, default) = (choice(names), Value::Choice(name("low")));
+        let input = Entrance::Control { space, default };
+        define(&mut graph, 10, &[("mode", input)], &[], Network::default());
+        let mut inside = Network::default();
+        bind(node(&mut inside, 21, Kind::Subgraph(id(10))), "mode", "mode");
+        define(&mut graph, 20, &[], &[], inside);
+        parameter(&mut graph, 20, "mode", Domain::Values(choice(&["low"])), none());
+        assert_eq!(graph.check(&TestKinds).is_ok(), is_right, "none among {names:?}");
+    }
+}
+
+/// What this version cannot bind to one another may fit in a later one: where it does not know what a definition's parameter can
+/// be, and where that may be a choice of which the other does not know.
+#[test]
+fn a_binding_may_be_right_in_a_later_version() {
+    let choice = |other: &str| Space::Choice(Arc::new(["low", other].map(name).to_vec()));
+    let low = || Constant::Value(Value::Choice(name("low")));
+    let tables = Domain::Unknown(Arc::new("tables".to_owned()));
+    let unread = || Constant::Unknown(Arc::default());
+    let level = || Constant::Value(number(-3.0));
+    for (domain, default, layout_may_be, mode_may_be) in [
+        (tables, unread(), true, true),
+        (Domain::Values(choice("band")), low(), false, true),
+        (Domain::Values(spaces()[0].clone()), level(), false, false),
+        (Domain::Things, none(), false, false),
+    ] {
+        let mut graph = Graph::default();
+        let (space, default_of_mode) = (choice("high"), Value::Choice(name("low")));
+        let mode = Entrance::Control {
+            space,
+            default: default_of_mode,
+        };
+        define(&mut graph, 10, &[("mode", mode)], &[], Network::default());
+        let mut inside = Network::default();
+        bind(node(&mut inside, 21, Kind::BuiltIn(name("source"))), "layout", "own");
+        bind(node(&mut inside, 22, Kind::Subgraph(id(10))), "mode", "own");
+        define(&mut graph, 20, &[], &[], inside);
+        let what = format!("{domain:?}");
+        parameter(&mut graph, 20, "own", domain, default);
+        let told = |may_be, at, text| {
+            let (at, slot) = (id(at), slot(text));
+            let what = if may_be {
+                What::UnknownValue(at, slot)
+            } else {
+                What::Setting(at, slot)
+            };
+            let within = Some(id(20));
+            Problem { within, what }
+        };
+        let mut expected = vec![told(layout_may_be, 21, "layout"), told(mode_may_be, 22, "mode")];
+        expected.sort_unstable();
+        assert_eq!(problems(&graph), expected, "{what}");
+    }
 }
 
 #[test]

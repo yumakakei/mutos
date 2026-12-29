@@ -19,7 +19,9 @@ use std::collections::TryReserveError;
 
 use crate::problem::What;
 use crate::table::{filled, push};
-use crate::{Definition, Entrance, Id, Kind, Name, Network, Node, Output, Sink, Slot, Source, Table, Value};
+use crate::{
+    Constant, Definition, Entrance, Id, Kind, Name, Network, Node, Output, Setting, Sink, Slot, Source, Table, Value,
+};
 
 /// What the wiring of a network comes to.
 #[derive(Debug, Default)]
@@ -58,6 +60,8 @@ pub(crate) enum Origin<'a> {
     Nothing,
     /// At a control input of an instance, which has this value, as nothing comes there.
     Constant(&'a Value),
+    /// In the value that each instance of the definition sets for its structural parameter of this name.
+    Outward(&'a Name),
     /// At the definition's input port of this place in the table.
     Input(usize),
     /// At a port of the node at this place of the expansion.
@@ -154,10 +158,21 @@ impl<'a> Wired<'a, '_> {
         let origin = edge.map_or(Origin::Nothing, |(_, source)| self.origin(wiring, source));
         match (origin, entrance) {
             (Origin::Nothing, Entrance::Control { default, .. }) => {
-                Origin::Constant(node.value(&name.clone().into()).unwrap_or(default))
+                set_to(node, name).unwrap_or(Origin::Constant(default))
             }
             (origin, _) => origin,
         }
+    }
+
+    /// Where the value begins that an instance has for a structural parameter of its definition.
+    fn outward(&self, node: usize, definition: usize, name: &Name) -> Origin<'a> {
+        let node = &self.network.nodes.entries()[node].1;
+        let parameter = self.definitions.entries()[definition].1.parameters.get(name);
+        let default = || match &parameter?.default {
+            Constant::Value(value) => Some(Origin::Constant(value)),
+            _ => None,
+        };
+        set_to(node, name).or_else(default).unwrap_or(Origin::Nothing)
     }
 
     /// The wiring of the network, whose definition gives these outputs, or what is wrong with it.
@@ -186,6 +201,7 @@ impl<'a> Wired<'a, '_> {
             wiring.origins[station] = match self.wirings[definition].gives[output] {
                 Origin::Node { at, slot } => Origin::Node { at: from + at, slot },
                 Origin::Input(input) => self.entered(&wiring, node, definition, input),
+                Origin::Outward(name) => self.outward(node, definition, name),
                 origin => origin,
             };
         }
@@ -331,6 +347,15 @@ impl<'a> Wired<'a, '_> {
             }
         }
         Ok(reach)
+    }
+}
+
+/// Where the value begins to which an input or a structural parameter of an instance is set; none where it is set to none.
+fn set_to<'a>(node: &'a Node, name: &Name) -> Option<Origin<'a>> {
+    match node.settings.get(&name.clone().into())? {
+        Setting::Constant(Constant::Value(value)) => Some(Origin::Constant(value)),
+        Setting::Constant(_) => None,
+        Setting::Outward(name) => Some(Origin::Outward(name)),
     }
 }
 

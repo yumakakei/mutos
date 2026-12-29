@@ -64,6 +64,7 @@ impl Input<'_> {
             Domain::Spaces => Constant::Space(self.space()),
             Domain::Values(Space::Switch) => Constant::Value(Value::Switch(!self.byte().is_multiple_of(2))),
             Domain::Unknown(_) => Constant::Unknown(text("7:9")),
+            Domain::Things => Constant::Thing(Id::new(1 + u64::from(self.byte() % 8 == 1)).expect("a number above 0")),
             Domain::Values(space) => Constant::Value(kinds::value_of(space, value)),
             _ => panic!("a domain of another sort"),
         }
@@ -113,12 +114,17 @@ impl Input<'_> {
                 let kind = self.byte();
                 let domain = match kind % 4 {
                     _ if (240..248).contains(&kind) => Domain::Unknown(text("tables")),
-                    0 | 1 => Domain::Layouts,
+                    0 => Domain::Layouts,
+                    1 if kind >= 128 => Domain::Layouts,
+                    1 => Domain::Things,
                     2 => Domain::Spaces,
-                    _ => Domain::Values(Space::Switch),
+                    _ if kind >= 192 => Domain::Values(Space::Switch),
+                    _ => Domain::Values(self.space()),
                 };
                 let default = match (kind, &domain) {
                     (251, Domain::Values(_)) => Constant::Value(Value::Choice(name("on"))),
+                    // Any may be none by default.
+                    (0..=15 | 248, _) => kinds::none(),
                     // A file tells what this version does not know of a parameter all in one.
                     (_, Domain::Unknown(_)) => Constant::Unknown(text("")),
                     _ => self.constant(&domain, 0),
@@ -226,7 +232,7 @@ impl Input<'_> {
                     can_be.push((name.clone().into(), parameter.domain.clone(), true));
                 }
             }
-        } else if let Some(interface) = kinds::interface(node, &|_| None) {
+        } else if let Some(interface) = kinds::interface(node, &|_, parameter| parameter.default.clone()) {
             for (slot, input) in interface.inputs.entries() {
                 if let Takes::Control { space, .. } = input {
                     can_be.push((slot.clone(), Domain::Values(space.clone()), false));
@@ -245,8 +251,13 @@ impl Input<'_> {
                 .collect();
             let setting = match how % 8 {
                 0..=2 => continue,
-                3 | 4 if structural && !outward.is_empty() => Setting::Outward(self.pick(&outward).expect("a name")),
+                3 | 4 if !outward.is_empty() => Setting::Outward(self.pick(&outward).expect("a name")),
                 _ if how == 255 => Setting::Outward(name("p0")),
+                _ if how == 231 => Setting::Constant(kinds::none()),
+                _ if how == 223 => {
+                    Setting::Constant(Constant::Value(kinds::fraction(-1 + 2 * i64::from(structural), 3)))
+                }
+                _ if how == 215 => Setting::Constant(Constant::Value(kinds::fraction(1, 3))),
                 _ if how == 247 => Setting::Constant(Constant::Value(Value::Whole(1))),
                 _ if how == 239 => Setting::Constant(Constant::Unknown(text("5:5"))),
                 _ => Setting::Constant(self.constant(&domain, how / 8)),
@@ -301,9 +312,9 @@ fn ends(graph: &Graph, own: Option<&Definition>, network: &Network) -> Ends {
             }
             continue;
         }
-        let set = |name: &str| match node.settings.get(&slot(name)) {
-            Some(Setting::Constant(constant)) => Some(constant.clone()),
-            _ => None,
+        let set = |name: &str, parameter: &Parameter| match node.settings.get(&slot(name)) {
+            Some(Setting::Constant(constant)) if parameter.domain.holds(constant) => constant.clone(),
+            _ => parameter.default.clone(),
         };
         let Some(interface) = kinds::interface(node, &set) else {
             sources.push((Source::Node(*id, slot("anything")), Type::Audio, at));
@@ -695,24 +706,28 @@ fn expands(graph: &Graph, checked: &mutos_graph::Checked<'_>) {
             Feed::Constant(value) => Given::Constant(value.clone()),
             Feed::Node { at, slot } => Given::Node(leaves[at].0.clone(), leaves[at].1, slot.clone()),
         };
-        let feeds: Vec<(Slot, Given)> = expansion
-            .feeds(at)
-            .iter()
-            .map(|(slot, feed)| ((*slot).clone(), given(*feed)))
-            .collect();
-        assert_eq!(
-            feeds,
-            plain.feeds(path, *id),
-            "what {id} at {path:?} is given in {graph:?}"
-        );
+        // A value is told as it is written, or as one of the space of a parameter through which it comes.
+        let settled = |slot: &Slot, given: Given| match (leaf.interface.and_then(|own| own.inputs.get(slot)), given) {
+            (Some(Takes::Control { space, .. }), Given::Constant(value)) => {
+                let settled = space.settle(value);
+                assert!(space.holds(&settled), "{settled:?} at {slot:?} of {id} in {graph:?}");
+                (slot.clone(), Given::Constant(settled))
+            }
+            (_, given) => (slot.clone(), given),
+        };
+        let feeds = expansion.feeds(at).iter();
+        let feeds: Vec<(Slot, Given)> = feeds.map(|(slot, feed)| settled(slot, given(*feed))).collect();
+        let expected = plain.feeds(path, *id).into_iter();
+        let expected: Vec<(Slot, Given)> = expected.map(|(slot, given)| settled(&slot, given)).collect();
+        assert_eq!(feeds, expected, "what {id} at {path:?} is given in {graph:?}");
         let layout = plain.layout(path, *id, &mut known);
         assert_eq!(
             expansion.layout(at),
             layout.as_ref(),
             "the layout of {id} at {path:?} in {graph:?}"
         );
-        for text in ["layout", "space", "linked", "nothing"] {
-            let constant = expansion.constant(at, &slot(text)).cloned();
+        for text in ["layout", "space", "linked", "tempo", "nothing"] {
+            let constant = expansion.constant(at, &slot(text));
             assert_eq!(
                 constant,
                 plain.constant(path, *id, &slot(text)),

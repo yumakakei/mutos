@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The rules for recursive states (`engine.flush_below` and `engine.nonfinite_state`, NODES §1.4),
+//! The rules for recursive states (`flush-below` and `nonfinite-state`, NODES §1.4),
 //! which every part with recursive states takes as an argument: states that only hold past inputs, as a FIR filter's
 //! delay line does, are left as they are, and so is a state of 0, of either sign.
 //!
@@ -15,7 +15,7 @@
 //! part's error. That for states that are not finite decides which outputs are numbers again, and when, so that it
 //! applies after each sample.
 
-/// What becomes of a recursive state that is not finite (`engine.nonfinite_state`).
+/// What becomes of a recursive state that is not finite (`nonfinite-state`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nonfinite {
     /// It is set to 0, and counted, for the node's warning.
@@ -27,7 +27,7 @@ pub enum Nonfinite {
 /// The rules for recursive states.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flush {
-    /// A state of magnitude below this is set to 0 (`engine.flush_below`); 0 sets none.
+    /// A state of magnitude below this is set to 0 (`flush-below`); 0 sets none.
     pub below: f64,
     /// What becomes of a state that is not finite.
     pub nonfinite: Nonfinite,

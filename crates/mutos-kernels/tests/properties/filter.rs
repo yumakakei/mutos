@@ -28,11 +28,11 @@ use mutos_math::dd::DoubleDouble;
 use super::errors::{LARGE, Number, Reach, Reference, Reset, TINY, Window, counted, gamma, variance};
 use super::forms::{Errors, Space};
 
-/// 2⁻⁵⁰⁰, `engine.flush_below`'s default.
+/// 2⁻⁵⁰⁰, `flush-below`'s default.
 pub const BELOW: f64 = f64::from_bits((1023 - 500) << 52);
 
 /// The places of a section where errors enter: the state-variable structure's x − s₂; the sums that become the states s₁ and
-/// s₂; the output; and direct form I's last output as a state alone, which the rule of `engine.flush_below` changes when the
+/// s₂; the output; and direct form I's last output as a state alone, which the rule of `flush-below` changes when the
 /// output is given.
 const PLACES: usize = 5;
 const DIFFERENCE: usize = 0;
@@ -157,7 +157,7 @@ fn take(reader: &mut Reader<'_>, sections: &mut Vec<Section>) -> bool {
 ///
 /// The first byte's two lowest bits choose the structure (direct form I, transposed direct form
 /// II, or the state-variable structure for 2 and 3), its bits 2 to 4 the number of sections, at
-/// most 4, its bit 5 whether the threshold of `engine.flush_below` is read or is 2⁻⁵⁰⁰, and its
+/// most 4, its bit 5 whether the threshold of `flush-below` is read or is 2⁻⁵⁰⁰, and its
 /// bit 6 whether non-finite states are kept. Then come the sections ([`take`]), the threshold,
 /// eight bytes of seed for the divisions of the input, and the numbers, each eight bytes of any
 /// bits. A plan that cannot be made ends the property. Then, at each level of instruction set that the
@@ -519,7 +519,7 @@ fn largest<const N: usize>(states: &[[f64; N]]) -> f64 {
 /// The exact run of a plan's cascade from rest over this input, and the bounds of the error of any form of it, by the plan's
 /// `responses` over at least as many samples.
 ///
-/// The rule for states that are not finite applies as the plan's filter applies it. That of `engine.flush_below` does not, as
+/// The rule for states that are not finite applies as the plan's filter applies it. That of `flush-below` does not, as
 /// what it takes away is an error of the filter's, of less than the threshold wherever and whenever it sets a state to 0.
 /// Numbers so small that binary64 holds few of their digits are taken 2⁶⁰⁰ times as large, exactly.
 #[must_use]
@@ -692,7 +692,7 @@ pub fn left_near(
 /// How the exact runs of a plan's sections go, on numbers some times as large as the signal's.
 struct Exact {
     structure: Structure,
-    /// The least unit of a last place, and the threshold of `engine.flush_below`, as many times as large.
+    /// The least unit of a last place, and the threshold of `flush-below`, as many times as large.
     least: f64,
     below: f64,
     nonfinite: Nonfinite,
@@ -717,7 +717,7 @@ struct Walk {
 }
 
 impl Exact {
-    /// The states that the rules concern, and the places where the rule of `engine.flush_below` changes them.
+    /// The states that the rules concern, and the places where the rule of `flush-below` changes them.
     fn ruled(&self) -> &'static [(usize, usize)] {
         match self.structure {
             Structure::DirectI => &[(2, KEPT)],
@@ -843,8 +843,8 @@ pub fn usual(plan: &Plan, responses: &Responses, input: &[f64], samples: usize) 
     (squares + known).sqrt() * size
 }
 
-/// One sample of one section of a run: what the sum at each place errs by at most, with what the rule of `engine.flush_below`
-/// takes away there, and the states that the rule of `engine.nonfinite_state` sets to 0 after it.
+/// One sample of one section of a run: what the sum at each place errs by at most, with what the rule of `flush-below`
+/// takes away there, and the states that the rule of `nonfinite-state` sets to 0 after it.
 #[derive(Debug)]
 struct Sample {
     errors: [f64; PLACES],

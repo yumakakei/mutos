@@ -110,11 +110,11 @@ impl Shelf for Slow {
     }
 }
 
-fn make(work: &mut Work<Slow>, rate: i64) {
-    let name = Name::new("rate").expect("a name");
+fn make(work: &mut Work<Slow>, limit: i64) {
+    let name = Name::new("flush-below").expect("a name");
     let edits = vec![Edit::Project(Changes::one(
         name,
-        Some(Constant::Value(Value::Whole(rate))),
+        Some(Constant::Value(Value::Whole(limit))),
     ))];
     let (name, movement) = (String::new(), None);
     work.make(Step { name, edits, movement }, &TestKinds).expect("a step");
@@ -148,8 +148,8 @@ fn no_one_waits_but_the_thread() {
         make(&mut work, round * 10);
         committer.go_on(&mut work);
         assert_eq!(count(&hears), 1, "{round}");
-        for rate in 1..6 {
-            make(&mut work, round * 10 + rate);
+        for more in 1..6 {
+            make(&mut work, round * 10 + more);
             committer.go_on(&mut work);
         }
         assert_eq!(count(&hears), 0, "{round}");

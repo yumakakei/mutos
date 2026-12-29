@@ -83,6 +83,8 @@ A typical path is as follows; the nodes can be rearranged freely.
 ### 2.3 Sample rate
 
 - The sample rate is a setting of the project, chosen when the project is created and changeable afterwards.
+  - It can be a fraction. A film that runs at 24000/1001 pictures a second instead of 24 takes its music along at 48000000/1001 Hz.
+  - Without a rate, a project is not computed. No default takes its place, as none would be right for all projects.
 - A resampler is placed **only right after the reading of audio media**, and is left out where the media come at the project's rate already.
   - The inside of the graph thus runs entirely at one rate. The nodes of one schedule take blocks of the same length, which is shorter within loops (§3.4).
 - Where a device's rate differs from the project's, the device output node converts just before its output, and the device input node just after its input. What flows in the graph is always at the project's rate.
@@ -186,6 +188,8 @@ Edges have four types. Edges of different types cannot be connected. Scenes come
 - **Structural parameters:** those whose change requires allocating memory again or changes the delay (the order of a filter, the length of an FIR, the length of an FFT, the factor of oversampling, the length of a lookahead and so on). They have no port and take constants alone. Changing one compiles the schedule again (§5). This is what makes good the premise of §3.5 that the values of delay compensation change only when the graph is edited.
   - Structural parameters are settings all the same, never hard-coded (principle 5). Changing one is recorded as an edit operation (§3.6).
   - Besides a value of a space, one can be a list of numbers in columns (coefficients, or points that were measured), a curve that is drawn, a medium of the project (an impulse response), another thing of the project by its number (§3.9), or a text.
+  - One can have nothing by default: a delay that keeps to no tempo, a convolution that has no impulse response yet. Only such a parameter can be set to `none`.
+  - Which structural parameters a node has, its kind and its rows alone tell, and never what another parameter is. So nothing that is set is lost where a mode is changed and changed back.
 - **Defaults stay as they are once a version is out.** With another default, earlier projects would sound different without a word.
 
 The inputs of continuous parameters follow these rules:
@@ -210,6 +214,7 @@ The inputs of continuous parameters follow these rules:
   - The parameters that it exposes are **control input ports**. Inside, control edges (with nodes of arithmetic and the like where needed) lead from such a port to the parameters of the nodes inside. As one port can have several edges, one exposed parameter can move several parameters inside. There is no dedicated mechanism of mapping (principle 1).
   - An exposed parameter that no edge from outside reaches takes the value of its knob on the subgraph's settings screen (a static value, §3.2).
   - **Exposed structural parameters:** the structural parameters of the nodes inside (the order of a filter and so on, §3.2) have no port, so the method above cannot expose them. A subgraph can therefore have **exposed structural parameters** without ports, constants of each instance; inside, structural parameters are bound to them. Changing one compiles the schedule again, as changing a structural parameter does.
+  - **Inputs of controls can be bound to exposed structural parameters too.** Such an input has a value of its own at each instance, and no edge drives it. A parameter that has been structural can thus become a continuous one in a later version, and the definitions that expose it stay right.
   - **An audio port can leave its layout open.** What is inside then takes on the layout that comes there, instance by instance: one definition serves mono and stereo. Where two ports must have the same layout, as two signals that are summed inside, that is checked at each instance.
 - **Nesting:** subgraphs can be placed inside subgraphs, with no limit on the depth (principle 5). A subgraph that contains itself, directly or indirectly, is refused as a structural premise, since it would expand without end. The number of nodes after the expansion can grow exponentially with the depth. The size is computed before anything is expanded, and what cannot be handled is an error (§13.3).
 - **A subgraph can be placed in three ways:** as it is; as a loop, in which what comes out at some of its output ports goes back into some of its input ports after a time that is told for each; or once for each note that comes to one of its input ports, where every copy has states of its own.
@@ -252,7 +257,7 @@ Every change to a project, be it to the graph, the timeline, the settings, the m
 | Inverse | The operation itself. Where it is made, it takes over the values that stood there before. Made again, it brings them back exactly |
 | Step | What the user does at once: any number of operations, all of which are made or none. What is wrong between two of them is no harm, as where a lane goes together with its node, its edges and its place in the order |
 | Check | What a step has changed is looked at, and the whole graph or timeline where others refer to it. The answer is that of a check of everything |
-| Scope | Which nodes, and which beats or seconds of which lanes, a step concerns. The invalidation of prerendered outputs (§5.2) uses it |
+| Scope | Which nodes, and which beats or seconds of which lanes, a step concerns. The sample rate and other settings by which everything is computed concern all. The invalidation of prerendered outputs (§5.2) uses it |
 
 - Many entries are changed in one pass through their table. To take 100,000 notes out of a million takes a tenth of a second so, and some twelve minutes one by one (on an i7-1360P), as each that goes from the middle moves all behind it.
 - **A project in which something is wrong can be edited all the same.** Files can be edited by hand (§11.5) and may then hold several mistakes. As long as one is left, a step may leave something wrong too, so that they are put right one after the other. Where all is right, no step makes anything wrong.
@@ -352,7 +357,7 @@ Harmony, scales, counterpoint and rows rest on one foundation (principle 8). It 
 - The basis of a clip's **start position** is chosen by the user (principle 5).
   - **Beats by default:** when the tempo changes, the clip's start position moves with the beats, and its contents flow in seconds. The default suits making music.
   - **Seconds can be chosen:** the clip stays at its absolute time whatever the tempo. This serves work that follows a picture (sound effects and dialogue) in making films and animation.
-  - The choice is held for each clip, and the default for new clips can be changed in the settings of the project, since media for music and for a picture can be mixed in one project.
+  - The choice is held for each clip, and the default for new clips can be changed in the settings of the project (`clip-basis`, §11.2), since media for music and for a picture can be mixed in one project.
 - **A lane can go by no tempo.** Each of its beats then lasts a second, so that notes and controls too can stay with a picture.
 
 ### 4.2 The tempo map
@@ -634,7 +639,7 @@ The audio thread does not allocate memory, wait for locks, make system calls or 
   - macOS: Audio Workgroups (`os_workgroup`). Without them, worker threads drop to the efficiency cores on Apple silicon.
   - Linux: SCHED_FIFO, first by `sched_setscheduler` directly, then through rtkit where that fails (§8.3).
 - **The floating-point environment is never changed.** MUTOS does not change the rounding direction, FTZ and DAZ (the MXCSR of x86-64 and the FPCR of AArch64), or the masks of exceptions. In Rust, changing them is undefined behaviour, unless they are changed within one `asm!` block and restored by its end.
-  - Subnormal numbers are avoided by structure. A recursive state (the state of an IIR filter, a delay line with feedback, an envelope, a smoother and so on) is set to 0 where its absolute value falls below a threshold (`engine.flush_below`, by default $`2^{-500}`$). What the rule takes away is part of the error that a node bounds (§6.1). The threshold is a setting of the project (it affects the sound of the output, so principle 5 saves it in the project), and 0 sets nothing to 0. docs/NODES.md §1.4 gives the details.
+  - Subnormal numbers are avoided by structure. A recursive state (the state of an IIR filter, a delay line with feedback, an envelope, a smoother and so on) is set to 0 where its absolute value falls below a threshold (`flush-below`, by default $`2^{-500}`$). What the rule takes away is part of the error that a node bounds (§6.1). The threshold is a setting of the project (it affects the sound of the output, so principle 5 saves it in the project), and 0 sets nothing to 0. docs/NODES.md §1.4 gives the details.
   - The tests give every recursive state small values near the subnormal range, adversarially, and check that no state carries a subnormal number from one block to the next.
   - Third-party plugins run in other processes (§10). In those processes too, the host's side does not change the floating-point environment, and subnormal numbers are left to the plugins (many of them, like JUCE's plugin template, set and restore the environment themselves within their processing).
 
@@ -2031,6 +2036,20 @@ project.mutos/
   - Unknown kinds of node are kept with their ports and edges, and shown in the graph as "unknown nodes". Such a node cannot be computed. In playback it outputs silence, and MUTOS shows that it does. An export stops and lists all that cannot be computed, missing media and plugins among it. The user then chooses for each: silence, its input as it is, or only what is not known left out.
   - Where a meaning must change, the name of the format or its major version changes, and a conversion from older versions is written. An older MUTOS does not open a project of a major version that it does not know.
 
+#### The settings of a project
+
+By what everything in a project is computed, and with what something new in it begins, its settings tell. What a node has for itself is one of its parameters (§3.2).
+
+| Setting | What it tells | What it can be | Default |
+| --- | --- | --- | --- |
+| `rate` | The sample rate of all that flows in the graph (§2.3) | A number of hertz above 0, also a fraction | None |
+| `clip-basis` | On which basis of time new clips of audio stand (§4.1) | `beat`, `second` | `beat` |
+| `flush-below` | The magnitude below which a recursive state is set to 0 (§5) | A number; by 0 none is | $`2^{-500}`$ |
+| `nonfinite-state` | What becomes of a recursive state that is no finite number (docs/NODES.md §1.4) | `reset`, `carry` | `reset` |
+
+- A setting of which a project does not tell has its default. So has one that is wrong, or whose value this version does not know.
+- What the user likes, such as the colours of the screen, is no setting of a project.
+
 #### What can be computed in spite of mistakes and unknown things
 
 **Whatever is wrong or unknown keeps only that from being computed of which it speaks.** MUTOS leaves that out, computes all else, and tells what it has left out.
@@ -2041,7 +2060,7 @@ project.mutos/
 | Wrong | An edge between ports that do not fit together, a subgraph without its definition, a note that ends before it begins | Likewise: the edge, the node, the lane |
 | Wrong as a whole | Signals that go round without a delay, a subgraph within itself, a number that comes twice | All |
 
-- **What has `!` before it is needed for the sound (§11.3).** Where this version does not know it, that with which it stands counts as something that cannot be computed: the node, all instances of the definition, the lane, or the lanes that go by the tempo or the tuning.
+- **What has `!` before it is needed for the sound (§11.3).** Where this version does not know it, that with which it stands counts as something that cannot be computed: the node, all instances of the definition, the lane, the lanes that go by the tempo or the tuning, or the whole project where it stands among its settings.
 - What is wrong in the definition of a subgraph is left out at all of its instances, though it may be right at some: where one of them is set to mono, an edge inside can begin at a second channel that is not there.
 - A lane is silent as a whole where something in it is wrong. So it is where its tempo or its tuning is not there, as nothing tells then when or how high it sounds.
 
@@ -2106,11 +2125,13 @@ layer #11
 | Beats, seconds | A whole number or a fraction. Where either can stand, seconds end with `s` | `4`, `13/3`, `-1/2`, `1/100s` |
 | Numbers | The shortest decimal from which the same binary64 comes back, with a point or an exponent. Silence is `-inf` | `800.0`, `-2.5`, `1e-300` |
 | Whole numbers | Without a point. One that stands where a number belongs is taken for it, and stays as it is written | `48000` |
+| Fractions | Two whole numbers with a slash between them, in lowest terms. A time or a rate is exactly that, and where another number belongs, it is taken for the nearest one | `1/3`, `48000000/1001` |
 | Names of notes | A letter and its sign: up to three `#` or `b`, or in parentheses by how many semitones the sign raises the letter, and the name of the sign if one wants | `C#`, `Bbb`, `E(-0.5)`, `E(-0.5,koron)` |
 | Pitches | A name and its octave (`C4` is middle C), or a number of semitones, which can have a name before it | `C#4`, `60.5`, `C#@60.774` |
 | How the notes of a scale are written | A sign, and the number of the letter, that of the root being 1 | `b3`, `#4`, `(-0.5,koron)3` |
 | Metres | Their groups, with `+` between them. A group without a unit has that of the next one | `3/4`, `2+2+3/8`, `3/4+1/16` |
 | Switches, choices | `on`, `off`, or the name | `lowpass` |
+| Nothing, only where a parameter has that by default | `none` | `none` |
 | Positions, orientations | Three or four numbers in parentheses | `(1.0,2.0,0.0)` |
 | Other things of the project | Their numbers | `#60` |
 | Media, states | Their hashes, with all digits | `sha512-0c48…` |

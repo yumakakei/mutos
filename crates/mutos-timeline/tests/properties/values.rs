@@ -143,8 +143,8 @@ fn runs_back(handles: [Handle; 2]) -> bool {
     }
 }
 
-/// A value as what it is meant for in a space: a whole number as the nearest binary64 where that has numbers of any size, and
-/// what is written as a word as what the space has by that word.
+/// A value as what it is meant for in a space: a whole number or a fraction as the nearest binary64 where that has numbers of any
+/// size, and what is written as a word as what the space has by that word.
 pub fn meant(space: &Space, value: &Value) -> Value {
     let word = match value {
         Value::Switch(true) => "on",
@@ -157,6 +157,12 @@ pub fn meant(space: &Space, value: &Value) -> Value {
         (Space::Linear(_) | Space::Logarithmic(_) | Space::Decibels | Space::Angle, Value::Whole(whole)) => {
             let nearest = whole.to_string().parse().ok().and_then(Real::new);
             nearest.map(Value::Number)
+        }
+        (Space::Linear(_) | Space::Logarithmic(_) | Space::Decibels | Space::Angle, Value::Fraction(fraction)) => {
+            // Those of the tests have few digits, so that both parts are binary64 numbers, and one division rounds once.
+            let parts = [fraction.numerator(), fraction.denominator()];
+            let [numerator, denominator] = parts.map(|part| f64::from(i32::try_from(part).expect("few digits")));
+            Real::new(numerator / denominator).map(Value::Number)
         }
         (Space::Switch, _) => ["off", "on"]
             .iter()

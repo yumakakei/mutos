@@ -14,11 +14,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, TryReserveError};
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use mutos_edit::{Changes, Edit, Entry, Extent, Frame, History, Moment, Parts, Problem, Project, Refused, Scope, Step};
 use mutos_graph::{
-    Constant, Constants, Definition, Digest, Entrance, Graph, Id, Interface, Kind, Kinds, Name, Network, Node, Output,
-    Parameter, Real, Setting, Sink, Slot, Source, Table, Unit, Value, Weight,
+    Constant, Constants, Definition, Digest, Entrance, Fraction, Graph, Id, Interface, Kind, Kinds, Name, Network,
+    Node, Output, Parameter, Real, Setting, Sink, Slot, Source, Table, Unit, Value, Weight,
 };
 use mutos_timeline::{
     Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Guide, Lane, Layer, Mark, Medium, Note, Points, Role,
@@ -473,6 +474,7 @@ pub fn leaves_the_rest(project: &Project) {
     let is_lane = |id: &Id| project.timeline.lanes.get(id).is_some();
     let twice = all.iter().filter(has_both).filter(|id| !(is_node(id) && is_lane(id)));
     problems.extend(twice.map(|id| Problem::Number(*id)));
+    problems.extend(of_settings(project));
     // What refers to nothing here is unknown where its number is one of those that a later version knows.
     let weight = |problem: &Problem| {
         let (weight, missing) = match problem {
@@ -480,6 +482,8 @@ pub fn leaves_the_rest(project: &Project) {
             Problem::Timeline(own) => (own.weight(), project.timeline.missing(own)),
             Problem::Lane(id) => (Weight::Part, Some(*id)),
             Problem::Number(_) => (Weight::Whole, None),
+            Problem::Setting(_) => (Weight::Part, None),
+            Problem::UnknownSetting(_) | Problem::UnknownValue(_) => (Weight::Unknown, None),
         };
         let mut beyond = project.beyond.entries().iter();
         let is_known = missing.is_some_and(|id| beyond.any(|(other, ())| *other == id));
@@ -501,6 +505,53 @@ pub fn leaves_the_rest(project: &Project) {
         Err(Refused::Problems(all)) => assert!(is_whole && all == problems, "{all:?}, {problems:?}"),
         Err(refused) => panic!("{refused}"),
     }
+}
+
+/// What is wrong or unknown among the settings of a project, one after the other.
+fn of_settings(project: &Project) -> Vec<Problem> {
+    // The number that a constant is, as near as a binary64 comes.
+    let number = |constant: &Constant| match constant {
+        Constant::Value(Value::Number(number)) => Some(number.get()),
+        Constant::Value(Value::Whole(whole)) => whole.to_string().parse().ok(),
+        Constant::Value(Value::Fraction(fraction)) => Some(fraction.to_f64()),
+        _ => None,
+    };
+    let word = |constant: &Constant| match constant {
+        Constant::Value(Value::Choice(name)) => Some(name.to_string()),
+        Constant::Value(Value::Switch(on)) => Some(if *on { "on" } else { "off" }.to_owned()),
+        Constant::Value(Value::Number(number)) if number.get() == f64::INFINITY => Some("inf".to_owned()),
+        _ => None,
+    };
+    let told = |(name, constant): &(Name, Constant)| {
+        let is_unread = matches!(constant, Constant::Unknown(_));
+        // Whether it is one of the setting's values, and whether it may be in a later version.
+        let (is_one, may_be) = match name.as_str() {
+            own if own.starts_with("x-") => (true, false),
+            // Between the least fraction and the largest one.
+            "rate" => {
+                let is_number = number(constant).is_some_and(|rate| (1e-18..9e18).contains(&rate));
+                (is_number || word(constant).as_deref() == Some("none"), is_unread)
+            }
+            "flush-below" => (number(constant).is_some_and(f64::is_finite), is_unread),
+            own @ ("clip-basis" | "nonfinite-state") => {
+                let words = if own == "clip-basis" {
+                    ["beat", "second"]
+                } else {
+                    ["carry", "reset"]
+                };
+                let word = word(constant);
+                let is_one = word.as_deref().is_some_and(|word| words.contains(&word));
+                (is_one, is_unread || word.is_some())
+            }
+            _ => return Some(Problem::UnknownSetting(name.clone())),
+        };
+        match (is_one, may_be) {
+            (true, _) => None,
+            (_, true) => Some(Problem::UnknownValue(name.clone())),
+            _ => Some(Problem::Setting(name.clone())),
+        }
+    };
+    project.settings.entries().iter().filter_map(told).collect()
 }
 
 /// Whether two things are the same. A handle of a curve may stand nowhere where someone has written so, and nowhere is not the
@@ -1119,14 +1170,28 @@ impl Draw<'_> {
                 let [things, _] = numbers(project);
                 let thing = self.one(things).unwrap_or(id);
                 let number = |x| Real::new(x).expect("a number");
-                let name = Name::new(["rate", "block"][self.below(2)]).expect("a name");
+                let name = |text| Name::new(text).expect("a name");
+                let setting = ["rate", "clip-basis", "flush-below", "nonfinite-state", "x-own", "block"][self.below(6)];
+                let word = |text| Constant::Value(Value::Choice(name(text)));
+                let fraction = |n, d| Constant::Value(Value::Fraction(Fraction::new(n, d).expect("a fraction")));
+                let constant = [
+                    Constant::Value(Value::Whole(48_000)),
+                    word(["beat", "second", "reset", "carry", "none", "later"][self.below(6)]),
+                    fraction([48_000_000, -1][self.below(2)], 1001),
+                    Constant::Value(Value::Number(number(
+                        [0.0, 1e300, 1e-300, f64::INFINITY][self.below(4)],
+                    ))),
+                    Constant::Unknown(Arc::new("5:5".to_owned())),
+                    Constant::Thing(thing),
+                ][self.below(6)]
+                .clone();
                 vec![
                     one::called(
                         thing,
                         [None, Some("a"), Some("「歌」 \"b\""), Some("")][self.below(4)].map(str::to_owned),
                     ),
                     one::place(id, Some([number(1.0), number(2.0)])),
-                    one::set(name, Some(Constant::Value(Value::Whole(48_000)))),
+                    one::set(name(setting), (self.below(8) > 0).then_some(constant)),
                 ]
             }
             14 => {

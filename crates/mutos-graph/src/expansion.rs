@@ -15,7 +15,9 @@ use crate::check::Checked;
 use crate::inference::{NO_INPUTS, NO_PARAMETERS};
 use crate::table::{filled, push};
 use crate::wiring::{Origin, Part, Wired, Wiring};
-use crate::{Constant, Constants, Id, Input, Interface, Layout, Node, Output, Sink, Slot, Takes, Value};
+use crate::{
+    Constant, Constants, Id, Input, Interface, Layout, Name, Node, Output, Parameter, Sink, Slot, Table, Takes, Value,
+};
 
 /// The nodes of a graph with every subgraph expanded, each with where its signals come from. Nodes are told by their places
 /// in it, from 0 on: those of the uppermost network come first, in the order of their numbers, and then what each instance is
@@ -134,6 +136,14 @@ impl<'c> Expansion<'c> {
         (wired, definition.map_or(&checked.whole, |at| &checked.wirings[at]))
     }
 
+    /// The structural parameters of the definition of an instance.
+    fn parameters(checked: &'c Checked<'c>, instance: Instance) -> &'c Table<Name, Parameter> {
+        let definition = checked.contexts[instance.context].definition;
+        definition.map_or(NO_PARAMETERS, |at| {
+            &checked.graph.definitions.entries()[at].1.parameters
+        })
+    }
+
     /// Adds the nodes of an instance, and puts the instances in it aside.
     fn enter(
         &mut self,
@@ -144,6 +154,11 @@ impl<'c> Expansion<'c> {
         let checked = self.checked;
         let context = &checked.contexts[instance.context];
         let (wired, wiring) = Self::wired(checked, instance);
+        let set = |node| Constants {
+            node,
+            outward: Self::parameters(checked, instance),
+            set: &context.set,
+        };
         let place = self.instances.len();
         push(&mut self.instances, instance)?;
         let aside = open.len();
@@ -151,6 +166,7 @@ impl<'c> Expansion<'c> {
             let feed = |given: &[Feed<'c>], origin: Origin<'c>| match origin {
                 Origin::Nothing => Feed::Nothing,
                 Origin::Constant(value) => Feed::Constant(value),
+                Origin::Outward(name) => set(node).outward(name).map_or(Feed::Nothing, Feed::Constant),
                 Origin::Input(input) => given[instance.given + input],
                 Origin::Node { at, slot } => Feed::Node {
                     at: instance.from + at,
@@ -175,7 +191,7 @@ impl<'c> Expansion<'c> {
                                 let source = wired.network.edges.get(&Sink::Node(*id, slot.clone()));
                                 let feed = match (feed(given, source.map_or(Origin::Nothing, begins)), input) {
                                     (Feed::Nothing, Input::Control { default, .. }) => {
-                                        Feed::Constant(node.value(slot).unwrap_or(default))
+                                        Feed::Constant(set(node).value(slot).unwrap_or(default))
                                     }
                                     (feed, _) => feed,
                                 };
@@ -361,20 +377,17 @@ impl<'c> Expansion<'c> {
         })
     }
 
-    /// What a structural parameter of a node is, set or by default; none where the node has no such parameter.
+    /// What a structural parameter of a node is, set or by default ([`Constants::of`]); none where the node has no such parameter,
+    /// or its kind is not known.
     #[must_use]
-    pub fn constant(&self, node: usize, slot: &Slot) -> Option<&Constant> {
+    pub fn constant(&self, node: usize, slot: &Slot) -> Option<Constant> {
         let leaf = &self.nodes[node];
-        let context = &self.checked.contexts[self.instances[leaf.instance].context];
-        let definition = context
-            .definition
-            .map(|at| &self.checked.graph.definitions.entries()[at].1);
+        let instance = self.instances[leaf.instance];
         let constants = Constants {
             node: leaf.node,
-            outward: definition.map_or(NO_PARAMETERS, |definition| &definition.parameters),
-            set: &context.set,
+            outward: Self::parameters(self.checked, instance),
+            set: &self.checked.contexts[instance.context].set,
         };
-        let default = || Some(&leaf.interface?.parameters.get(slot)?.default);
-        constants.get(slot).or_else(default)
+        Some(constants.of(slot, leaf.interface?.parameters.get(slot)?))
     }
 }

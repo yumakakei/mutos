@@ -10,7 +10,7 @@
 
 use std::collections::TryReserveError;
 
-use crate::{Constant, Id, Layout, Node, Output, Parameter, Setting, Slot, Space, Table, Value};
+use crate::{Constant, Id, Layout, Name, Node, Output, Parameter, Setting, Slot, Space, Table, Value, Weight};
 
 /// The ports and the structural parameters of a node that is no subgraph.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -51,31 +51,70 @@ pub enum Takes {
     OneOf(Vec<Layout>),
 }
 
-/// The structural parameters of a node as they are set where it stands: those that its definition takes from the outside too.
+/// What the parameters of a node are set to where it stands: also those that are bound to what each instance of its definition sets.
 #[derive(Clone, Copy, Debug)]
 pub struct Constants<'a> {
     pub(crate) node: &'a Node,
     /// The parameters of the definition in which the node lies, with what is set for them.
-    pub(crate) outward: &'a Table<crate::Name, Parameter>,
+    pub(crate) outward: &'a Table<Name, Parameter>,
     pub(crate) set: &'a [Constant],
 }
 
 impl<'a> Constants<'a> {
-    /// What a parameter is set to; none where it has its default.
+    /// What a structural parameter of the node is: what is set for it, or its default where nothing is, or something that it
+    /// cannot be. So a node has the same ports as if that were not there. A value is one of the parameter's space
+    /// ([`Space::settle`]).
     #[must_use]
-    pub fn get(&self, slot: &Slot) -> Option<&'a Constant> {
-        match self.node.settings.get(slot)? {
+    pub fn of(&self, slot: &Slot, parameter: &Parameter) -> Constant {
+        let set = self.node.settings.get(slot);
+        let set = set.filter(|set| self.refuses(set, parameter).is_none());
+        parameter.settle(set.and_then(|set| self.told(set)).unwrap_or(&parameter.default))
+    }
+
+    /// What is in the way of setting a parameter so where the node stands, as [`Parameter::refuses`] tells it.
+    pub(crate) fn refuses(&self, setting: &Setting, parameter: &Parameter) -> Option<Weight> {
+        match setting {
+            Setting::Constant(constant) => parameter.refuses(constant),
+            Setting::Outward(name) => match self.outward.get(name) {
+                Some(outward) => parameter.refuses_some_of(outward),
+                None => Some(Weight::Part),
+            },
+        }
+    }
+
+    /// The constant of which a setting tells.
+    fn told(&self, setting: &'a Setting) -> Option<&'a Constant> {
+        match setting {
             Setting::Constant(constant) => Some(constant),
             Setting::Outward(name) => self.set.get(self.outward.position(name)?),
         }
+    }
+
+    /// The value to which an input of a control is set, as it is told; none where it has its default. That it can be this has been
+    /// looked at.
+    pub(crate) fn value(&self, slot: &Slot) -> Option<&'a Value> {
+        self.told(self.node.settings.get(slot)?).and_then(value)
+    }
+
+    /// The value that is set for a structural parameter of the definition in which the node lies.
+    pub(crate) fn outward(&self, name: &Name) -> Option<&'a Value> {
+        self.set.get(self.outward.position(name)?).and_then(value)
+    }
+}
+
+const fn value(constant: &Constant) -> Option<&Value> {
+    match constant {
+        Constant::Value(value) => Some(value),
+        _ => None,
     }
 }
 
 /// The kinds of nodes that there are.
 pub trait Kinds {
-    /// The ports and structural parameters of a node that is no subgraph, which may depend on its rows and on what its
-    /// structural parameters are set to. None where the kind is not known: any edges may lead to and from such a node then,
-    /// and any parameters be set, so that a project of a later version keeps them.
+    /// The ports and structural parameters of a node that is no subgraph. The ports may depend on its rows and on what its
+    /// structural parameters are ([`Constants::of`]), and these on its rows alone: what is set for one is there still when another
+    /// one is changed. None where the kind is not known: any edges may lead to and from such a node then, and any parameters be
+    /// set, so that a project of a later version keeps them.
     ///
     /// # Errors
     ///

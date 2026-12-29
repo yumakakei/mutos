@@ -22,7 +22,7 @@ Each node has the following:
 - **Ports:** inputs and outputs with types (audio, note, control; DESIGN §3.1). The type of an audio port includes its channel layout, and that of a control port its value space.
   - One output port can have several edges (branching). Sends are branches, with no dedicated mechanism (DESIGN principle 1).
   - A sidechain is an additional audio input port.
-- **Parameters:** each has a value space and a default. **Continuous parameters** are control input ports too, and **structural parameters** have no port and take constants alone (DESIGN §3.2, §1.2 below).
+- **Parameters:** each has a value space and a default. **Continuous parameters** are control input ports too, and **structural parameters** have no port and take constants alone (DESIGN §3.2, §1.2 below). The ports of a node may depend on what its structural parameters are, but which structural parameters it has, its kind and its rows alone tell.
 - **Channels:** a node takes the channel layout of its audio input and outputs in the same layout. Its audio input ports must all have the same layout. As the exception, a sidechain port accepts a different layout only for fully linked detection, and the user interface shows that the exception applies (DESIGN §3.1). Linking across channels (stereo link and the like) is a parameter.
 - **Preparation:** the node receives the sample rate, the upper limit of the block length, the channel layout and the values of its structural parameters, and allocates the memory that it needs. It is called off the audio thread. Allocations are fallible, and their failure is returned as an error (DESIGN §13.3).
 - **Processing:** the node processes one block. It does not allocate memory, wait for locks, make system calls or do I/O (DESIGN §5).
@@ -70,12 +70,12 @@ Each node has the following:
 
 - Nodes that use random numbers (the generation of noise, dither, a random LFO) generate them from a seed saved in the project, so that the exact result of the node's settings is defined (DESIGN §6). The random number generator is written by MUTOS itself (SplitMix64 and the like take a few lines, so they add no dependency). It must not depend on time or on the state of threads.
 - Each node has its own seed, which can be set.
-- **Subnormal numbers:** the floating-point environment (FTZ and DAZ) is never changed (DESIGN §5). Instead, each node sets its recursive states (the states of IIR filters, delay lines with feedback, envelopes, the states of smoothing and so on) to 0 where their absolute value falls below `engine.flush_below` (by default $`2^{-500}`$).
+- **Subnormal numbers:** the floating-point environment (FTZ and DAZ) is never changed (DESIGN §5). Instead, each node sets its recursive states (the states of IIR filters, delay lines with feedback, envelopes, the states of smoothing and so on) to 0 where their absolute value falls below `flush-below` (by default $`2^{-500}`$).
   - The rule need not act after every sample: from the default threshold, a state takes hundreds of samples to decay into the subnormal range in all but the shortest responses. A node applies it at the end of each stretch of samples that it processes at once. What it takes away lies below the threshold, and is part of the error that the node bounds.
   - States that only hold past inputs as they are (the delay lines of FIR filters and the like) do not decay, so the rule does not cover them.
   - Test: every recursive state is given small values near the subnormal range, and no state may carry a subnormal number from one block to the next. After the input falls silent, every state reaches 0.
 - **Non-finite states:** a recursive state that becomes non-finite (NaN, infinity) is set back to 0 by default, after the output of each sample, so that the output is finite again as soon as it can be.
-  - A setting (`engine.nonfinite_state`) chooses between setting it back to 0 (the default) and carrying it over. Nothing is forced (DESIGN §13.3). Like `engine.flush_below`, it affects the sound of the output, so it is a setting of the project.
+  - A setting (`nonfinite-state`) chooses between setting it back to 0 (the default) and carrying it over. Nothing is forced (DESIGN §13.3). Like `flush-below`, it affects the sound of the output, so it is a setting of the project.
   - When a state is set back to 0, the node shows a warning.
 
 ### 1.5 Feedback inside nodes, and decomposition into graphs

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mutos_graph::{
     Constant, Definition, Domain, Entrance, Graph, Id, Input, Interface, Kind, Layout, Name, Network, Node, Output,
-    Setting, Sink, Slot, Source, Space, Takes, Type, Value,
+    Parameter, Setting, Sink, Slot, Source, Space, Takes, Type, Value,
 };
 
 use super::kinds;
@@ -107,9 +107,9 @@ impl<'a> Plain<'a> {
         let node = self.network(outer).nodes.get(id).expect("the instance");
         let around = self.set(outer);
         for (name, value) in &mut set {
-            let domain = &own.parameters.get(name).expect("the parameter").domain;
+            let parameter = own.parameters.get(name).expect("the parameter");
             let setting = node.settings.get(&name.clone().into());
-            if let Some(setting) = setting.filter(|setting| self.fits(outer, setting, domain)) {
+            if let Some(setting) = setting.filter(|setting| self.fits(outer, setting, parameter)) {
                 *value = match setting {
                     Setting::Constant(constant) => constant.clone(),
                     Setting::Outward(name) => around[name].clone(),
@@ -120,30 +120,79 @@ impl<'a> Plain<'a> {
     }
 
     /// Whether a structural parameter of a node at a path may be set so.
-    fn fits(&self, path: &[Id], setting: &Setting, domain: &Domain) -> bool {
+    fn fits(&self, path: &[Id], setting: &Setting, parameter: &Parameter) -> bool {
+        let Parameter { domain, default } = parameter;
         match setting {
             Setting::Constant(constant) => match (domain, constant) {
-                (Domain::Values(space), Constant::Value(value)) => may_be(space, value),
+                (Domain::Values(space), Constant::Value(value)) if may_be(space, value) => true,
+                _ if *constant == kinds::none() && *default == kinds::none() => true,
                 _ => domain.holds(constant),
             },
             Setting::Outward(name) => {
-                let own = self.own(path).and_then(|own| own.parameters.get(name));
-                own.is_some_and(|parameter| match (&parameter.domain, domain) {
+                let Some(given) = self.own(path).and_then(|own| own.parameters.get(name)) else {
+                    return false;
+                };
+                let is_none = given.default == kinds::none();
+                let takes_all = match (&given.domain, domain) {
                     (Domain::Values(given), Domain::Values(taken)) => is_among(given, taken),
-                    (_, Domain::Unknown(_)) => true,
+                    (_, Domain::Unknown(_)) => return true,
                     (given, taken) => given == taken,
-                })
+                };
+                takes_all && (!is_none || *default == kinds::none() || may_be_in(domain, &kinds::none()))
             }
+        }
+    }
+
+    /// Whether an input of a control at a path may be set so.
+    fn drives(&self, path: &[Id], setting: &Setting, space: &Space) -> bool {
+        // As no edge does, a number that is none has no place there but as a choice of that name.
+        let given: Vec<Constant> = match setting {
+            Setting::Constant(constant) => vec![constant.clone()],
+            Setting::Outward(name) => match self.own(path).and_then(|own| own.parameters.get(name)) {
+                Some(Parameter {
+                    domain: Domain::Values(given),
+                    default,
+                }) if is_among(given, space) => {
+                    vec![default.clone()]
+                }
+                _ => return false,
+            },
+        };
+        let mut given = given.iter();
+        given.all(|constant| matches!(constant, Constant::Value(value) if may_be(space, value)))
+    }
+
+    /// The value that is set for an input of a node or of an instance at a path.
+    fn value(&self, path: &[Id], node: &Node, slot: &Slot) -> Option<Value> {
+        let constant = match node.settings.get(slot)? {
+            Setting::Constant(constant) => constant.clone(),
+            Setting::Outward(name) => self.set(path).remove(name)?,
+        };
+        match constant {
+            Constant::Value(value) => Some(value),
+            _ => None,
         }
     }
 
     /// The ports of a node at a path; none where its kind is not known.
     pub fn interface(&self, path: &[Id], node: &Node) -> Option<Interface> {
-        let set = self.set(path);
-        kinds::interface(node, &|name| match node.settings.get(&kinds::slot(name))? {
-            Setting::Constant(constant) => Some(constant.clone()),
-            Setting::Outward(name) => set.get(name).cloned(),
+        kinds::interface(node, &|name, parameter| {
+            self.is_set(path, node, &kinds::slot(name), parameter)
         })
+    }
+
+    /// What a structural parameter of a node at a path is: what is set, if it can be that.
+    fn is_set(&self, path: &[Id], node: &Node, slot: &Slot, parameter: &Parameter) -> Constant {
+        let setting = node.settings.get(slot);
+        let constant = match setting.filter(|setting| self.fits(path, setting, parameter)) {
+            Some(Setting::Constant(constant)) => constant.clone(),
+            Some(Setting::Outward(name)) => self.set(path)[name].clone(),
+            None => parameter.default.clone(),
+        };
+        match (&parameter.domain, constant) {
+            (Domain::Values(space), Constant::Value(value)) => Constant::Value(space.settle(value)),
+            (_, constant) => constant,
+        }
     }
 
     /// The paths of all networks, each followed by those of the instances in it.
@@ -390,7 +439,6 @@ impl<'a> Plain<'a> {
     }
 
     fn settings(&self) -> Result<(), String> {
-        let of_control = |space: &Space, setting: &Setting| matches!(setting, Setting::Constant(Constant::Value(value)) if may_be(space, value));
         for path in self.paths() {
             for (id, node) in self.network(&path).nodes.entries() {
                 let interface = self.interface(&path, node);
@@ -400,17 +448,17 @@ impl<'a> Plain<'a> {
                         if slot.row.is_some() {
                             None
                         } else if let Some(Entrance::Control { space, .. }) = definition.inputs.get(&slot.name) {
-                            Some(of_control(space, setting))
+                            Some(self.drives(&path, setting, space))
                         } else {
                             let parameter = definition.parameters.get(&slot.name);
-                            parameter.map(|parameter| self.fits(&path, setting, &parameter.domain))
+                            parameter.map(|parameter| self.fits(&path, setting, parameter))
                         }
                     } else if let Some(interface) = &interface {
                         if let Some(Input::Control { space, .. }) = interface.inputs.get(slot) {
-                            Some(of_control(space, setting))
+                            Some(self.drives(&path, setting, space))
                         } else {
                             let parameter = interface.parameters.get(slot);
-                            parameter.map(|parameter| self.fits(&path, setting, &parameter.domain))
+                            parameter.map(|parameter| self.fits(&path, setting, parameter))
                         }
                     } else {
                         Some(true)
@@ -446,7 +494,7 @@ impl<'a> Plain<'a> {
                 match (given, self.own(path).and_then(|own| own.inputs.get(name))) {
                     (Given::Nothing, Some(Entrance::Control { default, .. })) => {
                         let node = self.network(&outer).nodes.get(id).expect("the instance");
-                        Given::Constant(own_value(node, &slot).unwrap_or_else(|| default.clone()))
+                        Given::Constant(self.value(&outer, node, &slot).unwrap_or_else(|| default.clone()))
                     }
                     (given, _) => given,
                 }
@@ -472,7 +520,7 @@ impl<'a> Plain<'a> {
         let feed = |(slot, input): &(Slot, Input)| {
             let given = match (given(slot), input) {
                 (Given::Nothing, Input::Control { default, .. }) => {
-                    Given::Constant(own_value(node, slot).unwrap_or_else(|| default.clone()))
+                    Given::Constant(self.value(path, node, slot).unwrap_or_else(|| default.clone()))
                 }
                 (given, _) => given,
             };
@@ -511,28 +559,27 @@ impl<'a> Plain<'a> {
     /// What a structural parameter of a node is.
     pub fn constant(&self, path: &Path, id: Id, slot: &Slot) -> Option<Constant> {
         let node = self.network(path).nodes.get(&id)?;
-        match node.settings.get(slot) {
-            Some(Setting::Constant(constant)) => Some(constant.clone()),
-            Some(Setting::Outward(name)) => self.set(path).get(name).cloned(),
-            None => Some(self.interface(path, node)?.parameters.get(slot)?.default.clone()),
-        }
+        let interface = self.interface(path, node)?;
+        Some(self.is_set(path, node, slot, interface.parameters.get(slot)?))
     }
 }
 
-fn own_value(node: &Node, slot: &Slot) -> Option<Value> {
-    match node.settings.get(slot) {
-        Some(Setting::Constant(Constant::Value(value))) => Some(value.clone()),
-        _ => None,
+/// Whether a constant is one of a domain, or a value that may be one of its space.
+fn may_be_in(domain: &Domain, constant: &Constant) -> bool {
+    match (domain, constant) {
+        (Domain::Values(space), Constant::Value(value)) => may_be(space, value),
+        _ => domain.holds(constant),
     }
 }
 
-/// Whether a value is one of a space, or a whole number that stands for one, or a switch or infinity for a choice of that name, or
-/// such a choice for a switch.
+/// Whether a value is one of a space, or a whole number or a fraction that stands for one, or a switch or infinity for a choice of
+/// that name, or such a choice for a switch.
 pub fn may_be(space: &Space, value: &Value) -> bool {
     space.holds(value)
         || match (space, value) {
-            (Space::Linear(_) | Space::Decibels | Space::Angle, Value::Whole(_)) => true,
+            (Space::Linear(_) | Space::Decibels | Space::Angle, Value::Whole(_) | Value::Fraction(_)) => true,
             (Space::Logarithmic(_), Value::Whole(whole)) => *whole > 0,
+            (Space::Logarithmic(_), Value::Fraction(fraction)) => fraction.numerator() > 0,
             (Space::Switch, Value::Choice(name)) => ["on", "off"].contains(&name.as_str()),
             (Space::Choice(names), Value::Switch(on)) => {
                 let written = if *on { "on" } else { "off" };

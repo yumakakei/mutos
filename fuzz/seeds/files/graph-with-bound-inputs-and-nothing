@@ -1,0 +1,28 @@
+mutos graph 1
+
+node #1 subgraph #10
+  set level -7/2
+  set tempo none
+
+definition #10
+  input in audio
+  output out audio
+  output level level
+  parameter level level default=-6.0
+  parameter tempo things default=none
+  node #11 delay
+    set tempo @tempo
+    set time 1/3
+  node #12 gain
+    set level @level
+  node #13 subgraph #20
+    set level @level
+  edge #10.in #11.in
+  edge #11.out #12.in
+  edge #12.out #10.out
+  edge #13.same #10.level
+
+definition #20
+  input level level default=0
+  output same level
+  edge #20.level #20.same

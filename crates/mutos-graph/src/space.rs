@@ -12,7 +12,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use crate::{Curve, Digest, Id, Layout, Name, Numbers, Real};
+use crate::{Curve, Digest, Fraction, Id, Layout, Name, Numbers, Real};
 
 /// What a number counts. It belongs to the space, so that a time does not drive a frequency, and a screen can tell it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,6 +97,8 @@ pub enum Value {
     Number(Real),
     /// A whole number.
     Whole(i64),
+    /// A quotient of two whole numbers that is none itself, such as a third of a beat, which no binary64 is.
+    Fraction(Fraction),
     /// Off or on.
     Switch(bool),
     /// One of several choices.
@@ -116,8 +118,9 @@ fn number(whole: i64) -> Option<Real> {
 
 impl Space {
     /// A value as one of the space, where it can be meant for one. A file tells a value by its looks alone, as it may be that
-    /// of a node whose kind is not known: a whole number may stand for any other, as people write them, and on, off and inf for
-    /// choices of these names, or a choice of such a name for a switch. Any other value stays as it is.
+    /// of a node whose kind is not known: a whole number may stand for any other, as people write them, a fraction for the nearest
+    /// binary64, and on, off and inf for choices of these names, or a choice of such a name for a switch. Any other value stays
+    /// as it is.
     ///
     /// Whatever holds a value holds it as it was told, and not as this gives it: so it is written as it was read, whatever
     /// becomes of its space.
@@ -126,6 +129,9 @@ impl Space {
         match (self, value) {
             (Self::Linear(_) | Self::Logarithmic(_) | Self::Decibels | Self::Angle, Value::Whole(whole)) => {
                 number(whole).map_or(Value::Whole(whole), Value::Number)
+            }
+            (Self::Linear(_) | Self::Logarithmic(_) | Self::Decibels | Self::Angle, Value::Fraction(fraction)) => {
+                Real::finite(fraction.to_f64()).map_or(Value::Fraction(fraction), Value::Number)
             }
             (Self::Switch, Value::Choice(name)) => match name.as_str() {
                 "on" => Value::Switch(true),
@@ -217,6 +223,16 @@ pub enum Constant {
     Unknown(Arc<String>),
 }
 
+impl Constant {
+    /// Whether it says that there is nothing, as a file tells it by the word `none`: no impulse response, or no tempo to which a
+    /// delay keeps. That can be set where it is the default, whatever else the parameter can be
+    /// ([`Parameter::refuses`](crate::Parameter::refuses)). Among choices it is one like any other.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::Value(Value::Choice(name)) if name.as_str() == "none")
+    }
+}
+
 /// What a structural parameter can be set to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Domain {
@@ -302,7 +318,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Constant, Domain, Space, Unit, Value, number};
-    use crate::{Curve, CurvePoint, Digest, Id, Layout, Line, Name, Numbers, Real, Table};
+    use crate::{Curve, CurvePoint, Digest, Fraction, Id, Layout, Line, Name, Numbers, Real, Table};
 
     fn real(x: f64) -> Real {
         Real::new(x).expect("a number")
@@ -377,6 +393,13 @@ mod tests {
         let choices = Space::Choice(Arc::new(["on", "auto", "inf"].map(name).to_vec()));
         assert_eq!(Space::Decibels.settle(four()), Value::Number(real(4.0)));
         assert_eq!(Space::Whole(Unit::One).settle(four()), four());
+        let third = |sign| Value::Fraction(Fraction::new(sign, 3).expect("a fraction"));
+        let seconds = Space::Linear(Unit::Seconds);
+        assert_eq!(seconds.settle(third(-1)), Value::Number(real(-1.0 / 3.0)));
+        assert!(Space::Logarithmic(Unit::Hertz).admits(&third(1)));
+        for space in [Space::Logarithmic(Unit::Hertz), Space::Whole(Unit::One), Space::Switch] {
+            assert!(!space.admits(&third(-1)), "-1/3 in {space:?}");
+        }
         assert_eq!(Space::Switch.settle(Value::Switch(true)), Value::Switch(true));
         for (word, value) in [("on", Value::Switch(true)), ("off", Value::Switch(false))] {
             assert_eq!(Space::Switch.settle(Value::Choice(name(word))), value);

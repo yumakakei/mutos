@@ -62,7 +62,7 @@ pub(crate) fn check(graph: &Graph, problems: &mut Vec<Problem>) -> Result<(), Tr
             }
         }
         for (name, parameter) in own.map_or(&[][..], |own| own.parameters.entries()) {
-            if !parameter.domain.admits(&parameter.default) {
+            if parameter.refuses(&parameter.default).is_some() {
                 add(What::Default(name.clone()))?;
             }
             if own.is_some_and(|own| own.inputs.get(name).is_some()) {

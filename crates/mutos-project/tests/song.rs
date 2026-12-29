@@ -13,8 +13,8 @@ use std::fmt::Write as _;
 
 use mutos_edit::Moment;
 use mutos_graph::{
-    Constant, Constants, Domain, Entrance, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output, Parameter,
-    Real, Setting, Slot, Space, Table, Takes, Unit, Value,
+    Constant, Constants, Domain, Entrance, Fraction, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output,
+    Parameter, Real, Setting, Slot, Space, Table, Takes, Unit, Value,
 };
 use mutos_hash::sha512;
 use mutos_project::{
@@ -190,7 +190,7 @@ impl Kinds for SongKinds {
         );
         let stereo = Layout::named("stereo")?.expect("a layout");
         let layout = parameter(Domain::Layouts, Constant::Layout(stereo));
-        let shape = parameter(Domain::Curves, Constant::Thing(Id::FIRST));
+        let shape = parameter(Domain::Curves, Constant::Value(Value::Choice(name("none"))));
         let own = || vec![(slot("out"), Output::Audio(None))];
         let kind = match &node.kind {
             Kind::BuiltIn(kind) => kind.as_str(),
@@ -215,13 +215,12 @@ impl Kinds for SongKinds {
                 (inputs.collect(), own(), vec![])
             }
             "upmix" => {
-                let to = match set.get(&slot("layout")) {
-                    Some(Constant::Layout(to)) => Some(to.clone()),
-                    _ => Layout::named("stereo")?,
+                let Constant::Layout(to) = set.of(&slot("layout"), &layout) else {
+                    panic!("a layout is no layout");
                 };
                 (
                     vec![(slot("in"), audio())],
-                    vec![(slot("out"), Output::Audio(to))],
+                    vec![(slot("out"), Output::Audio(Some(to)))],
                     vec![(slot("layout"), layout)],
                 )
             }
@@ -988,9 +987,23 @@ fn parameters_of_all_sorts_come_back() {
          \x20 parameter f spaces default=space:log/Hz\n\
          \x20 parameter g texts default=\"a b\"\n\
          \x20 parameter h things default=#1\n\
-         \x20 parameter i linear/s default=0.5\n"
+         \x20 parameter i linear/s default=0.5\n\
+         \x20 parameter j things default=none\n\
+         \x20 parameter k linear/s default=1/3\n\
+         \x20 node #2 delay\n\
+         \x20   set seconds @k\n\
+         \x20   set tempo @j\n\
+         \x20 node #3 delay\n\
+         \x20   set seconds -2/3\n\
+         \x20   set tempo none\n"
     );
-    assert_eq!(known(GraphFile::read(&file)).write().as_deref(), Ok(file.as_str()));
+    let read = known(GraphFile::read(&file));
+    assert_eq!(read.write().as_deref(), Ok(file.as_str()));
+    let definition = &read.graph.definitions.entries()[0].1;
+    let default = |name: &str| definition.parameters.get(&self::name(name)).map(|own| &own.default);
+    assert!(default("j").is_some_and(Constant::is_none) && !default("k").is_some_and(Constant::is_none));
+    let third = Fraction::new(1, 3).map(Value::Fraction).map(Constant::Value);
+    assert_eq!(default("k"), third.as_ref());
     // Notes and audio have no value to begin with, and a line that tells one is of a later version.
     for sort in ["notes", "audio stereo"] {
         let file = format!("mutos graph 1\n\ndefinition #1\n  input a {sort} default=1.0\n");
@@ -1007,8 +1020,13 @@ fn parameters_of_all_sorts_come_back() {
         );
     }
     // Settings can be lists too.
-    let file = "mutos settings 1\n\nset taps numbers:2\n  numbers 0.0 1.0\n  numbers 0.5 0.25\n";
-    assert_eq!(known(SettingsFile::read(file)).write().as_deref(), Ok(file));
+    for lines in [
+        "set taps numbers:2\n  numbers 0.0 1.0\n  numbers 0.5 0.25\n",
+        "set clip-basis second\nset flush-below 3.054936363499605e-151\nset nonfinite-state carry\nset rate 48000000/1001\n",
+    ] {
+        let file = format!("mutos settings 1\n\n{lines}");
+        assert_eq!(known(SettingsFile::read(&file)).write().as_deref(), Ok(file.as_str()));
+    }
 }
 
 /// A note may be told to be played just as it is written, which is not the same as nothing told.

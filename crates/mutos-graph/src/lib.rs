@@ -23,6 +23,7 @@
 mod check;
 mod drawn;
 mod expansion;
+mod fraction;
 mod inference;
 mod interface;
 mod layout;
@@ -41,6 +42,7 @@ mod wiring;
 pub use check::Checked;
 pub use drawn::{Curve, CurvePoint, Line, Numbers};
 pub use expansion::{Expansion, Feed, Key, Leaf};
+pub use fraction::Fraction;
 pub use interface::{Constants, Input, Interface, Kinds, Takes};
 pub use layout::{Channel, Digest, Ear, Layout, Normalization, Place};
 pub use model::{Definition, Entrance, Graph, Kind, Network, Node, Output, Parameter, Setting, Sink, Source};

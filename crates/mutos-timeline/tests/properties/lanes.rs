@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use mutos_graph::{Constant, Digest, Id, Layout, Name, Output, Real, Space, Table, Unit, Value};
+use mutos_graph::{Constant, Digest, Fraction, Id, Layout, Name, Output, Real, Space, Table, Unit, Value};
 use mutos_math::dd::DoubleDouble;
 use mutos_math::elementary::{cos_sin_2pi_dd, log2_dd};
 use mutos_timeline::{
@@ -102,10 +102,15 @@ impl Input<'_> {
         let other = how == 255;
         match space {
             Space::Linear(_) | Space::Logarithmic(_) | Space::Decibels | Space::Angle if (236..255).contains(&how) => {
-                Value::Whole(match how % 4 {
-                    0 => i64::from_le_bytes(self.take()),
-                    _ => i64::from(i8::from_le_bytes(self.take())),
-                })
+                match how % 4 {
+                    0 => Value::Whole(i64::from_le_bytes(self.take())),
+                    1 => {
+                        let (numerator, denominator) = (i32::from_le_bytes(self.take()), 1 + i64::from(self.byte()));
+                        let fraction = Fraction::new(numerator.into(), denominator);
+                        fraction.map_or(Value::Whole(numerator.into()), Value::Fraction)
+                    }
+                    _ => Value::Whole(i64::from(i8::from_le_bytes(self.take()))),
+                }
             }
             Space::Switch if (236..255).contains(&how) => Value::Choice(self.one(&["on", "off", "low"].map(name))),
             Space::Choice(_) if (236..255).contains(&how) => self.one(&[
