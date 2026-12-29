@@ -16,7 +16,7 @@ use mutos_graph::{Digest, Id, Name, Table};
 use mutos_hash::sha512;
 use mutos_project::folder::{Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{
-    CanvasFile, Deed, Document, Fault, File, GraphFile, GuidesFile, Kept, LIBRARY, LaneFile, Manifest, MetaFile,
+    CanvasFile, Deed, Document, Fault, File, GraphFile, GuidesFile, Heard, Kept, LIBRARY, LaneFile, Manifest, MetaFile,
     Numbering, Read, ScalesFile, SettingsFile, Unread, Written, Wrong,
 };
 use mutos_timeline::Medium;
@@ -181,20 +181,20 @@ fn what_is_done_is_told_heard_and_followed_with_any_memory() {
     for (kind, told) in documents::examples() {
         let made = format!("made \"a\" movement=1\n{told}");
         let undone = format!("undone\n{told}");
-        let hear = |document: &mut Document, told: &str| match document.hear(told) {
+        let hear = |told: &str| match Heard::read(told) {
             Err(Wrong {
                 what: Fault::Memory, ..
             }) => None,
             heard => Some(heard.unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"))),
         };
-        let heard = whatever_is_refused(&made, || hear(&mut begun(), &made));
-        let Deed::Made(step) = heard else { panic!("a step") };
+        let heard = whatever_is_refused(&made, || hear(&made));
+        let Deed::Made(step) = heard.deed else { panic!("a step") };
         let document = begun();
         assert_eq!(whatever_is_refused(kind, || document.told(&step).ok()), made);
         for told in [&made, &undone] {
             let (is_done, _) = whatever_is_refused(told, || {
                 let (mut document, mut history) = (begun(), History::default());
-                let deed = with_all(|| hear(&mut document, told)).expect("memory");
+                let deed = with_all(|| hear(told)).expect("memory");
                 match deed.follow(&mut document, &mut history) {
                     Err(Refused::Memory) => {
                         with_all(|| assert_eq!(document.write().as_ref(), Ok(&before)));

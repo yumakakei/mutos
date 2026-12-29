@@ -9,10 +9,12 @@
 # it ADLplug-Next's, by the same author.
 #
 #   ci/fuzz.sh setup
-#   ci/fuzz.sh <seconds> <corpora> <crashes> [<earlier crashes>]
+#   ci/fuzz.sh targets [<part>/<parts>]
+#   ci/fuzz.sh <seconds> <corpora> <crashes> [<earlier crashes> [<target>...]]
 #
-# Fuzzes every target of fuzz/libfuzzer with libFuzzer, each for <seconds>, on
-# Linux for x86-64 (docs/DESIGN.md §13). cargo-fuzz builds the targets with the
+# Fuzzes every target of fuzz/libfuzzer, or those that are named, with
+# libFuzzer, each for <seconds>, on Linux for x86-64 (docs/DESIGN.md §13).
+# cargo-fuzz builds the targets with the
 # nightly toolchain pinned below, as it builds them by default: optimized, with
 # debug assertions, overflow checks and the address sanitizer. libFuzzer itself,
 # which libfuzzer-sys compiles from the sources it carries, is compiled by
@@ -21,6 +23,9 @@
 # `setup` installs that toolchain, through rustup, and the cargo-fuzz pinned
 # below, as a CI runner needs; a machine of one's own needs it once. The pins are
 # the latest releases at the time they are set (docs/DEPENDENCIES.md).
+#
+# `targets` names the targets, a line each: all of them, or one of so many parts
+# of them, for jobs that share the work.
 #
 # Before anything is built for fuzzing, the fuzz crate's layout and lints are
 # checked as the workspace's are (ci/rust.sh), by the stable toolchain, and so
@@ -34,12 +39,13 @@
 # <crashes>/<target>/. Once a target has run, its corpus is merged down to the
 # fewest inputs that reach what all of it reached, if the run changed it.
 #
-# Given <earlier crashes>, each target first runs once on the inputs under
-# <earlier crashes>/<target>/ that failed in an earlier run. One that still
-# fails is kept in <crashes>/<target>/ again and the target is not fuzzed:
-# fuzzing looks for inputs at random, and a later run need not come upon the
-# same one, so it is replayed until it is fixed. The script fails when any
-# target fails.
+# Given <earlier crashes>, a folder or "" for none, each target first runs once
+# on the inputs under <earlier crashes>/<target>/ that failed in an earlier run.
+# They are kept in <crashes>/<target>/ again until none of them fails any more,
+# so that a run that is stopped before that loses none, and while one fails, the
+# target is not fuzzed: fuzzing looks for inputs at random, and a later run need
+# not come upon the same one, so it is replayed until it is fixed. The script
+# fails when any target fails.
 #
 # No run of a target lasts longer than the time it was given and ten minutes
 # more: a target that does not end by then, wedged, or held up for ever by one
@@ -57,15 +63,33 @@ if [ "${1:-}" = setup ]; then
   exit 0
 fi
 
-if [ $# -lt 3 ] || [ $# -gt 4 ] || ! [[ $1 =~ ^[0-9]+$ ]]; then
+shopt -s nullglob
+# Each target is a file of its own there, and has its name.
+sources=(fuzz/libfuzzer/fuzz_targets/*.rs)
+all=("${sources[@]##*/}")
+all=("${all[@]%.rs}")
+
+if [ "${1:-}" = targets ] && [ $# -le 2 ] && [[ ${2:-1/1} =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+  for ((at = BASH_REMATCH[1] - 1; at < ${#all[@]}; at += BASH_REMATCH[2])); do
+    echo "${all[at]}"
+  done
+  exit 0
+fi
+
+if [ $# -lt 3 ] || ! [[ $1 =~ ^[0-9]+$ ]]; then
   echo "usage: ci/fuzz.sh setup" >&2
-  echo "       ci/fuzz.sh <seconds> <corpora> <crashes> [<earlier crashes>]" >&2
+  echo "       ci/fuzz.sh targets [<part>/<parts>]" >&2
+  echo "       ci/fuzz.sh <seconds> <corpora> <crashes> [<earlier crashes> [<target>...]]" >&2
   exit 2
 fi
 seconds=$1
 corpora=$2
 crashes=$3
 earlier=${4:-}
+targets=("${@:5}")
+if [ ${#targets[@]} -eq 0 ]; then
+  targets=("${all[@]}")
+fi
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) ;;
@@ -81,8 +105,20 @@ if [ "$version" != "cargo-fuzz $cargo_fuzz" ]; then
 fi
 rustc "+$toolchain" --version
 
-# The fuzz crate, checked as the workspace is, and built with every target in
-# it. Clang compiles libFuzzer, for libfuzzer-sys's build script.
+listed=$(cargo "+$toolchain" fuzz list --fuzz-dir fuzz/libfuzzer | sort)
+if [ -z "$listed" ] || [ "$listed" != "$(printf '%s\n' "${all[@]}" | sort)" ]; then
+  echo "error: fuzz/libfuzzer/Cargo.toml names other targets than fuzz_targets/ has files" >&2
+  exit 1
+fi
+for target in "${targets[@]}"; do
+  if ! grep -qxF -- "$target" <<< "$listed"; then
+    echo "error: there is no fuzz target $target" >&2
+    exit 1
+  fi
+done
+
+# The fuzz crate, checked as the workspace is, and built with the targets that
+# are asked for. Clang compiles libFuzzer, for libfuzzer-sys's build script.
 export CC=clang CXX=clang++
 manifest=fuzz/libfuzzer/Cargo.toml
 cargo fmt --check --manifest-path "$manifest"
@@ -92,14 +128,15 @@ cargo clippy --manifest-path "$manifest" --all-targets --locked -- -D warnings
 # .cargo/config.toml: the ones of the project's builds for x86-64 Linux are
 # given again here, so that the targets are linked by LLD and built for
 # x86-64-v3, as the rest of the project is.
-RUSTFLAGS="-C link-arg=-fuse-ld=lld -C target-cpu=x86-64-v3 -C target-feature=-prefer-256-bit,+prefer-no-gather,+prefer-no-scatter" \
-  cargo "+$toolchain" fuzz build --fuzz-dir fuzz/libfuzzer
-build=fuzz/libfuzzer/target/x86_64-unknown-linux-gnu/release
-mapfile -t targets < <(cargo "+$toolchain" fuzz list --fuzz-dir fuzz/libfuzzer)
-if [ ${#targets[@]} -eq 0 ]; then
-  echo "error: fuzz/libfuzzer has no fuzz targets" >&2
-  exit 1
+flags="-C link-arg=-fuse-ld=lld -C target-cpu=x86-64-v3 -C target-feature=-prefer-256-bit,+prefer-no-gather,+prefer-no-scatter"
+if [ ${#targets[@]} -eq ${#all[@]} ]; then
+  RUSTFLAGS=$flags cargo "+$toolchain" fuzz build --fuzz-dir fuzz/libfuzzer
+else
+  for target in "${targets[@]}"; do
+    RUSTFLAGS=$flags cargo "+$toolchain" fuzz build --fuzz-dir fuzz/libfuzzer "$target"
+  done
 fi
+build=fuzz/libfuzzer/target/x86_64-unknown-linux-gnu/release
 
 # libFuzzer's limits for every run below: inputs of up to 16 KiB, which hold
 # 2048 binary64 numbers, and ten seconds an input, far more than any input of
@@ -126,7 +163,6 @@ was_stopped() {  # status
   [ "$1" -eq 124 ] || [ "$1" -eq 137 ] || [ "$1" -eq 143 ]
 }
 
-shopt -s nullglob
 guard=$((seconds + 600))
 status=0
 for target in "${targets[@]}"; do
@@ -140,6 +176,7 @@ for target in "${targets[@]}"; do
       "$earlier/$target/"timeout-*)
     if [ ${#failed[@]} -gt 0 ]; then
       echo "== $target: ${#failed[@]} inputs that failed in an earlier run"
+      cp "${failed[@]}" "$crashes/$target/"
       code=0
       timeout --kill-after=60s "$guard" "$fuzzer" "${limits[@]}" "${failed[@]}" || code=$?
       if [ "$code" -ne 0 ]; then
@@ -148,10 +185,13 @@ for target in "${targets[@]}"; do
         else
           echo "error: $target still fails on an input that failed in an earlier run" >&2
         fi
-        cp "${failed[@]}" "$crashes/$target/"
         status=1
         continue
       fi
+      # None of them fails any more, and what this run finds stands alone.
+      for input in "${failed[@]}"; do
+        rm -f "$crashes/$target/${input##*/}"
+      done
     fi
   fi
 

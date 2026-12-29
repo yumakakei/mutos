@@ -12,7 +12,7 @@
 use std::fmt::{self, Write as _};
 use std::num::NonZeroU32;
 
-use mutos_graph::{Name, Real, Space, Value};
+use mutos_graph::{Name, Real};
 use mutos_timeline::{
     Beats, ChannelController, ControlPoint, Fade, FadeShape, Group, Handle, Interval, Letter, Metre, NoteController,
     Pad, Pitch, Rational, Seconds, Shape, Span, Spelling, Way,
@@ -97,19 +97,6 @@ impl fmt::Display for Point<'_> {
             } => write!(f, " swell {} {}", Drawn(*handles), Told(to)),
             Way::Around { to } => write!(f, " around {}", Told(to)),
         }
-    }
-}
-
-/// The value as one of a space, wherever it stands in a point.
-pub(crate) fn settle(point: &mut ControlPoint, space: &Space) {
-    let settle = |value: &mut Value| {
-        let old = std::mem::replace(value, Value::Switch(false));
-        *value = space.settle(old);
-    };
-    settle(&mut point.value);
-    match &mut point.way {
-        Way::Hold => {}
-        Way::Straight { to } | Way::Curve { to, .. } | Way::Swell { to, .. } | Way::Around { to } => settle(to),
     }
 }
 

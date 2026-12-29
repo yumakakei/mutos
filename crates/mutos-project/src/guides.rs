@@ -95,7 +95,7 @@ impl Place {
         Ok(self.guides.push(id, line, Guide { name, content })?)
     }
 
-    fn guide(&mut self, kind: &str, at: (usize, Words<'_>), mut words: Words<'_>) -> Result<(), Stop> {
+    fn guide(&mut self, kind: &'static str, at: (usize, Words<'_>), mut words: Words<'_>) -> Result<(), Stop> {
         let own = self.numbers.read(&mut words)?;
         let (mut called, mut origin) = (None, None);
         let unknown = attributes(words, |attribute, value| match attribute {
@@ -103,7 +103,7 @@ impl Place {
             "origin" if kind == "tempo" => once(&mut origin, seconds(value)?),
             _ => Ok(false),
         })?;
-        self.keeper.thing(0, at, own, unknown)?;
+        self.keeper.thing(0, at, (kind, own), unknown)?;
         let content = match kind {
             "tempo" => Content::Tempo(Tempo {
                 origin: origin.unwrap_or(Seconds::ZERO),
@@ -136,7 +136,7 @@ impl Place {
             "backwards" => once(&mut backwards, switch(value)?),
             _ => Ok(false),
         })?;
-        self.keeper.thing(0, at, own, unknown)?;
+        self.keeper.thing(0, at, ("statement", own), unknown)?;
         let prime = Form::PRIME;
         let form = Form {
             times: times.unwrap_or(prime.times),
@@ -285,18 +285,25 @@ impl Reader for Place {
 
     fn known(&mut self, line: usize, kind: &str, words: Words<'_>) -> Result<(), Stop> {
         let at = (line, words);
-        match kind {
-            "by" | "statement" | "tempo" | "metres" | "harmony" | "tuning" | "signs" => {
+        let kind = match kind {
+            "tempo" => "tempo",
+            "metres" => "metres",
+            "harmony" => "harmony",
+            "tuning" => "tuning",
+            "signs" => "signs",
+            "by" => {
                 self.end_guide()?;
-                match kind {
-                    "by" => self.by(at, words),
-                    "statement" => self.statement(at, words),
-                    _ => self.guide(kind, at, words),
-                }
+                return self.by(at, words);
             }
-            "group" => Err(Fault::Place.into()),
-            _ => self.entry(kind, at, words),
-        }
+            "statement" => {
+                self.end_guide()?;
+                return self.statement(at, words);
+            }
+            "group" => return Err(Fault::Place.into()),
+            _ => return self.entry(kind, at, words),
+        };
+        self.end_guide()?;
+        self.guide(kind, at, words)
     }
 
     fn filled(&mut self, at: (usize, Words<'_>), beat: Beats, whole: Whole, unknown: Unknown) -> Result<(), Stop> {
@@ -414,9 +421,9 @@ impl Writer<'_> {
         {
             write!(page, " origin={}", told(tempo.origin))?;
         }
-        self.kept.end(page, Some(id), "")?;
+        self.kept.end(page, Some(id), kind)?;
         self.content(page, id, content)?;
-        self.kept.within(page, 1, Some(id), "")
+        self.kept.within(page, 1, Some(id), kind)
     }
 
     pub(crate) fn statement(&self, page: &mut Page, id: Id, statement: Statement) -> fmt::Result {
@@ -434,7 +441,7 @@ impl Writer<'_> {
             write!(page, " first={}", form.first)?;
         }
         page.write_str(if form.backwards { " backwards=on" } else { "" })?;
-        self.kept.whole(page, 0, Some(id), "")
+        self.kept.whole(page, 0, Some(id), "statement")
     }
 
     fn content(&self, page: &mut Page, id: Id, content: &GuideContent) -> fmt::Result {

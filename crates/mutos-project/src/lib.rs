@@ -36,7 +36,7 @@ mod words;
 
 pub use canvas::CanvasFile;
 pub use document::{Document, Found, Unread, Written};
-pub use edits::Deed;
+pub use edits::{Deed, Heard};
 pub use graph::GraphFile;
 pub use guides::GuidesFile;
 pub use kept::{Kept, Notice, Read};

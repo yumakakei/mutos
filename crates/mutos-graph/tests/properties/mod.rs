@@ -82,10 +82,12 @@ impl Input<'_> {
                     4 => Entrance::Notes,
                     _ => {
                         let space = self.space();
-                        let default = if self.byte() % 64 == 63 {
-                            Value::Whole(0)
-                        } else {
-                            default_of(&space)
+                        let default = match (self.byte() % 64, &space) {
+                            (62 | 63, Space::Choice(_)) => Value::Switch(true),
+                            (62, Space::Switch) => Value::Choice(name("off")),
+                            (62, _) => Value::Whole(3),
+                            (63, _) => Value::Whole(0),
+                            _ => default_of(&space),
                         };
                         Entrance::Control { space, default }
                     }
@@ -108,7 +110,10 @@ impl Input<'_> {
                     2 => Domain::Spaces,
                     _ => Domain::Values(Space::Switch),
                 };
-                let default = self.constant(&domain, 0);
+                let default = match (kind, &domain) {
+                    (251, Domain::Values(_)) => Constant::Value(Value::Choice(name("on"))),
+                    _ => self.constant(&domain, 0),
+                };
                 let of = if kind >= 252 { "i" } else { "p" };
                 put(
                     &mut definition.parameters,
@@ -341,7 +346,7 @@ fn is_all_there(graph: &Graph) -> bool {
         }
         if let Some(own) = own {
             whole &= own.inputs.entries().iter().all(|(name, entrance)| {
-                let right = !matches!(entrance, Entrance::Control { space, default } if !space.holds(default));
+                let right = !matches!(entrance, Entrance::Control { space, default } if !plain::may_be(space, default));
                 right && own.parameters.get(name).is_none()
             });
         }

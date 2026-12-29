@@ -400,6 +400,11 @@ impl Page {
         Self(String::new())
     }
 
+    /// Begins another part of the file, behind one empty line.
+    pub(crate) fn part(&mut self) -> fmt::Result {
+        fmt::Write::write_str(self, if self.0.ends_with("\n\n") { "" } else { "\n" })
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }

@@ -21,7 +21,7 @@ use mutos_project::{
     CanvasFile, Fault, File, GraphFile, GuidesFile, LaneFile, Manifest, MetaFile, Notice, Number, Numbering, Read,
     ScalesFile, SettingsFile, Wrong,
 };
-use mutos_timeline::{Content, Lane, Letter, Role, Timeline};
+use mutos_timeline::{Beats, Content, Lane, Letter, Rational, Role, Timeline};
 
 const GRAPH: &str = include_str!("data/song/graph.txt");
 const SCALES: &str = include_str!("data/song/scales.txt");
@@ -422,6 +422,146 @@ fn an_empty_line_parts_comments_but_no_line_from_its_parts() {
     assert!(notes.layers.entries()[0].1.notes.is_empty());
 }
 
+/// Whoever takes a line out by making a comment of it may write that at the margin. It ends nothing there, and what stands
+/// below it is no part of it.
+#[test]
+fn a_comment_ends_nothing_and_has_no_parts() {
+    let graph = "mutos graph 1\n\n\
+                 node #1 filter\n\
+                 \x20 set taps numbers:2\n\
+                 \x20   numbers 0.0 0.5\n\
+                 //  numbers 1.0 0.25\n\
+                 \x20   // the last one\n\
+                 \x20     numbers 2.0 0.5\n\
+                 // of the next node\n\
+                 node #2 gain\n";
+    let expected = "mutos graph 1\n\n\
+                    node #1 filter\n\
+                    \x20 set taps numbers:2\n\
+                    \x20   numbers 0.0 0.5\n\
+                    \x20   numbers 2.0 0.5\n\
+                    \x20   //  numbers 1.0 0.25\n\
+                    \x20   // the last one\n\
+                    // of the next node\n\
+                    node #2 gain\n";
+    for file in [graph, expected] {
+        assert_eq!(known(GraphFile::read(file)).write().as_deref(), Ok(expected), "{file}");
+    }
+    // An empty line parts it from what comes next, and one below a list that is kept as a whole is no part of that either.
+    let both = graph.replace("the next node\n", "both\n\n");
+    let written = known(GraphFile::read(&both)).write().expect("memory");
+    assert!(written.ends_with("node #2 gain\n// of both\n"), "{written}");
+    let strange = graph.replace("2.0 0.5", "2.0 what");
+    let read = GraphFile::read(&strange).expect("a graph");
+    let written = read.file.write().expect("memory");
+    assert_eq!(read.notices.len(), 1);
+    assert!(
+        written.ends_with("      numbers 2.0 what\n// of the next node\nnode #2 gain\n"),
+        "{written}"
+    );
+    // Nor has a line that is not known what comes behind another one of the list.
+    let file = "mutos settings 1\n\nset shape curve:\n  later 1\n  point 0.0 0.0\n      set rate 1\n";
+    let read = SettingsFile::read(file).expect("settings");
+    assert_eq!((read.file.settings.len(), read.notices.len()), (2, 1));
+    // The same in a curve and in a metre whose groups have lines of their own.
+    let settings =
+        "mutos settings 1\n\nset shape curve:\n  point 0.0 0.0\n//point 0.5 0.0\n  point 1.0 1.0\n// all\nset rate 1\n";
+    let expected = "mutos settings 1\n\nset rate 1\nset shape curve:\n  point 0.0 0.0\n  point 1.0 1.0\n  //point 0.5 0.0\n// all\n";
+    assert_eq!(known(SettingsFile::read(settings)).write().as_deref(), Ok(expected));
+    let metres = "mutos guides 1\n\nmetres #1\n  metre 0\n    group 3/8 name=\"a\"\n// group 2/8\n    group 2/4\n// two\nmetres #2\n";
+    let expected = "mutos guides 1\n\nmetres #1\n  metre 0\n    group 3/8 name=\"a\"\n    group 2/4\n    // group 2/8\n// two\nmetres #2\n";
+    assert_eq!(known(GuidesFile::read(metres)).write().as_deref(), Ok(expected));
+}
+
+/// What stands further in than a line that this version does not know is a part of it, and stays one where a comment comes
+/// between them. That is one of its parts then.
+#[test]
+fn a_comment_parts_no_unknown_line_from_its_parts() {
+    let graph = "mutos graph 1\n\n\
+                 node #1 filter\n\
+                 \x20 set gain 1.0\n\
+                 later 1\n\
+                 //  more 2\n\
+                 // and\n\
+                 \x20   more 3\n\
+                 // of the next node\n\
+                 node #2 gain\n";
+    let expected = "mutos graph 1\n\n\
+                    node #1 filter\n\
+                    \x20 set gain 1.0\n\
+                    // of the next node\n\
+                    node #2 gain\n\
+                    later 1\n\
+                    \x20//  more 2\n\
+                    \x20// and\n\
+                    \x20   more 3\n";
+    for file in [graph, expected] {
+        let read = GraphFile::read(file).expect("a graph");
+        assert_eq!(
+            (read.file.write().as_deref(), read.notices.len()),
+            (Ok(expected), 1),
+            "{file}"
+        );
+    }
+    // An empty line parts the comment from what comes next, but not the lines from one another.
+    let parted = graph.replace("// and\n", "// and\n\n");
+    let written = GraphFile::read(&parted).expect("a graph").file.write().expect("memory");
+    let kept = "later 1\n    more 3\n//  more 2\n// and\n";
+    assert!(written.ends_with(kept), "{written}");
+    // The same among the lines of a list.
+    let settings = "mutos settings 1\n\n\
+                    set shape curve:\n\
+                    \x20 point 0.0 0.0\n\
+                    \x20 later 1\n\
+                    //  more 2\n\
+                    \x20 // and\n\
+                    \x20   more 3\n\
+                    \x20 point 1.0 1.0\n";
+    let expected = "mutos settings 1\n\n\
+                    set shape curve:\n\
+                    \x20 point 0.0 0.0\n\
+                    \x20 point 1.0 1.0\n\
+                    \x20 later 1\n\
+                    \x20  //  more 2\n\
+                    \x20  // and\n\
+                    \x20   more 3\n";
+    for file in [settings, expected] {
+        let read = SettingsFile::read(file).expect("settings");
+        assert_eq!(
+            (read.file.write().as_deref(), read.notices.len()),
+            (Ok(expected), 1),
+            "{file}"
+        );
+    }
+}
+
+/// Of a graph whose uppermost network has nothing in it, what stands by itself comes before all else.
+#[test]
+fn a_comment_stands_still_before_the_first_definition() {
+    let expected = "mutos graph 1\n\n// a\n\ndefinition #40\n  input in audio\n";
+    for file in [
+        "mutos graph 1\ndefinition #40\n  input in audio\n// a\n",
+        "mutos graph 1\n  // a\ndefinition #40\ninput in audio\n",
+        expected,
+    ] {
+        let read = known(GraphFile::read(file));
+        assert_eq!(read.write().as_deref(), Ok(expected), "{file}");
+        assert_eq!(known(GraphFile::read(expected)), read, "{file}");
+    }
+    // One before a line that this version does not know stays with it. That line is no comment, and its number is not given
+    // again.
+    let file = "mutos graph 1\n\n// a\nlater #41\n\ndefinition #40\n";
+    let read = GraphFile::read(file).expect("a graph").file;
+    assert_eq!(read.write().as_deref(), Ok(file));
+    assert_eq!(read.kept.numbers().collect::<Vec<_>>(), [id(41)]);
+    // Before the line of a lane, one may stand further in than that.
+    let file = "mutos lane 1\n  // a\nlane #1 marks\n// b\nmark #2 0 1 a 1\n";
+    let expected = "mutos lane 1\n\nlane #1 marks\n// b\nmark #2 0 1 a 1\n// a\n";
+    for file in [file, expected] {
+        assert_eq!(lane(file).write().as_deref(), Ok(expected), "{file}");
+    }
+}
+
 #[test]
 fn a_line_that_cannot_be_read_is_kept_where_its_kind_belongs() {
     // A note of a later version, whose pitch this one cannot read, with its own controls. It takes no other note with it.
@@ -540,28 +680,33 @@ fn what_is_vital_and_what_is_a_users_is_told_apart() {
     assert_eq!(lane.write().as_deref(), Ok(expected));
 }
 
+/// A value is told by its looks alone, and stays as it is told. What it is meant for, its space tells whoever computes with it.
 #[test]
-fn whole_numbers_stand_for_others() {
-    let file = "mutos lane 1\nlane #1 control log/Hz\npoint 0 440 line 880\npoint 4 880\n";
-    let expected = "mutos lane 1\n\nlane #1 control log/Hz\npoint 0 440.0 line 880.0\npoint 4 880.0\n";
-    assert_eq!(lane(file).write().as_deref(), Ok(expected));
+fn whole_numbers_stand_for_others_and_stay_as_they_are() {
+    let control = "mutos lane 1\n\nlane #1 control log/Hz\npoint 0 440 line 880\npoint 4 880.0\n";
+    let read = lane(control);
+    assert_eq!(read.write().as_deref(), Ok(control));
+    let mut timeline = Timeline::default();
+    let own = read.lane.expect("a lane");
+    let Content::Control(control) = &own.content else {
+        panic!("{own:?}")
+    };
+    let at = |beat| control.points.value_at(&control.space, Beats(Rational::from(beat)));
+    let hertz = |x| Some(Value::Number(Real::new(x).expect("a number")));
+    assert_eq!((at(0), at(4)), (hertz(440.0), hertz(880.0)));
+    timeline.lanes.insert(read.id, own).expect("memory");
+    timeline.order = vec![read.id];
+    assert!(timeline.check().is_ok(), "{:?}", timeline.check());
+    let graph =
+        "mutos graph 1\n\ndefinition #1\n  input in log/Hz default=440\n  parameter length linear/s default=1\n";
+    let read = known(GraphFile::read(graph));
+    assert_eq!(read.write().as_deref(), Ok(graph));
+    assert!(read.graph.check(&SongKinds(Table::EMPTY)).is_ok());
+    let steps = "mutos scales 1\n\nsteps #1 linear/beats\n  value 1\n";
+    assert_eq!(known(ScalesFile::read(steps)).write().as_deref(), Ok(steps));
+    // Where a place on the screen lies, nothing but a number can tell.
     let canvas = known(CanvasFile::read("mutos canvas 1\nplace #7 12 -3.5\n"));
     assert_eq!(canvas.write().as_deref(), Ok("mutos canvas 1\n\nplace #7 12.0 -3.5\n"));
-    let graph = "mutos graph 1\n\n\ndefinition #1\n  parameter length linear/s default=";
-    let read = known(GraphFile::read(&format!("{graph}1\n")));
-    assert_eq!(read.write().as_deref(), Ok(format!("{graph}1.0\n").as_str()));
-    let steps = known(ScalesFile::read("mutos scales 1\nsteps #1 linear/beats\nvalue 1\n"));
-    let expected = "mutos scales 1\n\nsteps #1 linear/beats\n  value 1.0\n";
-    assert_eq!(steps.write().as_deref(), Ok(expected));
-    // The space of the values of a clip is that of another lane.
-    let digest = "0".repeat(128);
-    let file = format!(
-        "mutos lane 1\nlane #1 audio mono\nclip #2 beat 0 to=1\ntake #3 0 1 channels=0 medium=sha512-{digest}\nvalues #9\npoint 0 4\n"
-    );
-    let mut lane = lane(&file);
-    lane.settle(|id| (id.get() == 9).then_some(Space::Decibels));
-    let written = lane.write().expect("memory");
-    assert!(written.ends_with("  values #9\n    point 0 4.0\n"), "{written}");
 }
 
 #[test]
@@ -721,7 +866,7 @@ fn lines_that_cannot_be_read_belong_somewhere_too() {
 fn parameters_of_all_sorts_come_back() {
     let digest = "0f".repeat(64);
     let file = format!(
-        "mutos graph 1\n\n\n\
+        "mutos graph 1\n\n\
          definition #1\n\
          \x20 parameter a curves default=curve:\n\
          \x20   point 0.0 1.0\n\
@@ -740,7 +885,7 @@ fn parameters_of_all_sorts_come_back() {
     assert_eq!(known(GraphFile::read(&file)).write().as_deref(), Ok(file.as_str()));
     // Notes and audio have no value to begin with, and a line that tells one is of a later version.
     for sort in ["notes", "audio stereo"] {
-        let file = format!("mutos graph 1\n\n\ndefinition #1\n  input a {sort} default=1.0\n");
+        let file = format!("mutos graph 1\n\ndefinition #1\n  input a {sort} default=1.0\n");
         let read = GraphFile::read(&file).expect("a graph");
         assert_eq!(
             (read.file.write().as_deref(), read.notices.len()),

@@ -16,17 +16,17 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
 
-use mutos_graph::{Graph, Id, Space, Table};
+use mutos_graph::{Graph, Id, Table};
 use mutos_project::{
     CanvasFile, GraphFile, GuidesFile, Kept, LaneFile, Manifest, MetaFile, Numbering, Read, ScalesFile, SettingsFile,
     Wrong,
 };
-use mutos_timeline::{Content, Timeline};
+use mutos_timeline::Timeline;
 
 #[path = "../../../mutos-edit/tests/properties/mod.rs"]
 pub mod edits;
 
-use edits::{graphs, timelines};
+use edits::{graphs, is_same, timelines};
 
 /// The kinds of lines that some file knows.
 const KINDS: [&str; 44] = [
@@ -190,7 +190,10 @@ pub fn any_graph(bytes: &[u8]) {
     let read = GraphFile::read(&written);
     if is_right {
         let read = read.as_ref().unwrap_or_else(|wrong| panic!("{wrong} of\n{written}"));
-        assert_eq!((&read.file, read.notices.len()), (&file, 0), "{written}");
+        assert!(
+            is_same(&read.file, &file) && read.notices.is_empty(),
+            "{read:?}\nis not\n{file:?}\n{written}"
+        );
         // Whole numbers, as people write them, stand for the others.
         let by_hand = GraphFile::read(&written.replace(".0\n", "\n")).expect("the same file but for a few points");
         assert!(by_hand.file.graph.check(&graphs::kinds::TestKinds).is_ok(), "{written}");
@@ -212,12 +215,6 @@ pub fn any_timeline(bytes: &[u8]) {
         return;
     };
     let is_right = timeline.check().is_ok();
-    let space = |id: Id| -> Option<Space> {
-        match &timeline.lanes.get(&id)?.content {
-            Content::Control(control) => Some(control.space.clone()),
-            _ => None,
-        }
-    };
     let mut lanes = Table::default();
     for (id, lane) in timeline.lanes.entries() {
         let written = LaneFile::new(*id, lane.clone())
@@ -226,8 +223,7 @@ pub fn any_timeline(bytes: &[u8]) {
         let settled = settles(&written, LaneFile::read, LaneFile::write);
         assert!(settled || !is_right, "{written}");
         if is_right {
-            let mut read = plain(LaneFile::read(&written), &written);
-            read.settle(space);
+            let read = plain(LaneFile::read(&written), &written);
             let lane = read.lane.expect("a lane of a known sort");
             lanes.insert(read.id, lane).expect("memory for a lane");
         }
@@ -267,7 +263,10 @@ pub fn any_timeline(bytes: &[u8]) {
             lanes,
             order: timeline.order.clone(),
         };
-        assert_eq!(read, timeline, "{scales}\n{guides}");
+        assert!(
+            is_same(&read, &timeline),
+            "{read:?}\nis not\n{timeline:?}\n{scales}\n{guides}"
+        );
     }
 }
 

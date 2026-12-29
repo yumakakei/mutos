@@ -406,7 +406,15 @@ fn plainly(before: &Project, edits: &[Edit]) -> Option<Project> {
 /// Whether two things are the same. A handle of a curve may stand nowhere where someone has written so, and nowhere is not the
 /// same as itself, but is told alike.
 pub fn is_same<T: PartialEq + Debug>(one: &T, other: &T) -> bool {
-    one == other || format!("{one:?}") == format!("{other:?}")
+    one == other || by_looks(&format!("{one:?}")) == by_looks(&format!("{other:?}"))
+}
+
+/// Something as it is told, in which a value counts by its looks alone, as a file has it: a choice may be called what a switch or
+/// a number is written as.
+pub fn by_looks(told: &str) -> String {
+    let told = told.replace("Choice(on)", "Switch(true)");
+    let told = told.replace("Choice(off)", "Switch(false)");
+    told.replace("Choice(inf)", "Number(inf)")
 }
 
 /// The keys at which two tables hold different things.

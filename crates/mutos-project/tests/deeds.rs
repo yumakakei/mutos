@@ -17,8 +17,8 @@ use documents::edits::graphs::kinds::TestKinds;
 use documents::{Counts, Hand, Parts, begun, copy_of, examples, files, follow, song};
 use mutos_edit::{Changes, Edit, History, Refused, Step, Work};
 use mutos_graph::{Digest, Id, Name, Sink, Table};
-use mutos_project::{Deed, Document, Fault, Manifest, Written};
-use mutos_timeline::Role;
+use mutos_project::{Deed, Document, Fault, Heard, Manifest, Written};
+use mutos_timeline::{Content, Role};
 
 /// SplitMix64, by which the bytes are drawn.
 fn next(state: &mut u64) -> u64 {
@@ -86,9 +86,10 @@ fn the_song() -> Document {
     Document::read(manifest, texts).expect("a project").document
 }
 
-/// Whether some lines tell of something, on the song.
+/// What some lines tell of.
 fn heard(told: &str) -> Result<Deed, (usize, Fault)> {
-    the_song().hear(told).map_err(|wrong| (wrong.line, wrong.what))
+    let heard = Heard::read(told).map_err(|wrong| (wrong.line, wrong.what));
+    heard.map(|heard| heard.deed)
 }
 
 fn edits(deed: Deed) -> Vec<Edit> {
@@ -160,8 +161,8 @@ fn lines_that_are_told_otherwise_are_refused() {
         ("undone\nnodes of=#40 of=#41\n", 2, Fault::Twice),
         ("undone\nnodes x=1\n", 2, Fault::Surplus),
         ("undone\nnodes #40\n", 2, Fault::Surplus),
-        // Each value has one form, and each entry its place.
-        ("undone\npoints #2\n+point 0 800\n", 3, Fault::Word),
+        // Each number has one form, and each entry its place.
+        ("undone\npoints #2\n+point 0 0800.0\n", 3, Fault::Word),
         ("undone\npoints #2\n+ point 0 800.0\n", 3, Fault::Word),
         ("undone\npoints #2\n+point 4 800.0\n+point 0 800.0\n", 3, Fault::Word),
         ("undone\npoints #2\n+point 0 800.0\n-point 0\n", 2, Fault::Twice),
@@ -294,7 +295,7 @@ fn what_is_not_known_of_a_thing_comes_back_with_it() {
     }
     let told = document.told_undone(&history).expect("memory").expect("a step");
     history.undo(&mut document.project).expect("a step");
-    let deed = copy.hear(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+    let deed = Heard::read(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
     deed.follow(&mut copy, &mut History::default()).expect("the same step");
     let ended = copy.write().expect("memory");
     assert_eq!(document.write().as_ref(), Ok(&begun));
@@ -321,7 +322,7 @@ fn what_is_undone_elsewhere_is_done_though_the_history_does_not_know_it() {
     let mut song = the_song();
     let mut history = History::default();
     let mut hear = |song: &mut Document, told: String| {
-        let deed = song.hear(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+        let deed = Heard::read(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
         deed.follow(song, &mut history).expect("a node");
         (history.next_to_undo().is_some(), history.next_to_redo().is_some())
     };
@@ -344,7 +345,7 @@ fn what_is_undone_elsewhere_is_done_though_the_history_does_not_know_it() {
 fn what_comes_to_a_new_lane_brings_what_is_not_known_of_it() {
     let mut document = begun();
     let told = "made \"a\"\nnotes #1 #8\n+  note #64 0 1 C4 velocity=0.5 x-a=1\n";
-    let deed = document.hear(told).expect("a note");
+    let deed = Heard::read(told).expect("a note");
     deed.follow(&mut document, &mut History::default()).expect("a note");
     let texts = document.write().expect("memory").texts;
     let lane = texts
@@ -373,7 +374,7 @@ fn no_number_is_given_to_a_second_thing() {
         .map(|id| (id, node));
     for (id, told) in of_timeline.chain(of_graph) {
         let mut song = the_song();
-        let deed = song.hear(&told(id)).expect("a thing");
+        let deed = Heard::read(&told(id)).expect("a thing");
         let followed = deed.follow(&mut song, &mut History::default()).map(|_| ());
         assert_eq!(followed, Err(Refused::Number(id)), "{id}");
         looked += 1;
@@ -405,7 +406,7 @@ fn a_lane_takes_the_place_of_a_file_of_its_number() {
         let mut document = Document::read(manifest.clone(), texts).expect("a project").document;
         assert!(document.project.timeline.lanes.get(&id(2)).is_none());
         let told = "made \"a\"\nlanes\n=lane #2\n+mutos lane 1\n+\n+lane #2 control level\n+point 0 -3.0\n";
-        let deed = document.hear(told).expect("a lane");
+        let deed = Heard::read(told).expect("a lane");
         deed.follow(&mut document, &mut History::default())
             .expect("a lane that is not there");
         let written = document.write().expect("one file of this path");
@@ -430,9 +431,7 @@ fn a_name_without_a_thing_is_not_followed() {
     let mut document = the_song();
     let before = document.write().expect("memory");
     let own = document.project.next;
-    let deed = document
-        .hear(&format!("made \"a\"\nnames\n+name #{own} \"a\"\n"))
-        .expect("an edit");
+    let deed = Heard::read(&format!("made \"a\"\nnames\n+name #{own} \"a\"\n")).expect("an edit");
     let mut history = History::default();
     assert_eq!(deed.follow(&mut document, &mut history), Err(Refused::Name(own)));
     assert_eq!(
@@ -441,7 +440,7 @@ fn a_name_without_a_thing_is_not_followed() {
     );
     // With the thing it is right, in one step.
     let told = format!("made \"a\"\nnodes\n+node #{own} gain\nnames\n+name #{own} \"a\"\n");
-    let deed = document.hear(&told).expect("two edits");
+    let deed = Heard::read(&told).expect("two edits");
     deed.follow(&mut document, &mut history).expect("a node and its name");
     assert_eq!(document.project.names.get(&own).map(String::as_str), Some("a"));
 }
@@ -456,7 +455,7 @@ fn the_number_of_an_unknown_line_is_not_given_again() {
         let own = lane + ahead;
         let told =
             format!("made \"a\"\nlanes\n=lane #{lane}\n+mutos lane 1\n+\n+lane #{lane} control level\n+later #{own}\n");
-        let deed = document.hear(&told).expect("a new lane");
+        let deed = Heard::read(&told).expect("a new lane");
         deed.follow(&mut document, &mut History::default())
             .expect("a lane that is not there");
         assert_eq!(document.project.next, id(own + 1));
@@ -469,13 +468,10 @@ fn the_number_of_an_unknown_line_is_not_given_again() {
         assert_eq!(read.project.next, id(own + 1));
     }
     // Where no number is left behind it, the line is refused.
-    let mut document = the_song();
-    let (lane, last) = (document.project.next, u64::MAX);
+    let (lane, last) = (the_song().project.next, u64::MAX);
     let told =
         format!("made \"a\"\nlanes\n=lane #{lane}\n+mutos lane 1\n+\n+lane #{lane} control level\n+later #{last}\n");
-    let before = document.write().expect("memory");
-    assert!(document.hear(&told).is_err_and(|wrong| wrong.what == Fault::Number));
-    assert_eq!(document.write().expect("memory"), before);
+    assert_eq!(heard(&told).map(|_| ()), Err((2, Fault::Number)));
 }
 
 #[test]
@@ -489,7 +485,7 @@ fn a_number_that_a_hand_has_given_twice_stays_so() {
     let (manifest, texts) = Parts { manifest, texts }.sealed().expect("a manifest");
     let mut document = Document::read(manifest, texts).expect("a project").document;
     let mut hear = |told: &str| {
-        let deed = document.hear(told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+        let deed = Heard::read(told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
         deed.follow(&mut document, &mut History::default()).map(|_| ())
     };
     assert_eq!(
@@ -498,6 +494,106 @@ fn a_number_that_a_hand_has_given_twice_stays_so() {
     );
     let again = "made \"a\"\nlayers #1\n+layer #20\n+  note #12 1 1 D4 velocity=0.5\n";
     assert_eq!(hear(again), Err(Refused::Number(id(12))));
+}
+
+/// The lines of a deed that is not done have told of nothing, and least of all of what has the number here.
+#[test]
+fn a_deed_that_is_not_done_leaves_nothing() {
+    let mut document = the_song();
+    let before = document.write().expect("memory");
+    for told in [
+        "made \"a\"\ndefinitions\n+definition #6\n+  input in what\n",
+        "made \"a\"\nnodes\n+node #10 gain\n+  later #900\nnodes\n+node #10 gain\n+node #6 gain\n",
+        "undone\nnotes #1 #99\n+  note #12 0 1 C4 velocity=0.5 x-a=1\n",
+    ] {
+        assert!(!documents::hear(&mut document, told), "{told}");
+        assert_eq!(document.write().as_ref(), Ok(&before), "{told}");
+    }
+}
+
+/// What stands with a thing that this version cannot read, may stand in no other thing of its number.
+#[test]
+fn what_is_not_known_goes_to_nothing_else_of_its_number() {
+    let own = the_song().project.next;
+    for (told, left) in [
+        (
+            format!(
+                "nodes\n+node #{own} gain\n+  set level what\nnodes\n-node #{own}\ndefinitions\n+definition #{own}\n"
+            ),
+            format!("definition #{own}\n"),
+        ),
+        (
+            format!("guides\n+tempo #{own}\n+  point 0 what\nguides\n+metres #{own}\n"),
+            format!("metres #{own}\n"),
+        ),
+        (
+            format!("steps\n+steps #{own} level\n+  value #1\nsteps\n-steps #{own}\nscales\n+scale #{own}\n"),
+            format!("scale #{own}\n"),
+        ),
+    ] {
+        let mut document = the_song();
+        let heard = Heard::read(&format!("made \"a\"\n{told}")).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+        let mut history = History::default();
+        heard.follow(&mut document, &mut history).expect("a step");
+        let written = document.write().expect("memory");
+        let texts = written.texts.entries().iter();
+        let all: String = texts.map(|(_, text)| String::from_utf8_lossy(text)).collect();
+        assert!(all.contains(&left) && !all.contains("what"), "{all}");
+        let again =
+            Document::read(written.manifest, written.texts).unwrap_or_else(|wrong| panic!("{wrong:?} of\n{all}"));
+        // The song itself has one line with something that this version does not know.
+        assert_eq!(again.notices.len(), 1, "{all}");
+    }
+    // A lane of another sort takes the place of one, and makes way for it again.
+    let (manifest, texts) = song().sealed().expect("a manifest");
+    let texts = texts.into_entries().into_iter().map(|(file, mut text)| {
+        if file.to_string().ends_with("lanes/1.txt") {
+            text.extend(b"layer what\n");
+        }
+        (file, text)
+    });
+    let texts = Table::of(texts.collect()).expect("different files");
+    let mut document = Document::read(manifest, texts).expect("a project").document;
+    let before = document.write().expect("memory");
+    let lane = begun().project.timeline.lanes.into_entries().into_iter();
+    let control = lane
+        .map(|(_, lane)| lane)
+        .find(|lane| matches!(lane.content, Content::Control(_)));
+    let step = Step {
+        name: String::new(),
+        edits: vec![Edit::Lanes(Changes::one(id(1), control))],
+        movement: None,
+    };
+    let mut history = History::default();
+    history.make(&mut document.project, step, &TestKinds).expect("a lane");
+    let written = document.write().expect("memory");
+    assert!(Document::read(written.manifest, written.texts).is_ok());
+    history.undo(&mut document.project).expect("a step");
+    document.project.next = before.manifest.next;
+    assert_eq!(document.write(), Ok(before));
+}
+
+/// A number that stands for one with a point is told as it is, and a copy has it so.
+#[test]
+fn a_value_is_heard_as_it_is_told() {
+    let mut song = the_song();
+    let mut copy = copy_of(&song);
+    let mut history = History::default();
+    let told =
+        "made \"a\"\npoints #2\n+point 1 800 line 900\ndefinitions\n+definition #900\n+  input in level default=-3\n";
+    for document in [&mut song, &mut copy] {
+        let heard = Heard::read(told).expect("two edits");
+        heard.follow(document, &mut history).expect("a step");
+    }
+    let written = song.write().expect("memory");
+    assert_eq!(copy.write().as_ref(), Ok(&written));
+    let texts = written.texts.entries().iter();
+    let all: String = texts.map(|(_, text)| String::from_utf8_lossy(text)).collect();
+    assert!(
+        all.contains("\npoint 1 800 line 900\n") && all.contains("  input in level default=-3\n"),
+        "{all}"
+    );
+    assert_eq!(copy_of(&song), song);
 }
 
 /// Someone else may know other things of it.
@@ -509,7 +605,7 @@ fn what_is_told_of_a_whole_lane_takes_the_place_of_what_was_known() {
         "// two\n+\n+lane #2 control level\n",
     ] {
         let told = format!("undone\nlanes\n=lane #2\n+mutos lane 1\n+\n+{more}");
-        let deed = song.hear(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+        let deed = Heard::read(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
         deed.follow(&mut song, &mut History::default()).expect("a lane");
         let texts = song.write().expect("memory").texts;
         let lane = texts
@@ -535,7 +631,7 @@ fn a_step_tells_of_what_it_has_made_itself() {
         lane(65, "audio mono"),
     );
     let mut song = the_song();
-    let deed = song.hear(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+    let deed = Heard::read(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
     let mut history = History::default();
     deed.follow(&mut song, &mut history).expect("a step");
     assert_eq!(copy_of(&song), song);

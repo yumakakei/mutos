@@ -11,7 +11,7 @@
 
 use mutos_edit::History;
 use mutos_project::journal::{End, Entries, Entry, Imprint, Key};
-use mutos_project::{Deed, Document, Fault, Unread};
+use mutos_project::{Document, Fault, Heard, Unread};
 
 use crate::keeper::{journals, number_of};
 use crate::shelf::{Shelf, Wait};
@@ -176,8 +176,9 @@ impl Recovered {
     fn follow(&mut self, contents: &[u8]) -> Result<(), Stop> {
         match Entry::read(contents)? {
             Entry::Deed(told) => {
-                let deed: Deed = self.document.hear(told).map_err(|wrong| wrong.what)?;
-                deed.follow(&mut self.document, &mut self.history)
+                let heard = Heard::read(told).map_err(|wrong| wrong.what)?;
+                heard
+                    .follow(&mut self.document, &mut self.history)
                     .map_err(|refused| match refused {
                         mutos_edit::Refused::Memory => Stop::Memory,
                         _ => Stop::Unfit,

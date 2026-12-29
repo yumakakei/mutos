@@ -2060,7 +2060,7 @@ layer #11
 - The names of kinds, ports, parameters, choices and the like have letters and digits of ASCII, `-` and `_`, and begin with a letter. A word that begins otherwise is a number.
 - Texts stand in quotation marks. Within them, `"` and `\` have a `\` before them, and control characters are written by their codes, such as `\u{a}`.
 - **To what a line belongs is told by its kind and by the lines above it,** and not by how far in it stands: a `note` belongs to the last `layer`. So a wrong number of blanks changes nothing.
-- A line that begins with `//` is a comment. One that stands as far in as a thing with a number just below it belongs to that thing.
+- A line that begins with `//` is a comment. One that stands as far in as a thing with a number just below it belongs to that thing. A comment ends nothing, so that a row in the middle of a list can be made one, wherever the comment then stands.
 - Things have their numbers (§3.9), written `#12`. In a file that is written by hand, those that nothing else refers to can go without: rows of mixers, layers, notes, clips, takes, marks, guides, scales. They get the next numbers that are free.
 - **The same contents are written as the same bytes.** Things stand in the order of their numbers, points in that of their times, edges in that of the ports to which they lead, and the ports of a definition in that of their names. The attributes of each kind of line have an order of their own.
 
@@ -2090,7 +2090,7 @@ layer #11
 | --- | --- | --- |
 | Beats, seconds | A whole number or a fraction. Where either can stand, seconds end with `s` | `4`, `13/3`, `-1/2`, `1/100s` |
 | Numbers | The shortest decimal from which the same binary64 comes back, with a point or an exponent. Silence is `-inf` | `800.0`, `-2.5`, `1e-300` |
-| Whole numbers | Without a point. One that stands where a number belongs is taken for it | `48000` |
+| Whole numbers | Without a point. One that stands where a number belongs is taken for it, and stays as it is written | `48000` |
 | Names of notes | A letter and its sign: up to three `#` or `b`, or in parentheses by how many semitones the sign raises the letter, and the name of the sign if one wants | `C#`, `Bbb`, `E(-0.5)`, `E(-0.5,koron)` |
 | Pitches | A name and its octave (`C4` is middle C), or a number of semitones, which can have a name before it | `C#4`, `60.5`, `C#@60.774` |
 | How the notes of a scale are written | A sign, and the number of the letter, that of the root being 1 | `b3`, `#4`, `(-0.5,koron)3` |
@@ -2104,6 +2104,8 @@ layer #11
 | Layouts | A name, or the list of the channels | `stereo`, `[speaker(30.0,0.0),ambisonic(1,-1,sn3d)]` |
 | Ports | The number of the node, a point and the name, and the number of the row where there are rows | `#7.in#8` |
 | Outward parameters of a subgraph | `@` and the name | `@order` |
+
+**A value is kept as it is written, and its space tells what it means.** The space may stand in another file, or be that of a node that this version does not know. `on` is a switch or a choice of that name, and `4` counts as 4.0 where numbers of any size belong. Whatever computes with a value takes it as one of its space, and the files stay the same whatever becomes of that.
 
 Tempi, controls, the gestures of notes, and what changes within a clip have the same lines for their points: `point`, the beat or the second, the value from there on, and how it goes on (§4.4).
 
@@ -2674,7 +2676,7 @@ notes #1 #11
 - The first line tells what was done: `made` with the name of the step, and with the number of its gesture where it belongs to one (`movement=7`, §3.6), `undone`, or `redone`.
 - Each operation begins with a line that names its table, and that in which this lies. Below it stand the lines of what comes to stand there, with `+` before them, and what goes, with `-`: no more than the kind and the number, the name or the place. They stand in the order of these keys.
 - What is undone is told by the values that come back, and not just as "undone". So it can be followed where the step was made before the journal began.
-- What a thing has that MUTOS does not know (§11.3) is told with it, so that it comes back with the thing.
+- What a thing has that MUTOS does not know (§11.3) is told with it, so that it comes back with the thing. It is taken in once the step has been followed: a step that cannot be followed leaves nothing.
 - **Each operation has one form.** MUTOS tells what it has read once more, and takes only lines that come out the same. So no line is read as something else than it tells, and none is passed over.
 
 | First line | What the operation changes |
@@ -3046,7 +3048,7 @@ Everything below is fuzzed. When a new input path is added, this list and the fu
 - **Checking the assembly:** the tests give the kernels buffers that end at pages without access, so that any read or write past an end crashes at once. This works at every level of the instruction set. Valgrind is not used, as it does not support AVX-512.
 - **Checking the procedures:** the synchronization of the copies in the core process, the audio process and the UI process (§8.4), the steps of the recovery journal and of saving (§11.11), and the order of the operations of people who work together (§8.9), are made into small models in Rust, and the moments of a crash and the orders of arrival are tried exhaustively. Killing processes at random moments alone does not reach the rare combinations.
 - **Regressions:** the inputs that fuzzing finds are kept in `fuzz/regressions/` under names that say what they are, and run as ordinary tests every time (as in ADLplug-Next).
-- **Fuzzing in the CI:** every push fuzzes each target for a minute, and once a day each target is fuzzed for half an hour, from the corpus that the last day's run kept, after replaying the inputs that failed then (`ci/fuzz.sh`, `.github/workflows/fuzz.yml`). The targets are built with the address sanitizer by a nightly Rust pinned for the fuzzing alone.
+- **Fuzzing in the CI:** every push fuzzes each target for a minute, and once a day each target is fuzzed for half an hour in a job of its own, from the corpus that was kept last, after replaying the inputs that failed before (`ci/fuzz.sh`, `.github/workflows/fuzz.yml`). What a run has come to is kept even where it is stopped. The targets are built with the address sanitizer by a nightly Rust pinned for the fuzzing alone.
 
 ## 14. Milestones
 

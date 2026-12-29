@@ -68,7 +68,7 @@ impl Place {
 
     /// A thing with a number, and what is known of its attributes: its name, and of a scale its period and what there is to say
     /// of it.
-    fn thing(&mut self, kind: &str, at: (usize, Words<'_>), mut words: Words<'_>) -> Result<(), Stop> {
+    fn thing(&mut self, kind: &'static str, at: (usize, Words<'_>), mut words: Words<'_>) -> Result<(), Stop> {
         let own = self.numbers.read(&mut words)?;
         let (of, order) = match kind {
             "steps" => (Some(words.read(space)?), None),
@@ -86,7 +86,7 @@ impl Place {
             "note" if is_scale => once(&mut note, text(value)?),
             _ => Ok(false),
         })?;
-        self.keeper.thing(0, at, own, unknown)?;
+        self.keeper.thing(0, at, (kind, own), unknown)?;
         let (line, name) = (at.0, called.unwrap_or_default());
         match (of, order) {
             (Some(space), _) => {
@@ -139,7 +139,7 @@ impl Place {
         let told = format_args!("value {}", steps.values.len());
         self.keeper.told(1, at, (Some(*own), told), unknown)?;
         steps.values.try_reserve(1)?;
-        steps.values.push(steps.space.settle(value));
+        steps.values.push(value);
         Ok(())
     }
 }
@@ -168,14 +168,15 @@ impl Reader for Place {
 
     fn known(&mut self, line: usize, kind: &str, words: Words<'_>) -> Result<(), Stop> {
         let at = (line, words);
-        match kind {
-            "scale" | "steps" | "row" => {
-                self.end_thing()?;
-                self.thing(kind, at, words)
-            }
-            "value" => self.value(at, words),
-            _ => self.degree(kind, at, words),
-        }
+        let kind = match kind {
+            "scale" => "scale",
+            "steps" => "steps",
+            "row" => "row",
+            "value" => return self.value(at, words),
+            _ => return self.degree(kind, at, words),
+        };
+        self.end_thing()?;
+        self.thing(kind, at, words)
     }
 
     fn filled(&mut self, _: (usize, Words<'_>), (): (), _: Whole, _: Unknown) -> Result<(), Stop> {
@@ -275,7 +276,7 @@ impl Writer<'_> {
                 write!(page, " {attribute}={}", Quoted(says))?;
             }
         }
-        self.kept.end(page, Some(id), "")?;
+        self.kept.end(page, Some(id), "scale")?;
         for (kind, notes) in [("up", &scale.up), ("down", &scale.down)] {
             for (at, degree) in notes.iter().enumerate() {
                 write!(page, "  {kind} {}", Decimal(degree.height.get()))?;
@@ -286,26 +287,26 @@ impl Writer<'_> {
                 self.kept.whole(page, 1, Some(id), format_args!("{kind} {at}"))?;
             }
         }
-        self.kept.within(page, 1, Some(id), "")
+        self.kept.within(page, 1, Some(id), "scale")
     }
 
     pub(crate) fn steps(&self, page: &mut Page, id: Id, steps: &Steps) -> fmt::Result {
         self.kept.before(page, 0, id)?;
         write!(page, "steps #{id} {}", Kind(&steps.space))?;
         named(page, &steps.name)?;
-        self.kept.end(page, Some(id), "")?;
+        self.kept.end(page, Some(id), "steps")?;
         for (at, value) in steps.values.iter().enumerate() {
             write!(page, "  value {}", Told(value))?;
             self.kept.whole(page, 1, Some(id), format_args!("value {at}"))?;
         }
-        self.kept.within(page, 1, Some(id), "")
+        self.kept.within(page, 1, Some(id), "steps")
     }
 
     pub(crate) fn row(&self, page: &mut Page, id: Id, row: &Row) -> fmt::Result {
         self.kept.before(page, 0, id)?;
         write!(page, "row #{id} #{} {}", row.of, Listed(&row.order))?;
         named(page, &row.name)?;
-        self.kept.whole(page, 0, Some(id), "")
+        self.kept.whole(page, 0, Some(id), "row")
     }
 }
 

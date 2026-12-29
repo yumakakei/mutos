@@ -12,10 +12,13 @@
 # thirty minutes each in the daily run, and for as long as a run started by hand
 # chooses. The short runs of a minute on every push are CI's (ci.yml).
 #
-# A run carries on from the corpus that the last decided run grew and kept as an
-# artifact: the last one that fuzzed at all, which the schedule or a hand
-# started, and that passed or failed. When there is none, it starts again from
-# the seed inputs. The inputs that failed are kept as well, and the next run
+# Each target has a job of its own, so that none takes the time of another,
+# however many there are, and one that fails keeps no other from running.
+#
+# A target carries on from the corpus that was kept as an artifact last, by the
+# schedule's runs or by one that a hand started, and however that run ended: one
+# that was stopped kept what it had come to. When there is none, it starts again
+# from the seed inputs. The inputs that failed are kept as well, and the next run
 # replays them before anything else, so that a failure lasts until it is fixed,
 # not until fuzzing happens to miss it. An input that failed goes into
 # fuzz/regressions/<target>/ with the commit that fixes it, where the tests of
@@ -55,14 +58,46 @@ defaults:
     shell: bash
 
 jobs:
-  fuzz:
-    name: fuzz (ubuntu-26.04)
+  targets:
+    name: the targets
     runs-on: ubuntu-26.04
-    # Room for six targets of the longest choice, with the replays, merges and
-    # setup, within the six hours that a hosted runner allows a job.
-    timeout-minutes: 350
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+
+    steps:
+      - name: Check out
+        run: |
+          # The commit alone, in a repository of SHA-256 and reftable as this
+          # one is (ci.yml).
+          git config --global core.autocrlf false
+          git -c init.defaultBranch=main init --quiet --object-format=sha256 --ref-format=reftable
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      - name: List the targets
+        id: list
+        run: |
+          echo "targets=$(bash ci/fuzz.sh targets | jq --raw-input . | jq --compact-output --slurp .)" | tee -a "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: ${{ matrix.target }} (ubuntu-26.04)
+    needs: targets
+    runs-on: ubuntu-26.04
+    # Room for the longest choice: the replay, the fuzzing and the merge may each
+    # take that long and ten minutes more (ci/fuzz.sh).
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # What is pushed meanwhile finds runners free for the CI.
+      max-parallel: 8
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
     env:
       MUTOS_FUZZ_MINUTES: ${{ github.event.inputs.minutes || '30' }}
+      MUTOS_FUZZ_TARGET: ${{ matrix.target }}
 
     steps:
       - name: Check out
@@ -83,47 +118,49 @@ jobs:
         run: bash ci/fuzz.sh setup
 
       - name: Carry over the corpus and the inputs that failed
+        id: carry
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p fuzz-run/corpora fuzz-run/earlier
-          # Only a run that fuzzed counts: one that the schedule or a hand
-          # started and that was decided, passed or failed.
-          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow fuzz.yml --branch main \
-            --status completed --limit 20 --json conclusion,databaseId,event \
-            --jq '[.[] | select(.event == "schedule" or .event == "workflow_dispatch")
-                       | select(.conclusion == "success" or .conclusion == "failure")][0].databaseId // empty')
-          if [ -z "$last" ]; then
-            echo "No earlier run: the corpus starts from the seed inputs."
-            exit 0
-          fi
-          echo "Carrying over from run $last."
-          gh run download "$last" --repo "$GITHUB_REPOSITORY" --name fuzz-corpora --dir fuzz-run/corpora \
-            || echo "Run $last kept no corpus: the corpus starts from the seed inputs."
-          gh run download "$last" --repo "$GITHUB_REPOSITORY" --name fuzz-crashes --dir fuzz-run/earlier \
-            || echo "Run $last kept no inputs that failed."
+          # Where the runs cannot be told, this ends here, and nothing takes the
+          # place of what they kept.
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow fuzz.yml --branch main \
+            --status completed --limit 20 --json databaseId --jq '.[].databaseId')
+          # Each from the last run that kept it.
+          carry() {  # what it is called, where it goes
+            mkdir -p "$2"
+            for run in $runs; do
+              if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$1" --dir "$2" 2> /dev/null; then
+                echo "$1: $(find "$2" -type f | wc -l) inputs of run $run"
+                return
+              fi
+            done
+            echo "$1: no run has kept any"
+          }
+          carry "corpus-$MUTOS_FUZZ_TARGET" "fuzz-run/corpora/$MUTOS_FUZZ_TARGET"
+          carry "failed-$MUTOS_FUZZ_TARGET" "fuzz-run/earlier/$MUTOS_FUZZ_TARGET"
 
-      - name: Fuzz each target
+      - name: Fuzz the target
         run: |
-          bash ci/fuzz.sh "$((MUTOS_FUZZ_MINUTES * 60))" fuzz-run/corpora fuzz-run/crashes fuzz-run/earlier
+          bash ci/fuzz.sh "$((MUTOS_FUZZ_MINUTES * 60))" fuzz-run/corpora fuzz-run/crashes fuzz-run/earlier "$MUTOS_FUZZ_TARGET"
 
       # What a run found is kept whatever became of the job, its own time limit
-      # included: a job that the limit stops counts as cancelled, and that is
-      # the very run whose corpus and failing inputs are worth having.
+      # included, but for one that ended before it had what was kept earlier:
+      # that is still the last then.
       - name: Keep the corpus
-        if: ${{ always() }}
+        if: ${{ always() && steps.carry.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-corpora
-          path: fuzz-run/corpora/
+          name: corpus-${{ matrix.target }}
+          path: fuzz-run/corpora/${{ matrix.target }}/
           if-no-files-found: ignore
           retention-days: 30
 
       - name: Keep the inputs that failed
-        if: ${{ always() }}
+        if: ${{ always() && steps.carry.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crashes
-          path: fuzz-run/crashes/
+          name: failed-${{ matrix.target }}
+          path: fuzz-run/crashes/${{ matrix.target }}/
           if-no-files-found: ignore
           retention-days: 90

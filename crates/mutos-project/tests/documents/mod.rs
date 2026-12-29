@@ -18,14 +18,14 @@ use std::fmt::Write as _;
 use mutos_edit::{Edit, History, Project, Step};
 use mutos_graph::{Digest, Table};
 use mutos_hash::sha512;
-use mutos_project::{Deed, Document, File, Manifest, Unread, Written};
+use mutos_project::{Deed, Document, File, Heard, Manifest, Unread, Written};
 
 #[path = "../properties/mod.rs"]
 pub mod files;
 
 use files::edits::graphs::kinds::TestKinds;
-use files::edits::is_same;
 pub use files::edits::{self, Hand};
+use files::edits::{by_looks, is_same};
 
 /// The paths of the song's files, in the order in which `files::SONG` has them, behind that of its manifest.
 const PATHS: [&str; 10] = [
@@ -247,11 +247,16 @@ pub fn follow(document: &mut Document, hand: &mut Hand<'_>) -> Counts {
             }
         };
         let Some(told) = told else { continue };
-        let deed = copy.hear(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+        let heard = Heard::read(&told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
         if document.project.check(&TestKinds).is_ok() {
-            assert_eq!(format!("{:?}", Some(edits_of(&deed))), edits, "{told}");
+            assert_eq!(
+                by_looks(&format!("{:?}", Some(edits_of(&heard.deed)))),
+                by_looks(&edits),
+                "{told}"
+            );
         }
-        deed.follow(&mut copy, &mut its)
+        heard
+            .follow(&mut copy, &mut its)
             .unwrap_or_else(|refused| panic!("{refused:?} of\n{told}"));
         let (own, other) = (document.write(), copy.write());
         assert!(own.is_ok() && own == other, "the files differ after\n{told}");
@@ -275,13 +280,17 @@ pub fn follow(document: &mut Document, hand: &mut Hand<'_>) -> Counts {
     counts
 }
 
-/// Lines that may tell of something that is done, or not. A project that follows them comes back from its files.
+/// Lines that may tell of something that is done, or not. A project that follows them comes back from its files, and one that
+/// does not is as it was.
 pub fn hear(document: &mut Document, told: &str) -> bool {
-    let Ok(deed) = document.hear(told) else {
+    let Ok(heard) = Heard::read(told) else {
         return false;
     };
-    let is_done = deed.follow(document, &mut History::default()).is_ok();
-    let Written { manifest, texts, .. } = document.write().expect("memory for small files");
+    let before = document.write().expect("memory for small files");
+    let is_done = heard.follow(document, &mut History::default()).is_ok();
+    let after = document.write().expect("memory for small files");
+    assert!(is_done || after == before, "something is left of\n{told}");
+    let Written { manifest, texts, .. } = after;
     let notices = Document::read(manifest, texts).expect("a project").notices.len();
     comes_back(document, notices);
     is_done

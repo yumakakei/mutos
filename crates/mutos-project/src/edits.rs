@@ -21,11 +21,11 @@
 //! -note #13
 //! ```
 
-use std::collections::TryReserveError;
+use std::collections::{HashSet, TryReserveError};
 use std::fmt::{self, Write as _};
 
 use mutos_edit::{Changes, Edit, Frame, History, Refused, Scope, Step};
-use mutos_graph::{Constant, Definition, Id, Name, Network, Node, Sink, Space, Table};
+use mutos_graph::{Constant, Definition, Id, Name, Network, Node, Sink, Table};
 use mutos_timeline::{Beats, ChannelControl, Clip, Content, Lane, Layer, Role, Seconds};
 
 use crate::canvas::{self, CanvasFile};
@@ -33,13 +33,13 @@ use crate::document::{Beside, Document};
 use crate::graph::{self, Ends, GraphFile, sink};
 use crate::guides::{self, GuidesFile};
 use crate::kept::{Kept, Read, attributes, once};
-use crate::lane::{self, Holder, LaneFile, settle_clips};
+use crate::lane::{self, Holder, LaneFile};
 use crate::manifest;
 use crate::meta::{self, MetaFile};
 use crate::music::{Driven, beats, controller, seconds, told};
 use crate::scales::{self, ScalesFile, named};
 use crate::settings::{self, SettingsFile};
-use crate::values::{Kind, Named, digest, name, slot};
+use crate::values::{Named, digest, name, slot};
 use crate::words::{Fault, Numbering, Page, Quoted, Words, Wrong, id, text, whole};
 
 /// Something that is done to a project.
@@ -53,20 +53,103 @@ pub enum Deed {
     Redone(Vec<Edit>),
 }
 
-impl Deed {
+/// Something that is done to a project, as lines tell of it.
+#[derive(Debug, PartialEq)]
+pub struct Heard {
+    /// What is done.
+    pub deed: Deed,
+    /// What the lines have that this version does not know, and the lanes of which they tell all.
+    beside: Beside,
+    whole: HashSet<Id>,
+}
+
+impl Heard {
+    /// What such lines tell as [`Document::told`] gives.
+    ///
+    /// # Errors
+    ///
+    /// Where the lines are not just those that would tell of it: each deed has one form.
+    pub fn read(all: &str) -> Result<Self, Wrong> {
+        let at = |line: usize| move |what: Fault| Wrong { line, what };
+        let is_whole = all.ends_with('\n');
+        let whole = all.split_once('\n').filter(|_| is_whole);
+        let (first, mut rest) = whole.ok_or(at(all.lines().count().max(1))(Fault::End))?;
+        let mut words = Words::new(first);
+        let deed = match words.next().map_err(at(1))? {
+            "made" => made(words),
+            "undone" => words.end().map(|()| Deed::Undone(Vec::new())),
+            "redone" => words.end().map(|()| Deed::Redone(Vec::new())),
+            _ => Err(Fault::Word),
+        };
+        let mut heard = Self {
+            deed: deed.map_err(at(1))?,
+            beside: Beside::default(),
+            whole: HashSet::new(),
+        };
+        let nothing = Kept::default();
+        let mut line = 2;
+        while !rest.is_empty() {
+            let (own, later) = rest.split_at(end_of_edit(rest));
+            let at = at(line);
+            let (edit, beside) = Lines::new(own).and_then(Lines::edit).map_err(at)?;
+            let mut again = Teller::new(&beside, &nothing, Page::bare());
+            again.edit(&edit).map_err(|error| at(error.into()))?;
+            let again = again.page.finish();
+            if again != own {
+                let is_same = |(own, again): &(&str, &str)| own == again;
+                let same = own.lines().zip(again.lines()).take_while(is_same).count();
+                return Err(Wrong {
+                    line: line + same,
+                    what: Fault::Word,
+                });
+            }
+            // Something may have such a number that this version does not know, and what is new gets one behind it.
+            if beside.numbers().any(|id| id.next().is_none()) {
+                return Err(at(Fault::Number));
+            }
+            heard.add(edit, beside).map_err(|error| at(error.into()))?;
+            line += own.lines().count();
+            rest = later;
+        }
+        Ok(heard)
+    }
+
+    /// Takes the next edit in, and what this version does not know of what that puts in, in the place of what it did not know of
+    /// the same before. Of a lane that is put in as a whole, nothing else is left.
+    fn add(&mut self, edit: Edit, beside: Beside) -> Result<(), TryReserveError> {
+        let mut whole = HashSet::new();
+        if matches!(edit, Edit::Lanes(_)) {
+            whole.try_reserve(beside.lanes.len())?;
+            whole.extend(beside.lanes.entries().iter().map(|(id, _)| *id));
+        }
+        self.beside.make_room(&beside)?;
+        self.beside.join(beside, &whole);
+        self.whole.try_reserve(whole.len())?;
+        self.whole.extend(whole);
+        let (Deed::Made(Step { edits, .. }) | Deed::Undone(edits) | Deed::Redone(edits)) = &mut self.deed;
+        push(edits, edit)
+    }
+
     /// Does it to a project, as it has been done to another copy of it, or before the project was lost. It is not looked at what
-    /// is wrong then: it was so there.
+    /// is wrong then: it was so there. What the lines have that this version does not know, is kept from here on with that to
+    /// which it belongs.
     ///
     /// # Errors
     ///
     /// Where the project is another one, so that an edit cannot be made, or there is no memory for it. Then nothing is done.
     pub fn follow(self, document: &mut Document, history: &mut History) -> Result<Scope, Refused> {
+        let Self { deed, beside, whole } = self;
+        document.kept.make_room(&beside)?;
         let project = &mut document.project;
-        match self {
-            Self::Made(step) => history.follow(project, step),
-            Self::Undone(edits) => history.undo_by(project, edits),
-            Self::Redone(edits) => history.redo_by(project, edits),
-        }
+        let scope = match deed {
+            Deed::Made(step) => history.follow(project, step),
+            Deed::Undone(edits) => history.undo_by(project, edits),
+            Deed::Redone(edits) => history.redo_by(project, edits),
+        }?;
+        // Nothing else is to get a number that a thing may have which this version does not know. There is one behind each.
+        _ = document.pass(beside.numbers().max());
+        document.kept.join(beside, &whole);
+        Ok(scope)
     }
 }
 
@@ -113,80 +196,10 @@ impl Document {
         edits.try_for_each(|edit| teller.edit(edit))?;
         Ok(teller.page.finish())
     }
-
-    /// What such lines tell, for this project as it is before that is done. What they have that this version does not know, is
-    /// kept from here on with that to which it belongs.
-    ///
-    /// # Errors
-    ///
-    /// Where the lines are not just those that would tell of it: each deed has one form.
-    pub fn hear(&mut self, all: &str) -> Result<Deed, Wrong> {
-        let at = |line: usize| move |what: Fault| Wrong { line, what };
-        let is_whole = all.ends_with('\n');
-        let whole = all.split_once('\n').filter(|_| is_whole);
-        let (first, mut rest) = whole.ok_or(at(all.lines().count().max(1))(Fault::End))?;
-        let mut words = Words::new(first);
-        let how = words.next().map_err(at(1))?;
-        let nothing = Kept::default();
-        let mut line = 2;
-        let mut edits = Vec::new();
-        while !rest.is_empty() {
-            let (own, later) = rest.split_at(end_of_edit(rest));
-            let at = at(line);
-            let space = |lane| self.space_of(&edits, lane);
-            let (edit, beside) = Lines::new(own).and_then(|lines| lines.edit(space)).map_err(at)?;
-            let mut again = Teller::new(&beside, &nothing, Page::bare());
-            again.edit(&edit).map_err(|error| at(error.into()))?;
-            let again = again.page.finish();
-            if again != own {
-                let is_same = |(own, again): &(&str, &str)| own == again;
-                let same = own.lines().zip(again.lines()).take_while(is_same).count();
-                return Err(Wrong {
-                    line: line + same,
-                    what: Fault::Word,
-                });
-            }
-            // Nothing else is to get a number that a thing may have which this version does not know.
-            let unknown = beside.numbers().max();
-            self.pass(unknown).map_err(|_| at(Fault::Number))?;
-            let joined = match &edit {
-                Edit::Lanes(_) => self.kept.join_lanes(beside),
-                _ => self.kept.join(beside),
-            };
-            joined.map_err(|error| at(error.into()))?;
-            edits.try_reserve(1).map_err(|error| at(error.into()))?;
-            edits.push(edit);
-            line += own.lines().count();
-            rest = later;
-        }
-        let deed = match how {
-            "made" => made(words, edits),
-            "undone" => words.end().map(|()| Deed::Undone(edits)),
-            "redone" => words.end().map(|()| Deed::Redone(edits)),
-            _ => Err(Fault::Word),
-        };
-        deed.map_err(at(1))
-    }
-
-    /// The space of the values of a lane, as some edits leave it that are still to be made.
-    fn space_of(&self, edits: &[Edit], id: Id) -> Option<Space> {
-        let made = edits.iter().rev().find_map(|edit| match edit {
-            Edit::Lanes(lanes) => lanes
-                .entries()
-                .iter()
-                .find(|(own, _)| *own == id)
-                .map(|(_, lane)| lane.as_ref()),
-            _ => None,
-        });
-        match &made.unwrap_or_else(|| self.project.timeline.lanes.get(&id))?.content {
-            Content::Control(control) => Some(control.space.clone()),
-            _ => None,
-        }
-    }
 }
 
-fn made(mut words: Words<'_>, edits: Vec<Edit>) -> Result<Deed, Fault> {
-    let (name, mut movement) = (words.read(text)?, None);
+fn made(mut words: Words<'_>) -> Result<Deed, Fault> {
+    let (name, mut movement, edits) = (words.read(text)?, None, Vec::new());
     let unknown = attributes(words, |attribute, value| match attribute {
         "movement" => once(&mut movement, whole(value)?),
         _ => Ok(false),
@@ -614,15 +627,15 @@ impl<'a> Lines<'a> {
         read(&page.finish()).map(|read| read.file).map_err(|wrong| wrong.what)
     }
 
-    /// The edit, and what this version does not know of what it puts in. The space of a lane's values tells what values mean.
-    fn edit(self, space: impl Fn(Id) -> Option<Space>) -> Result<(Edit, Beside), Fault> {
+    /// The edit, and what this version does not know of what it puts in.
+    fn edit(self) -> Result<(Edit, Beside), Fault> {
         match self.table {
             "nodes" | "node-rows" | "settings" | "edges" => self.of_network(),
             "definitions" | "inputs" | "outputs" | "parameters" => self.of_definitions(),
-            "lane-name" | "lane-by" | "layers" | "layer-choices" | "marks" | "points" => self.of_lane(space),
+            "lane-name" | "lane-by" | "layers" | "layer-choices" | "marks" | "points" => self.of_lane(),
             "notes" | "controls" | "control-points" => self.of_layer(),
-            "clips" | "frame" | "takes" | "take-choices" | "clip-controls" | "clip-points" => self.of_clips(space),
-            "lanes" => self.lanes(space),
+            "clips" | "frame" | "takes" | "take-choices" | "clip-controls" | "clip-points" => self.of_clips(),
+            "lanes" => self.lanes(),
             _ => self.of_others(),
         }
     }
@@ -717,7 +730,7 @@ impl<'a> Lines<'a> {
         Ok((lane.ok_or(Fault::Word)?, kept))
     }
 
-    fn of_lane(self, space: impl Fn(Id) -> Option<Space>) -> Result<(Edit, Beside), Fault> {
+    fn of_lane(self) -> Result<(Edit, Beside), Fault> {
         let mut words = self.words;
         let own = words.read(id)?;
         words.end()?;
@@ -726,11 +739,8 @@ impl<'a> Lines<'a> {
         }
         let (lane, kept) = match self.table {
             "layers" | "layer-choices" => self.in_lane(format_args!("lane #{own} notes\n")),
-            "points" => {
-                // Without the lane, the points come nowhere.
-                let space = space(own).unwrap_or(Space::Switch);
-                self.in_lane(format_args!("lane #{own} control {}\n", Kind(&space)))
-            }
+            // Of which space its values are, tells nothing here.
+            "points" => self.in_lane(format_args!("lane #{own} control level\n")),
             _ => self.in_lane(format_args!("lane #{own} marks\n")),
         }?;
         let edit = match (self.table, lane.content) {
@@ -806,7 +816,7 @@ impl<'a> Lines<'a> {
         Ok((edit, Beside::of_lane(own, kept)?))
     }
 
-    fn of_clips(self, space: impl Fn(Id) -> Option<Space>) -> Result<(Edit, Beside), Fault> {
+    fn of_clips(self) -> Result<(Edit, Beside), Fault> {
         let mut words = self.words;
         let own = words.read(id)?;
         let clip = if self.table == "clips" {
@@ -824,14 +834,13 @@ impl<'a> Lines<'a> {
         }
         words.end()?;
         let before = format_args!("lane #{own} audio mono\n");
-        let (mut lane, kept) = match (&holder, clip) {
+        let (lane, kept) = match (&holder, clip) {
             (Some(holder), Some(clip)) => self.in_lane(format_args!("{before}clip #{clip} beat 0 to=1\n{holder}\n")),
             (_, Some(clip)) if self.table != "frame" => {
                 self.in_lane(format_args!("{before}clip #{clip} beat 0 to=1\n"))
             }
             _ => self.in_lane(before),
         }?;
-        settle_clips(&mut lane, space);
         let Content::Audio(mut audio) = lane.content else {
             return Err(Fault::Word);
         };
@@ -877,16 +886,14 @@ impl<'a> Lines<'a> {
     }
 
     /// Whole lanes, each by its file.
-    fn lanes(self, space: impl Fn(Id) -> Option<Space>) -> Result<(Edit, Beside), Fault> {
+    fn lanes(self) -> Result<(Edit, Beside), Fault> {
         self.words.end()?;
         let (mut lanes, mut beside) = (Table::EMPTY, Beside::default());
         for (id, file) in &self.put {
             let Some(id) = *id else { continue };
             let read = LaneFile::read_as(file.as_str(), &mut numbers(), Some(id));
             let LaneFile { lane, kept, .. } = read.map_err(|wrong| wrong.what)?.file;
-            let mut lane = lane.ok_or(Fault::Word)?;
-            settle_clips(&mut lane, &space);
-            if lanes.insert(id, lane)?.is_some() {
+            if lanes.insert(id, lane.ok_or(Fault::Word)?)?.is_some() {
                 return Err(Fault::Twice);
             }
             beside.lanes.insert(id, kept)?;

@@ -140,7 +140,7 @@ const PART: Space = Space::Linear(Unit::One);
 /// lie from 0 to 1 as well.
 fn part_fault(point: &ControlPoint) -> Option<ControlFault> {
     let is_part = |number: f64| (0.0..=1.0).contains(&number);
-    let beyond = || (!point.numbers().all(is_part)).then_some(ControlFault::Range);
+    let beyond = || (!point.settled(&PART).numbers().all(is_part)).then_some(ControlFault::Range);
     point.fault(&PART).or_else(beyond)
 }
 

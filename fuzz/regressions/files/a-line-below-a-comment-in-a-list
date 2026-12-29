@@ -1,0 +1,11 @@
+mutos graph 1
+
+node #1 filter
+  set taps numbers:2
+    numbers 0.0 0.5 x-a=1
+    //ter 1
+      numbers 3
+    numbers 1.0 0.5
+  set curve curve:
+    point 0.0 0.0 curt curve curve:
+    point 0.0 0.urt c"1.0

@@ -143,8 +143,56 @@ fn runs_back(handles: [Handle; 2]) -> bool {
     }
 }
 
+/// A value as what it is meant for in a space: a whole number as the nearest binary64 where that has numbers of any size, and
+/// what is written as a word as what the space has by that word.
+pub fn meant(space: &Space, value: &Value) -> Value {
+    let word = match value {
+        Value::Switch(true) => "on",
+        Value::Switch(false) => "off",
+        Value::Number(number) if number.get() == f64::INFINITY => "inf",
+        Value::Choice(name) => name.as_str(),
+        _ => "",
+    };
+    let meant = match (space, value) {
+        (Space::Linear(_) | Space::Logarithmic(_) | Space::Decibels | Space::Angle, Value::Whole(whole)) => {
+            let nearest = whole.to_string().parse().ok().and_then(Real::new);
+            nearest.map(Value::Number)
+        }
+        (Space::Switch, _) => ["off", "on"]
+            .iter()
+            .position(|own| *own == word)
+            .map(|on| Value::Switch(on == 1)),
+        (Space::Choice(choices), _) => {
+            let own = choices.iter().find(|choice| choice.as_str() == word);
+            own.map(|choice| Value::Choice(choice.clone()))
+        }
+        _ => None,
+    };
+    meant.unwrap_or_else(|| value.clone())
+}
+
+fn meant_point(space: &Space, point: &ControlPoint) -> ControlPoint {
+    let to = |to: &Value| meant(space, to);
+    let way = match &point.way {
+        Way::Hold => Way::Hold,
+        Way::Straight { to: end } => Way::Straight { to: to(end) },
+        Way::Around { to: end } => Way::Around { to: to(end) },
+        Way::Curve { handles, to: end } => Way::Curve {
+            handles: *handles,
+            to: to(end),
+        },
+        Way::Swell { handles, to: end } => Way::Swell {
+            handles: *handles,
+            to: to(end),
+        },
+    };
+    let value = meant(space, &point.value);
+    ControlPoint { value, way }
+}
+
 /// The faults that a point has, in no order; none where that cannot be told, as a direction is all but opposite to another.
 pub fn faults(space: &Space, point: &ControlPoint) -> Option<Vec<ControlFault>> {
+    let point = &meant_point(space, point);
     let mut faults = Vec::new();
     let mut values = vec![point.value.clone()];
     let is_number = matches!(
@@ -216,7 +264,8 @@ pub fn faults(space: &Space, point: &ControlPoint) -> Option<Vec<ControlFault>> 
 }
 
 /// Whether all numbers of a point, those of its handles among them, lie from 0 to 1.
-pub fn is_share(point: &ControlPoint) -> bool {
+pub fn is_share(space: &Space, point: &ControlPoint) -> bool {
+    let point = &meant_point(space, point);
     let lies = |number: f64| (0.0..=1.0).contains(&number);
     let is_one = |value: &Value| !matches!(value, Value::Number(number) if !lies(number.get()));
     let way = match &point.way {
@@ -292,6 +341,7 @@ pub fn parts([from, at, next]: [Rational; 3]) -> [DoubleDouble; 2] {
 /// and are left ([`parts`]) is what comes of the definition, to within what the crate promises.
 pub fn is_between(space: &Space, point: &ControlPoint, parts: [DoubleDouble; 2], got: &Value) {
     let [part, left] = parts;
+    let point = &meant_point(space, point);
     match (&point.value, &point.way, got) {
         (value, Way::Hold, got) => assert_eq!(value, got),
         (Value::Number(from), Way::Straight { to: Value::Number(to) }, Value::Number(got)) => {

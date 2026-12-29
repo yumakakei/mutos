@@ -96,10 +96,23 @@ impl Input<'_> {
         ])
     }
 
-    /// A value, of the space but for a few.
+    /// A value, of the space but for a few. Some are told as something else that is meant for it, or could be.
     fn of(&mut self, space: &Space) -> Value {
-        let other = self.byte() == 255;
+        let how = self.byte();
+        let other = how == 255;
         match space {
+            Space::Linear(_) | Space::Logarithmic(_) | Space::Decibels | Space::Angle if (236..255).contains(&how) => {
+                Value::Whole(match how % 4 {
+                    0 => i64::from_le_bytes(self.take()),
+                    _ => i64::from(i8::from_le_bytes(self.take())),
+                })
+            }
+            Space::Switch if (236..255).contains(&how) => Value::Choice(self.one(&["on", "off", "low"].map(name))),
+            Space::Choice(_) if (236..255).contains(&how) => self.one(&[
+                Value::Switch(true),
+                Value::Switch(false),
+                Value::Number(Real::new(f64::INFINITY).expect("a number")),
+            ]),
             Space::Logarithmic(_) if !other => {
                 let size = Real::finite(self.real().get().abs()).filter(|size| *size > Real::ZERO);
                 Value::Number(size.unwrap_or(Real::new(1.0).expect("a number")))
@@ -843,7 +856,7 @@ fn controls(input: &mut Input<'_>) {
                 assert!(space.holds(&got), "{got:?} at {at:?} of {points:?}");
                 values::is_between(&space, point, values::parts([from.0, at.0, next.0]), &got);
             }
-            _ => assert_eq!(got, point.value),
+            _ => assert_eq!(got, values::meant(&space, &point.value)),
         }
     };
     for _ in 0..4 {
@@ -1201,7 +1214,7 @@ impl Plain {
     fn points<T: Copy + Into<Rational>>(&mut self, holder: &Holder, points: &Points<T>, space: &Space, of_midi: bool) {
         for (at, point) in points.0.entries() {
             let mut faults = values::faults(space, point);
-            if let Some(faults) = faults.as_mut().filter(|_| of_midi && !values::is_share(point)) {
+            if let Some(faults) = faults.as_mut().filter(|_| of_midi && !values::is_share(space, point)) {
                 faults.push(ControlFault::Range);
             }
             let place = (holder.clone(), (*at).into());
@@ -1221,7 +1234,8 @@ impl Plain {
         for (id, steps) in timeline.steps.entries() {
             self.when(steps.values.is_empty(), Problem::Steps(*id, RowFault::Empty));
             for (at, value) in steps.values.iter().enumerate() {
-                self.when(!steps.space.holds(value), Problem::Steps(*id, RowFault::Number(at)));
+                let is_one = steps.space.holds(&values::meant(&steps.space, value));
+                self.when(!is_one, Problem::Steps(*id, RowFault::Number(at)));
             }
         }
         for (id, row) in timeline.rows.entries() {

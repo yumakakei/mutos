@@ -9,13 +9,12 @@
 //! A project with all that its files hold (docs/DESIGN.md §11.2): what edits change, and beside it what this version of MUTOS
 //! does not know, which stays where it stands however often the project is read and written.
 
-use std::collections::TryReserveError;
+use std::collections::{HashSet, TryReserveError};
 use std::fmt::{self, Write as _};
 
 use mutos_edit::{Project, Refused};
-use mutos_graph::{Digest, Id, Kind, Space, Table};
+use mutos_graph::{Digest, Id, Kind, Table};
 use mutos_hash::sha512;
-use mutos_timeline::Content;
 
 use crate::canvas::{self, CanvasFile};
 use crate::folder::state_path;
@@ -79,28 +78,42 @@ impl Beside {
         files.into_iter().chain(lanes).flat_map(Kept::numbers)
     }
 
-    /// Takes what is not known of some things in, in the place of what was not known of them before.
-    pub(crate) fn join(&mut self, other: Self) -> Result<(), TryReserveError> {
-        self.manifest.join(other.manifest)?;
-        self.graph.join(other.graph)?;
-        self.scales.join(other.scales)?;
-        self.canvas.join(other.canvas)?;
-        self.settings.join(other.settings)?;
-        self.meta.join(other.meta)?;
-        self.guides.join(other.guides)?;
-        for (id, kept) in other.lanes.into_entries() {
-            match self.lanes.get_mut(&id) {
-                Some(own) => own.join(kept)?,
-                None => _ = self.lanes.insert(id, kept)?,
+    /// Makes room for all that [`Self::join`] takes in, which needs no more of it then.
+    pub(crate) fn make_room(&mut self, other: &Self) -> Result<(), TryReserveError> {
+        self.manifest.make_room(&other.manifest)?;
+        self.graph.make_room(&other.graph)?;
+        self.scales.make_room(&other.scales)?;
+        self.canvas.make_room(&other.canvas)?;
+        self.settings.make_room(&other.settings)?;
+        self.meta.make_room(&other.meta)?;
+        self.guides.make_room(&other.guides)?;
+        for (id, kept) in other.lanes.entries() {
+            if self.lanes.get(id).is_none() {
+                self.lanes.insert(*id, Kept::default())?;
             }
+            let own = self.lanes.get_mut(id);
+            own.map_or(Ok(()), |own| own.make_room(kept))?;
         }
         Ok(())
     }
 
-    /// The same of whole lanes: of each, what is not known of all its file.
-    pub(crate) fn join_lanes(&mut self, other: Self) -> Result<(), TryReserveError> {
-        let mut lanes = other.lanes.into_entries().into_iter();
-        lanes.try_for_each(|(id, kept)| self.lanes.insert(id, kept).map(|_| ()))
+    /// Takes what is not known of some things in, in the place of what was not known of them before: of these lanes, all that
+    /// was not. There is room for it already.
+    pub(crate) fn join(&mut self, other: Self, whole: &HashSet<Id>) {
+        self.manifest.join(other.manifest);
+        self.graph.join(other.graph);
+        self.scales.join(other.scales);
+        self.canvas.join(other.canvas);
+        self.settings.join(other.settings);
+        self.meta.join(other.meta);
+        self.guides.join(other.guides);
+        for (id, kept) in other.lanes.into_entries() {
+            match self.lanes.get_mut(&id) {
+                Some(own) if whole.contains(&id) => *own = kept,
+                Some(own) => own.join(kept),
+                None => {}
+            }
+        }
     }
 }
 
@@ -310,7 +323,6 @@ impl Document {
                 Unread::Wrong(reading.wrong)
             });
         }
-        document.settle()?;
         // Whatever has a number, or may have one that this version cannot tell, has it before the next one that is given.
         document.project.next = next;
         document.project.pass_numbers().map_err(|refused| match refused {
@@ -388,21 +400,6 @@ impl Document {
             // The graph and the order of the lanes have been read before all lanes.
             let is_told = self.has_lane(file);
             self.others.insert(file.copied()?, Other { held, is_told })?;
-        }
-        Ok(())
-    }
-
-    /// Takes the values that clips have for lanes as those of the spaces of these.
-    fn settle(&mut self) -> Result<(), TryReserveError> {
-        let lanes = &mut self.project.timeline.lanes;
-        let mut spaces: Table<Id, Space> = Table::EMPTY;
-        for (id, lane) in lanes.entries() {
-            if let Content::Control(control) = &lane.content {
-                spaces.insert(*id, control.space.clone())?;
-            }
-        }
-        for (_, lane) in lanes.entries_mut() {
-            lane::settle_clips(lane, |id| spaces.get(&id).cloned());
         }
         Ok(())
     }

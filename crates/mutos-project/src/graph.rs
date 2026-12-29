@@ -186,14 +186,20 @@ impl Place {
         Ok(self.definitions.push(id, line, definition)?)
     }
 
-    /// The attributes of a thing with a number: its name, and what is not known.
-    fn thing(&mut self, level: usize, at: At<'_>, id: Id, words: Words<'_>) -> Result<(), Stop> {
+    /// The attributes of a thing of a kind with a number: its name, and what is not known.
+    fn thing(
+        &mut self,
+        level: usize,
+        at: At<'_>,
+        (kind, id): (&'static str, Id),
+        words: Words<'_>,
+    ) -> Result<(), Stop> {
         let mut called = None;
         let unknown = attributes(words, |name, value| match name {
             "name" => once(&mut called, text(value)?),
             _ => Ok(false),
         })?;
-        self.keeper.thing(level, at, id, unknown)?;
+        self.keeper.thing(level, at, (kind, id), unknown)?;
         // A thing whose name has nothing in it has none.
         if let Some(called) = called.filter(|name| !name.is_empty()) {
             self.names.push(id, at.0, called)?;
@@ -209,7 +215,7 @@ impl Place {
             "subgraph" => Kind::Subgraph(words.read(crate::words::id)?),
             built_in => Kind::BuiltIn(name(built_in)?),
         };
-        self.thing(self.around().map_or(0, |_| 1), at, id, words)?;
+        self.thing(self.around().map_or(0, |_| 1), at, ("node", id), words)?;
         let (rows, settings) = (Vec::new(), Gathered::default());
         let parts = NodeParts { kind, rows, settings };
         self.node = Some(Open { id, line: at.0, parts });
@@ -221,7 +227,7 @@ impl Place {
             return Err(Fault::Place.into());
         }
         let id = self.numbers.read(&mut words)?;
-        self.thing(self.around().map_or(1, |_| 2), at, id, words)?;
+        self.thing(self.around().map_or(1, |_| 2), at, ("row", id), words)?;
         let rows = &mut self.node.as_mut().ok_or(Fault::Place)?.parts.rows;
         rows.try_reserve(1)?;
         rows.push(id);
@@ -231,7 +237,7 @@ impl Place {
     fn a_definition(&mut self, at: At<'_>, mut words: Words<'_>) -> Result<(), Stop> {
         self.end_network()?;
         let id = words.read(id)?;
-        self.thing(0, at, id, words)?;
+        self.thing(0, at, ("definition", id), words)?;
         let parts = DefinitionParts::default();
         self.definition = Some(Open { id, line: at.0, parts });
         self.is_between = false;
@@ -308,7 +314,7 @@ impl Place {
             (Output::Audio(_) | Output::Notes, Some(_)) => return Err(Fault::Surplus.into()),
             (Output::Control(space), default) => Some(Entrance::Control {
                 space: space.clone(),
-                default: space.settle(value(default.ok_or(Fault::Missing)?)?),
+                default: value(default.ok_or(Fault::Missing)?)?,
             }),
         };
         let told = format_args!("{kind} {name}");
@@ -349,10 +355,6 @@ impl Place {
         let definition = self.definition.as_mut().ok_or(Fault::Place)?;
         let told = format_args!("parameter {name}");
         self.keeper.told(1, at, (Some(definition.id), told), unknown)?;
-        let default = match (default, &domain) {
-            (Constant::Value(value), Domain::Values(space)) => Constant::Value(space.settle(value)),
-            (default, _) => default,
-        };
         let parameter = Parameter { domain, default };
         Ok(definition.parts.parameters.push(name, at.0, parameter)?)
     }
@@ -452,6 +454,9 @@ impl GraphFile {
                 network: std::mem::take(&mut place.uppermost),
                 definitions: place.definitions.take()?,
             };
+            if graph.network == Network::default() && graph.definitions != Table::EMPTY {
+                place.keeper.lead()?;
+            }
             let (names, keeper) = (place.names.take()?, std::mem::take(&mut place.keeper));
             Ok(keeper.finish(|kept| Self { graph, names, kept })?)
         };
@@ -484,22 +489,22 @@ impl Writer<'_> {
         self.network(&mut page, None, &graph.network)?;
         self.kept.within(&mut page, 0, None, "")?;
         for (id, definition) in graph.definitions.entries() {
-            page.write_str("\n")?;
+            page.part()?;
             self.definition(&mut page, *id, definition)?;
         }
         Ok(page.finish())
     }
 
-    /// The end of the line of a thing with a number.
-    fn thing(&self, page: &mut Page, id: Id) -> fmt::Result {
+    /// The end of the line of a thing of a kind with a number.
+    fn thing(&self, page: &mut Page, kind: &str, id: Id) -> fmt::Result {
         named(page, self.names.get(&id).map_or("", String::as_str))?;
-        self.kept.end(page, Some(id), "")
+        self.kept.end(page, Some(id), kind)
     }
 
     pub(crate) fn definition(&self, page: &mut Page, id: Id, definition: &Definition) -> fmt::Result {
         self.kept.before(page, 0, id)?;
         write!(page, "definition #{id}")?;
-        self.thing(page, id)?;
+        self.thing(page, "definition", id)?;
         for (name, input) in definition.inputs.entries() {
             self.input(page, id, name, input)?;
         }
@@ -510,7 +515,7 @@ impl Writer<'_> {
             self.parameter(page, id, name, parameter)?;
         }
         self.network(page, Some(id), &definition.network)?;
-        self.kept.within(page, 1, Some(id), "")
+        self.kept.within(page, 1, Some(id), "definition")
     }
 
     /// An input port of a definition.
@@ -568,21 +573,21 @@ impl Writer<'_> {
             Kind::Lane => page.write_str("lane"),
             Kind::Subgraph(definition) => write!(page, "subgraph #{definition}"),
         }?;
-        self.thing(page, id)?;
+        self.thing(page, "node", id)?;
         for row in &node.rows {
             self.row(page, depth + 1, *row)?;
         }
         for (slot, setting) in node.settings.entries() {
             self.setting(page, depth + 1, id, slot, setting)?;
         }
-        self.kept.within(page, depth + 1, Some(id), "")
+        self.kept.within(page, depth + 1, Some(id), "node")
     }
 
     pub(crate) fn row(&self, page: &mut Page, depth: usize, id: Id) -> fmt::Result {
         self.kept.before(page, depth, id)?;
         write!(page, "{:1$}row #{id}", "", 2 * depth)?;
-        self.thing(page, id)?;
-        self.kept.within(page, depth + 1, Some(id), "")
+        self.thing(page, "row", id)?;
+        self.kept.within(page, depth + 1, Some(id), "row")
     }
 
     pub(crate) fn setting(

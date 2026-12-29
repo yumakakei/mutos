@@ -9,6 +9,7 @@
 //! What a file has beside what this version of MUTOS knows (docs/DESIGN.md §11.2): lines and attributes of a later version, of
 //! scripts and of users, and comments. They stay where they are, however often the file is read and written.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt::{self, Write as _};
 use std::hash::Hash;
@@ -17,8 +18,10 @@ use mutos_graph::Id;
 
 use crate::words::{Fault, Page, Words, id, written};
 
-/// Where a line stands: in the file itself or in the thing of a number, and there in which line without one, as that begins.
-type Place = (Option<Id>, String);
+/// In what a line stands: in the file itself or in the thing of a number, and there in which line, as that begins. The line of
+/// the thing itself is told by its kind, for what may stand in one of a kind may stand in no other of that number: a node may
+/// go, and a definition get its number, where someone else tells of it.
+type Place = (Option<Id>, Cow<'static, str>);
 
 /// A line that is not known, and all lines that stand further in below it, each with how much further.
 type Block = Vec<(usize, String)>;
@@ -73,7 +76,16 @@ fn owned(line: &str) -> Result<String, Fault> {
 }
 
 fn copied((within, told): &Place) -> Result<Place, Fault> {
-    Ok((*within, owned(told)?))
+    let told = match told {
+        Cow::Borrowed(told) => Cow::Borrowed(*told),
+        Cow::Owned(told) => Cow::Owned(owned(told)?),
+    };
+    Ok((*within, told))
+}
+
+/// The same, by what the line tells.
+fn place(within: Option<Id>, told: impl fmt::Display) -> Result<Place, fmt::Error> {
+    Ok((within, Cow::Owned(written(told)?)))
 }
 
 /// A line below which none has come yet.
@@ -140,6 +152,8 @@ pub(crate) fn once<T>(place: &mut Option<T>, value: T) -> Result<bool, Fault> {
 #[derive(Debug, Default)]
 pub(crate) struct Keeper {
     kept: Kept,
+    /// Of which sort the file is, where there are several of its form.
+    sort: &'static str,
     notices: Vec<Notice>,
     /// Comments of which it is not known yet before what they stand: how far in, and where.
     comments: Vec<(usize, Place, String)>,
@@ -149,39 +163,73 @@ pub(crate) struct Keeper {
     seen: HashSet<Id>,
     /// The known lines in which the next one may stand, from the outermost on, each with how far in it stands.
     open: Vec<(usize, Place)>,
-    /// The line that is not known whose parts may still come: how far in it stands, and where it is kept.
-    block: Option<(usize, Place)>,
+    /// The line that is not known whose parts may still come: how far in it stands, and where it is kept, as which of those
+    /// there.
+    block: Option<(usize, Place, usize)>,
 }
 
 impl Keeper {
+    /// Tells of which sort the file is. What has come before that in the file itself is that of one of this sort.
+    pub(crate) fn is_of(&mut self, sort: &'static str) -> Result<(), Fault> {
+        let old = self.whole();
+        self.sort = sort;
+        if let Some(blocks) = self.kept.blocks.remove(&old) {
+            self.kept.blocks.try_reserve(1)?;
+            self.kept.blocks.insert(self.whole(), blocks);
+        }
+        for (_, place, _) in &mut self.comments {
+            // Nothing else is open yet in which they could stand.
+            place.1 = Cow::Borrowed(sort);
+        }
+        Ok(())
+    }
+
+    /// The file itself.
+    const fn whole(&self) -> Place {
+        (None, Cow::Borrowed(self.sort))
+    }
+
     /// Where a line that is not known stands, so far in: in the innermost line that is open and stands less far in.
     fn place(&self, indent: usize) -> Result<Place, Fault> {
         let around = self.open.iter().rev().find(|(own, _)| *own < indent);
-        around.map_or_else(|| Ok(Place::default()), |(_, place)| copied(place))
+        around.map_or_else(|| Ok(self.whole()), |(_, place)| copied(place))
     }
 
-    /// Takes a line that is part of one that is not known.
+    /// Takes a line that is part of one that is not known, with the comments that have come before it. These end nothing, however
+    /// far out they stand, so that they are parts of it as well.
     pub(crate) fn goes_on(&mut self, words: Words<'_>) -> Result<bool, Fault> {
-        let Some((indent, place)) = &self.block else {
+        let Some((indent, place, at)) = &self.block else {
             return Ok(false);
         };
+        let indent = *indent;
         if words.line().is_empty() {
+            self.settle()?;
             return Ok(true);
         }
-        if words.indent() <= *indent {
-            self.block = None;
+        if words.indent() <= indent {
+            if !words.line().starts_with("//") {
+                self.block = None;
+            }
             return Ok(false);
         }
-        let blocks = self.kept.blocks.get_mut(place).ok_or(Fault::Place)?;
-        let block = blocks.last_mut().ok_or(Fault::Place)?;
-        block.try_reserve(1)?;
+        let blocks = self.kept.blocks.get_mut(place);
+        let block = blocks.and_then(|blocks| blocks.get_mut(*at)).ok_or(Fault::Place)?;
+        block.try_reserve(self.comments.len() + 1)?;
+        let comments = self.comments.drain(..);
+        block.extend(comments.map(|(own, _, text)| (own.saturating_sub(indent).max(1), text)));
         block.push((words.indent() - indent, owned(words.line())?));
         Ok(true)
     }
 
+    /// Ends the line that is not known whose parts may still come: what comes next is none, however far in it stands.
+    pub(crate) fn close(&mut self) {
+        self.block = None;
+    }
+
     fn begin(&mut self, indent: usize, place: Place, line: &str) -> Result<(), Fault> {
         let block = alone(owned(line)?)?;
-        self.block = Some((indent, copied(&place)?));
+        let at = self.kept.blocks.get(&place).map_or(0, Vec::len);
+        self.block = Some((indent, copied(&place)?, at));
         add(&mut self.kept.blocks, place, block)
     }
 
@@ -195,6 +243,7 @@ impl Keeper {
             self.comments.push((words.indent(), place, owned(text)?));
             return Ok(());
         }
+        self.close();
         self.settle()?;
         let is_vital = text.starts_with('!');
         if why.is_some() || is_vital || !text.starts_with("x-") {
@@ -204,7 +253,7 @@ impl Keeper {
         let place = match wrong {
             Some((_, level)) => {
                 let around = level.checked_sub(1).and_then(|level| self.open.get(level));
-                around.map_or_else(|| Ok(Place::default()), |(_, place)| copied(place))
+                around.map_or_else(|| Ok(self.whole()), |(_, place)| copied(place))
             }
             None => self.place(words.indent()),
         }?;
@@ -237,13 +286,13 @@ impl Keeper {
         Ok(())
     }
 
-    /// Opens a thing, in so many others, whose line stands so far in: gives it the comments that have come, if they stand as
-    /// far in as it does, and keeps the attributes that are not known.
+    /// Opens a thing of a kind, in so many others, whose line stands so far in: gives it the comments that have come, if they
+    /// stand as far in as it does, and keeps the attributes that are not known.
     pub(crate) fn thing(
         &mut self,
         level: usize,
         (line, words): (usize, Words<'_>),
-        id: Id,
+        (kind, id): (&'static str, Id),
         unknown: Unknown,
     ) -> Result<(), Fault> {
         self.has_begun = true;
@@ -259,8 +308,8 @@ impl Keeper {
                 add(&mut self.kept.blocks, place, alone(text)?)?;
             }
         }
-        self.enter(level, indent, (Some(id), String::new()))?;
-        self.attributes(line, (Some(id), String::new()), unknown)
+        self.enter(level, indent, (Some(id), Cow::Borrowed(kind)))?;
+        self.attributes(line, (Some(id), Cow::Borrowed(kind)), unknown)
     }
 
     /// The same of a line without a number, in the thing of one or in the file itself.
@@ -272,7 +321,7 @@ impl Keeper {
         unknown: Unknown,
     ) -> Result<(), Fault> {
         self.settle()?;
-        let place = (within, written(told)?);
+        let place = place(within, told)?;
         self.enter(level, words.indent(), copied(&place)?)?;
         self.attributes(line, place, unknown)
     }
@@ -282,8 +331,8 @@ impl Keeper {
         let (within, told) = self
             .open
             .last()
-            .map_or((None, ""), |(_, (within, told))| (*within, told.as_str()));
-        let place = (within, written(format_args!("{told} {part}"))?);
+            .map_or((None, ""), |(_, (within, told))| (*within, &**told));
+        let place = place(within, format_args!("{told} {part}"))?;
         self.attributes(line, place, unknown)
     }
 
@@ -338,6 +387,24 @@ impl Keeper {
         Ok(())
     }
 
+    /// The comments that are kept alone in the file itself stand before all else, if the file is written with nothing else
+    /// before them: what comes after them there begins with an empty line.
+    pub(crate) fn lead(&mut self) -> Result<(), Fault> {
+        self.settle()?;
+        let whole = self.whole();
+        let Some(blocks) = self.kept.blocks.get(&whole) else {
+            return Ok(());
+        };
+        let mut lines = blocks.iter().flatten();
+        if lines.all(|(_, line)| line.starts_with("//")) {
+            self.kept.head.try_reserve(blocks.iter().map(Vec::len).sum())?;
+            let blocks = self.kept.blocks.remove(&whole);
+            let lines = blocks.into_iter().flatten().flatten();
+            self.kept.head.extend(lines.map(|(_, line)| line));
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish<T>(mut self, file: impl FnOnce(Kept) -> T) -> Result<Read<T>, Fault> {
         self.settle()?;
         Ok(Read {
@@ -355,8 +422,15 @@ impl Kept {
         lines.filter_map(|(_, line)| id(line.split_whitespace().nth(1)?).ok())
     }
 
-    /// Takes what is kept of other lines in, in the place of what was kept of the same ones.
-    pub(crate) fn join(&mut self, other: Self) -> Result<(), TryReserveError> {
+    /// Makes room for all that [`Self::join`] takes in, which needs no more of it then.
+    pub(crate) fn make_room(&mut self, other: &Self) -> Result<(), TryReserveError> {
+        self.before.try_reserve(other.before.len())?;
+        self.blocks.try_reserve(other.blocks.len())?;
+        self.attributes.try_reserve(other.attributes.len())
+    }
+
+    /// Takes what is kept of other lines in, in the place of what was kept of the same ones. There is room for it already.
+    pub(crate) fn join(&mut self, other: Self) {
         // Comments before all else belong to no thing.
         let Self {
             before,
@@ -364,13 +438,9 @@ impl Kept {
             attributes,
             ..
         } = other;
-        self.before.try_reserve(before.len())?;
         self.before.extend(before);
-        self.blocks.try_reserve(blocks.len())?;
         self.blocks.extend(blocks);
-        self.attributes.try_reserve(attributes.len())?;
         self.attributes.extend(attributes);
-        Ok(())
     }
 
     /// Whether anything is kept of a line.
@@ -378,7 +448,7 @@ impl Kept {
         if self.blocks.is_empty() && self.attributes.is_empty() {
             return Ok(false);
         }
-        let place = (within, written(told)?);
+        let place = place(within, told)?;
         Ok(self.blocks.contains_key(&place) || self.attributes.contains_key(&place))
     }
 
@@ -387,7 +457,7 @@ impl Kept {
         if self.blocks.is_empty() {
             return Ok(String::new());
         }
-        let blocks = self.blocks.remove(&(None, written(told)?));
+        let blocks = self.blocks.remove(&place(None, told)?);
         let mut text = Page::bare();
         for (further, line) in blocks.iter().flatten().flatten() {
             writeln!(text, "{:1$}{line}", "", *further)?;
@@ -403,7 +473,7 @@ impl Kept {
     /// Writes the comments before all else.
     pub(crate) fn head(&self, page: &mut Page) -> fmt::Result {
         Self::put(page, 0, Some(&self.head))?;
-        page.write_str(if self.head.is_empty() { "" } else { "\n" })
+        page.part()
     }
 
     /// Writes the comments before the line of a thing.
@@ -422,7 +492,7 @@ impl Kept {
         if self.blocks.is_empty() {
             return Ok(());
         }
-        let blocks = self.blocks.get(&(within, written(told)?));
+        let blocks = self.blocks.get(&place(within, told)?);
         for (further, line) in blocks.into_iter().flatten().flatten() {
             writeln!(page, "{:1$}{line}", "", 2 * depth + further)?;
         }
@@ -432,7 +502,7 @@ impl Kept {
     /// Writes the attributes that end a line, and ends it.
     pub(crate) fn end(&self, page: &mut Page, within: Option<Id>, told: impl fmt::Display) -> fmt::Result {
         if !self.attributes.is_empty()
-            && let Some(attributes) = self.attributes.get(&(within, written(told)?))
+            && let Some(attributes) = self.attributes.get(&place(within, told)?)
         {
             write!(page, " {attributes}")?;
         }

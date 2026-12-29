@@ -361,20 +361,27 @@ fn all_files_that_are_wrong_are_told_at_once() {
     );
 }
 
-/// Someone has written a whole number where the lane has frequencies.
+/// Someone has written a whole number where the lane has frequencies, which another file tells. It is right there, and stays so.
 #[test]
-fn the_values_of_a_clip_are_of_the_space_of_the_lane_that_they_drive() {
+fn a_whole_number_among_the_values_of_a_clip_stands_for_one_of_its_lane() {
+    let path = "timelines/1/lanes/3.txt";
     let own = files::SONG[9];
     let at = own.find("values #2").expect("values for the lane 2");
     let (before, values) = own.split_at(at);
     let by_hand = format!("{before}{}", values.replacen(".0", "", 1));
+    let wrong = format!("{before}{}", values.replacen("2000.0", "-2000", 1));
+    for (lane, is_right) in [(own, true), (&by_hand, true), (&wrong, false)] {
+        let (manifest, texts) = song_with(&[(path, lane.as_bytes())]).sealed().expect("a manifest");
+        let document = Document::read(manifest, texts).expect("a project").document;
+        assert_eq!(document.project.timeline.check().is_ok(), is_right, "{lane}");
+        let texts = document.write().expect("memory").texts;
+        let mut written = texts.entries().iter().filter(|(file, _)| file.to_string() == path);
+        let written = written
+            .next()
+            .map(|(_, text)| String::from_utf8_lossy(text).into_owned());
+        assert_eq!(written.as_deref(), Some(lane));
+    }
     assert_ne!(by_hand, own);
-    let of = |lane: &str| {
-        let parts = song_with(&[("timelines/1/lanes/3.txt", lane.as_bytes())]);
-        let (manifest, texts) = parts.sealed().expect("a manifest");
-        Document::read(manifest, texts).expect("a project").document
-    };
-    assert_eq!(of(&by_hand), of(own));
 }
 
 #[test]

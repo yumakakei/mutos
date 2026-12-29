@@ -383,7 +383,7 @@ impl Timeline {
         for (id, steps) in self.steps.entries() {
             let empty = steps.values.is_empty().then_some(RowFault::Empty);
             let values = steps.values.iter().enumerate();
-            let wrong = values.filter(|(_, value)| !steps.space.holds(value));
+            let wrong = values.filter(|(_, value)| !steps.space.admits(value));
             let faults = empty.into_iter().chain(wrong.map(|(at, _)| RowFault::Number(at)));
             found.add(faults.map(|fault| Problem::Steps(*id, fault)))?;
         }

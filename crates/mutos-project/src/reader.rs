@@ -39,11 +39,14 @@ pub(crate) struct Filling<T> {
     line: usize,
     /// The line itself and all that stands below it, each with how far in: where one cannot be read, all of them are kept.
     all: Vec<(usize, String)>,
-    /// Those of these that are not known, by their numbers and their places in the list, and whether one is no part of the
-    /// one before it.
+    /// Those of these that are not known, and comments, by their numbers and their places in the list, and whether one is a part
+    /// of the one before it.
     strange: Vec<(usize, usize, bool)>,
-    /// How far in the last of these stands: what stands further in is a part of it, whatever its kind.
+    /// How far in the last that is not known stands: what stands further in is a part of it, whatever its kind.
     inner: Option<usize>,
+    /// Comments behind all of these that stand no further in than the thing, each by its number and with how far in, and the
+    /// empty lines behind the first of them. They stand among these if one more comes, and else before what comes next.
+    after: Vec<(usize, Option<(usize, String)>)>,
     /// What of its own attributes is not known, and of those of the lines that tell its parts, each with that part.
     unknown: Unknown,
     of_parts: Vec<(usize, String, Unknown)>,
@@ -51,14 +54,25 @@ pub(crate) struct Filling<T> {
     fault: Option<Fault>,
 }
 
+fn copied(words: Words<'_>) -> Result<(usize, String), Fault> {
+    let mut line = String::new();
+    line.try_reserve_exact(words.line().len())?;
+    line.push_str(words.line());
+    Ok((words.indent(), line))
+}
+
 impl<T> Filling<T> {
     fn keep(&mut self, words: Words<'_>) -> Result<(), Fault> {
-        let mut line = String::new();
-        line.try_reserve_exact(words.line().len())?;
-        line.push_str(words.line());
         self.all.try_reserve(1)?;
-        self.all.push((words.indent(), line));
+        self.all.push(copied(words)?);
         Ok(())
+    }
+
+    /// Keeps a line that is not known, or a comment.
+    fn keep_strange(&mut self, line: usize, words: Words<'_>, is_part: bool) -> Result<(), Fault> {
+        self.strange.try_reserve(1)?;
+        self.strange.push((line, self.all.len(), is_part));
+        self.keep(words)
     }
 
     /// The beginning of a thing, by its line.
@@ -68,13 +82,15 @@ impl<T> Filling<T> {
         parts: Parts,
         unknown: Unknown,
     ) -> Result<Self, Fault> {
-        let (all, strange, inner, of_parts, fault) = (Vec::new(), Vec::new(), None, Vec::new(), None);
+        let (all, strange, inner, after) = (Vec::new(), Vec::new(), None, Vec::new());
+        let (of_parts, fault) = (Vec::new(), None);
         let mut filling = Self {
             target,
             line,
             all,
             strange,
             inner,
+            after,
             unknown,
             of_parts,
             parts,
@@ -85,18 +101,26 @@ impl<T> Filling<T> {
     }
 
     /// Takes a line, if it belongs to the thing: one of the kind that it needs, or one of none of the file's kinds that stands
-    /// further in.
+    /// further in. A comment ends neither it nor a line in it that is not known, wherever it stands, and has no parts.
     fn take(&mut self, line: usize, kind: &str, words: Words<'_>, kinds: &[&str]) -> Result<bool, Fault> {
         if kind.is_empty() {
+            if !self.after.is_empty() {
+                self.after.try_reserve(1)?;
+                self.after.push((line, None));
+            }
             return Ok(true);
         }
         if self.inner.is_some_and(|inner| words.indent() > inner) {
-            self.strange.try_reserve(1)?;
-            self.strange.push((line, self.all.len(), false));
-            self.keep(words)?;
+            self.go_on()?;
+            self.keep_strange(line, words, true)?;
             return Ok(true);
         }
-        self.inner = None;
+        let is_comment = kind.starts_with("//");
+        if is_comment && words.indent() <= self.all[0].0 {
+            self.after.try_reserve(1)?;
+            self.after.push((line, Some(copied(words)?)));
+            return Ok(true);
+        }
         let own = match self.parts {
             Parts::Numbers(..) => "numbers",
             Parts::Curve(_) => "point",
@@ -106,18 +130,32 @@ impl<T> Filling<T> {
         if kind != own && (is_known || words.indent() <= self.all[0].0) {
             return Ok(false);
         }
+        self.go_on()?;
+        if is_comment {
+            self.keep_strange(line, words, false)?;
+            return Ok(true);
+        }
+        self.inner = (kind != own).then(|| words.indent());
         if kind == own {
             // One that is wrong makes the whole so, which is told when it ends.
             if let Err(fault) = self.part(line, words) {
                 self.fault = self.fault.or(Some(fault));
             }
+            self.keep(words)?;
         } else {
-            self.inner = Some(words.indent());
-            self.strange.try_reserve(1)?;
-            self.strange.push((line, self.all.len(), true));
+            self.keep_strange(line, words, false)?;
         }
-        self.keep(words)?;
         Ok(true)
+    }
+
+    /// Takes the comments that have come among the lines of the thing, as another one of these comes.
+    fn go_on(&mut self) -> Result<(), Fault> {
+        for (line, comment) in std::mem::take(&mut self.after) {
+            if let Some((indent, text)) = comment {
+                self.keep_strange(line, Words::new(&text).at(indent), false)?;
+            }
+        }
+        Ok(())
     }
 
     fn part(&mut self, line: usize, mut words: Words<'_>) -> Result<(), Fault> {
@@ -258,14 +296,29 @@ pub(crate) trait Reader: Sized {
             line,
             all,
             strange,
+            after,
             unknown,
             of_parts,
             parts,
             fault,
             ..
         } = filling;
-        let whole = match fault.map_or_else(|| Filling::<Self::Target>::whole(parts), Err) {
-            Ok(whole) => whole,
+        match fault.map_or_else(|| Filling::<Self::Target>::whole(parts), Err) {
+            Ok(whole) => {
+                let (indent, own) = &all[0];
+                self.filled((line, Words::new(own).at(*indent)), target, whole, unknown)?;
+                for (line, part, unknown) in of_parts {
+                    self.keeper().part(line, &part, unknown)?;
+                }
+                for (line, at, is_part) in strange {
+                    let (own, text) = &all[at];
+                    let words = Words::new(text).at((*own).max(*indent + 1));
+                    if !is_part || !self.keeper().goes_on(words)? {
+                        self.keeper().line(line, words, None)?;
+                    }
+                }
+                self.keeper().close();
+            }
             Err(Fault::Memory) => return Err(Fault::Memory.into()),
             Err(fault) => {
                 let kind = all[0].1.split(BLANKS).next().unwrap_or_default();
@@ -274,19 +327,13 @@ pub(crate) trait Reader: Sized {
                     line,
                     what: Fault::Place,
                 }))?;
-                return Ok(self.keeper().lines(line, (fault, level), all)?);
+                self.keeper().lines(line, (fault, level), all)?;
             }
-        };
-        let (indent, own) = &all[0];
-        self.filled((line, Words::new(own).at(*indent)), target, whole, unknown)?;
-        for (line, part, unknown) in of_parts {
-            self.keeper().part(line, &part, unknown)?;
         }
-        for (line, at, begins) in strange {
-            let (indent, text) = &all[at];
-            let words = Words::new(text).at((*indent).max(all[0].0 + 1));
-            if begins || !self.keeper().goes_on(words)? {
-                self.keeper().line(line, words, None)?;
+        for (line, comment) in after {
+            match comment {
+                Some((indent, text)) => self.keeper().line(line, Words::new(&text).at(indent), None)?,
+                None => self.keeper().blank()?,
             }
         }
         Ok(())

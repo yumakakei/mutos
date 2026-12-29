@@ -60,7 +60,7 @@ impl Reader for Place {
         if kind == "place" {
             let (id, place) = (words.read(id)?, [words.read(real)?, words.read(real)?]);
             let unknown = attributes(words, |_, _| Ok(false))?;
-            self.keeper.thing(0, at, id, unknown)?;
+            self.keeper.thing(0, at, ("place", id), unknown)?;
             return Ok(self.places.push(id, line, place)?);
         }
         let mut lanes = Vec::new();
@@ -134,6 +134,6 @@ impl Writer<'_> {
     pub(crate) fn place(&self, page: &mut Page, id: Id, [right, down]: [Real; 2]) -> fmt::Result {
         self.kept.before(page, 0, id)?;
         write!(page, "place #{id} {} {}", Decimal(right.get()), Decimal(down.get()))?;
-        self.kept.whole(page, 0, Some(id), "")
+        self.kept.whole(page, 0, Some(id), "place")
     }
 }

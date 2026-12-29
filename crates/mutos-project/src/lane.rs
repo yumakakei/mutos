@@ -20,7 +20,7 @@ use mutos_timeline::{
 use crate::kept::{Keeper, Kept, Notice, Read, Unknown, attributes, once};
 use crate::music::{
     Driven, DrivenNote, Faded, Lasting, Listed, Point, Pressed, Sounding, beats, controller, fade, list,
-    note_controller, pad, pitch, point, seconds, settle, span, told,
+    note_controller, pad, pitch, point, seconds, span, told,
 };
 use crate::reader::{self, Filling, Reader, Whole};
 use crate::scales::named;
@@ -109,6 +109,18 @@ enum Sort {
     Control(Space),
     Audio(Layout),
     Marks,
+}
+
+impl Sort {
+    /// The word for it.
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Notes => "notes",
+            Self::Control(_) => "control",
+            Self::Audio(_) => "audio",
+            Self::Marks => "marks",
+        }
+    }
 }
 
 /// A thing whose lines are being read: its number, its line, itself, and what has come of it.
@@ -322,7 +334,8 @@ impl Place {
             }
             read => read?,
         };
-        self.keeper.thing(0, at, id, unknown)?;
+        self.keeper.is_of(head.sort.name())?;
+        self.keeper.thing(0, at, ("lane", id), unknown)?;
         if matches!(head.sort, Sort::Control(_)) {
             self.holder = Some((Holder::Lane, at.0));
         }
@@ -355,7 +368,7 @@ impl Place {
             return Err(Fault::Place.into());
         }
         let id = self.numbers.read(&mut words)?;
-        self.keeper.thing(0, at, id, none(words)?)?;
+        self.keeper.thing(0, at, ("layer", id), none(words)?)?;
         self.layer = Some(Open {
             id,
             line: at.0,
@@ -388,7 +401,7 @@ impl Place {
             "rows" => once(&mut rows, list(value, member)?),
             _ => Ok(false),
         })?;
-        self.keeper.thing(1, at, id, unknown)?;
+        self.keeper.thing(1, at, ("note", id), unknown)?;
         let played = (late.is_some() || held.is_some()).then(|| Played {
             late: late.unwrap_or(Span::Beats(Beats::ZERO)),
             length: held,
@@ -460,7 +473,7 @@ impl Place {
             return Err(Fault::Place.into());
         };
         let place = words.read(fraction)?;
-        let mut point = point(&mut words)?;
+        let point = point(&mut words)?;
         let unknown = none(words)?;
         let within = match holder {
             Holder::Lane => None,
@@ -468,14 +481,6 @@ impl Place {
             Holder::Channel(_) => self.layer.as_ref().map(|open| open.id),
             Holder::Level | Holder::Clip(_) => self.clip.as_ref().map(|open| open.id),
         };
-        match (holder, self.head.as_ref().map(|head| &head.sort)) {
-            (Holder::Lane, Some(Sort::Control(space))) => settle(&mut point, space),
-            (Holder::Note(controller, _), _) => settle(&mut point, controller.space()),
-            (Holder::Channel(control), _) => settle(&mut point, control.controller.space()),
-            (Holder::Level, _) => settle(&mut point, &Space::Decibels),
-            // The space is that of the lane, in a file of its own: `LaneFile::settle` looks there.
-            _ => {}
-        }
         let line = format_args!("{holder} point {}", told(place));
         self.keeper.told(holder.level(), at, (within, line), unknown)?;
         if holder.is_in_seconds() {
@@ -546,7 +551,7 @@ impl Place {
             fade_out: fade_out.unwrap_or(Fade::NONE),
             controls: Table::EMPTY,
         };
-        self.keeper.thing(0, at, id, unknown)?;
+        self.keeper.thing(0, at, ("clip", id), unknown)?;
         self.clip = Some(Open {
             id,
             line: at.0,
@@ -575,7 +580,7 @@ impl Place {
             at: own,
             length,
         };
-        self.keeper.thing(1, at, id, unknown)?;
+        self.keeper.thing(1, at, ("take", id), unknown)?;
         Ok(clip.parts.takes.push(id, at.0, take)?)
     }
 
@@ -623,7 +628,7 @@ impl Place {
                 Ok(note.parts.marks.push(name, at.0, constant)?)
             }
             Target::Mark(id, mark) => {
-                self.keeper.thing(0, at, id, unknown)?;
+                self.keeper.thing(0, at, ("mark", id), unknown)?;
                 let says = constant;
                 Ok(self.marks.push(id, at.0, Mark { says, ..mark })?)
             }
@@ -766,13 +771,6 @@ impl LaneFile {
         Ok(Read { file, notices })
     }
 
-    /// Takes the values of clips as those of the spaces that the lanes have for which they are.
-    pub fn settle(&mut self, space: impl Fn(Id) -> Option<Space>) {
-        if let Some(lane) = &mut self.lane {
-            settle_clips(lane, space);
-        }
-    }
-
     /// Writes the file: of the same contents always the same bytes.
     ///
     /// # Errors
@@ -790,21 +788,6 @@ impl LaneFile {
     }
 }
 
-/// Takes the values of the clips of a lane as those of the spaces that the lanes have for which they are.
-pub(crate) fn settle_clips(lane: &mut Lane, space: impl Fn(Id) -> Option<Space>) {
-    let Content::Audio(audio) = &mut lane.content else {
-        return;
-    };
-    for (_, clip) in audio.clips.entries_mut() {
-        for (lane, points) in clip.controls.entries_mut() {
-            let Some(space) = space(*lane) else {
-                continue;
-            };
-            points.0.entries_mut().for_each(|(_, point)| settle(point, &space));
-        }
-    }
-}
-
 /// How the things of a lane are written: with what this version does not know of them.
 pub(crate) struct Writer<'a> {
     pub(crate) kept: &'a Kept,
@@ -815,17 +798,22 @@ impl Writer<'_> {
         let mut page = Page::new("lane")?;
         self.kept.head(&mut page)?;
         self.kept.before(&mut page, 0, id)?;
-        write!(page, "lane #{id} ")?;
+        let sort = match &lane.content {
+            Content::Notes(_) => "notes",
+            Content::Control(_) => "control",
+            Content::Audio(_) => "audio",
+            Content::Marks(_) => "marks",
+        };
+        write!(page, "lane #{id} {sort}")?;
         match &lane.content {
-            Content::Notes(_) => page.write_str("notes"),
-            Content::Control(control) => write!(page, "control {}", Kind(&control.space)),
-            Content::Audio(audio) => write!(page, "audio {}", Channels(&audio.layout)),
-            Content::Marks(_) => page.write_str("marks"),
+            Content::Control(control) => write!(page, " {}", Kind(&control.space)),
+            Content::Audio(audio) => write!(page, " {}", Channels(&audio.layout)),
+            _ => Ok(()),
         }?;
         named(&mut page, &lane.name)?;
         let icon = |icon: &Name| write!(page, " icon={icon}");
         lane.icon.as_ref().map_or(Ok(()), icon)?;
-        self.kept.whole(&mut page, 0, Some(id), "")?;
+        self.kept.whole(&mut page, 0, Some(id), "lane")?;
         for (role, guide) in lane.goes_by.entries() {
             self.by(&mut page, role, *guide)?;
         }
@@ -850,7 +838,7 @@ impl Writer<'_> {
                 }
             }
         }
-        self.kept.within(&mut page, 0, None, "")?;
+        self.kept.within(&mut page, 0, None, sort)?;
         Ok(page.finish())
     }
 
@@ -906,14 +894,14 @@ impl Writer<'_> {
     pub(crate) fn layer(&self, page: &mut Page, id: Id, layer: &Layer) -> fmt::Result {
         self.kept.before(page, 0, id)?;
         write!(page, "layer #{id}")?;
-        self.kept.end(page, Some(id), "")?;
+        self.kept.end(page, Some(id), "layer")?;
         for (id, note) in layer.notes.entries() {
             self.note(page, *id, note)?;
         }
         for (control, points) in layer.controls.entries() {
             self.control(page, id, &Holder::Channel(control.clone()), points)?;
         }
-        self.kept.within(page, 1, Some(id), "")
+        self.kept.within(page, 1, Some(id), "layer")
     }
 
     /// The layer that is heard from a beat on.
@@ -951,7 +939,7 @@ impl Writer<'_> {
                 write!(page, "{}{}", if at == 0 { "" } else { "," }, Placed(*member))?;
             }
         }
-        self.kept.end(page, Some(id), "")?;
+        self.kept.end(page, Some(id), "note")?;
         for (controller, gesture) in note.controls.entries() {
             let in_seconds = matches!(gesture, Gesture::Seconds(_));
             let holder = Holder::Note(controller.clone(), in_seconds);
@@ -969,7 +957,7 @@ impl Writer<'_> {
             Below(constant, self.kept, Some(id), format_args!("mark {name}")).write(page, 3)?;
             self.kept.within(page, 3, Some(id), format_args!("mark {name}"))?;
         }
-        self.kept.within(page, 2, Some(id), "")
+        self.kept.within(page, 2, Some(id), "note")
     }
 
     pub(crate) fn mark(&self, page: &mut Page, id: Id, mark: &Mark) -> fmt::Result {
@@ -982,9 +970,9 @@ impl Writer<'_> {
             told(*length),
             Fixed(says)
         )?;
-        self.kept.end(page, Some(id), "")?;
-        Below(says, self.kept, Some(id), format_args!("")).write(page, 1)?;
-        self.kept.within(page, 1, Some(id), "")
+        self.kept.end(page, Some(id), "mark")?;
+        Below(says, self.kept, Some(id), format_args!("mark")).write(page, 1)?;
+        self.kept.within(page, 1, Some(id), "mark")
     }
 
     /// The line of a clip.
@@ -1002,7 +990,7 @@ impl Writer<'_> {
                 write!(page, " {name}={}", Faded(fade))?;
             }
         }
-        self.kept.end(page, Some(id), "")
+        self.kept.end(page, Some(id), "clip")
     }
 
     pub(crate) fn clip(&self, page: &mut Page, id: Id, clip: &Clip) -> fmt::Result {
@@ -1020,7 +1008,7 @@ impl Writer<'_> {
         for (lane, points) in clip.controls.entries() {
             self.control(page, id, &Holder::Clip(*lane), points)?;
         }
-        self.kept.within(page, 1, Some(id), "")
+        self.kept.within(page, 1, Some(id), "clip")
     }
 
     pub(crate) fn take(&self, page: &mut Page, id: Id, take: &Take) -> fmt::Result {
@@ -1031,7 +1019,7 @@ impl Writer<'_> {
             write!(page, " from={}", told(take.from))?;
         }
         write!(page, " medium={}", Named(take.medium))?;
-        self.kept.whole(page, 1, Some(id), "")
+        self.kept.whole(page, 1, Some(id), "take")
     }
 
     /// The take of a clip that is heard from one of its seconds on.

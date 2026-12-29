@@ -123,6 +123,7 @@ impl<T: Copy + Ord + Into<Rational>> Points<T> {
         let points = self.0.entries();
         let after = points.partition_point(|(point, _)| *point <= at);
         let (from, point) = points.get(after.saturating_sub(1))?;
+        let point = point.settled(space);
         let next = points.get(after);
         let next = next.filter(|_| *from < at && point.fault(space).is_none());
         Some(next.map_or_else(
@@ -136,6 +137,21 @@ impl<T: Copy + Ord + Into<Rational>> Points<T> {
 }
 
 impl ControlPoint {
+    /// The same with its values as those of the space, wherever they can be meant for some ([`Space::settle`]).
+    #[must_use]
+    pub fn settled(&self, space: &Space) -> Self {
+        let mut settled = self.clone();
+        let to = match &mut settled.way {
+            Way::Hold => None,
+            Way::Straight { to } | Way::Curve { to, .. } | Way::Swell { to, .. } | Way::Around { to } => Some(to),
+        };
+        for value in [Some(&mut settled.value), to].into_iter().flatten() {
+            let told = std::mem::replace(value, Value::Switch(false));
+            *value = space.settle(told);
+        }
+        settled
+    }
+
     /// Its numbers, if it has any: its value, those of the handles, and that to which it leads.
     pub(crate) fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
         let (handles, to) = match &self.way {
@@ -165,7 +181,7 @@ impl ControlPoint {
                 [&self.value, to]
             }
         };
-        if !ends.iter().all(|value| space.holds(value)) {
+        if !ends.iter().all(|value| space.admits(value)) {
             return Some(ControlFault::Value);
         }
         let silent = |value: &Value| matches!(value, Value::Number(level) if level.get().is_infinite());

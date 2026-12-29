@@ -57,12 +57,12 @@ pub(crate) fn check(graph: &Graph, problems: &mut Vec<Problem>) -> Result<(), Tr
             }
         }
         for (name, entrance) in own.map_or(&[][..], |own| own.inputs.entries()) {
-            if matches!(entrance, Entrance::Control { space, default } if !space.holds(default)) {
+            if matches!(entrance, Entrance::Control { space, default } if !space.admits(default)) {
                 add(What::Default(name.clone()))?;
             }
         }
         for (name, parameter) in own.map_or(&[][..], |own| own.parameters.entries()) {
-            if !parameter.domain.holds(&parameter.default) {
+            if !parameter.domain.admits(&parameter.default) {
                 add(What::Default(name.clone()))?;
             }
             if own.is_some_and(|own| own.inputs.get(name).is_some()) {
