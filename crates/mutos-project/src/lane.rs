@@ -12,10 +12,10 @@ use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use mutos_edit::Frame;
-use mutos_graph::{Constant, Digest, Id, Layout, Name, Real, Space, Table};
+use mutos_graph::{Constant, Digest, Id, Layout, Name, Real, Role, Space, Table};
 use mutos_timeline::{
     Audio, Beats, ChannelControl, Choice, Clip, Content, Control, ControlPoint, Fade, Gesture, Lane, Layer, Mark,
-    Member, Note, NoteController, Notes, Played, Points, Position, Rational, Role, Seconds, Span, Take,
+    Member, Note, NoteController, Notes, Played, Points, Position, Rational, Seconds, Span, Take,
 };
 
 use crate::kept::{Keeper, Kept, Notice, Read, Unknown, attributes, once};

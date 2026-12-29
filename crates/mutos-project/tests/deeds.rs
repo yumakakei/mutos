@@ -16,9 +16,9 @@ mod documents;
 use documents::edits::graphs::kinds::TestKinds;
 use documents::{Counts, Hand, Parts, begun, copy_of, examples, files, follow, song};
 use mutos_edit::{Changes, Edit, History, Refused, Step, Work};
-use mutos_graph::{Digest, Id, Name, Sink, Table};
+use mutos_graph::{Digest, Id, Name, Role, Sink, Table};
 use mutos_project::{Deed, Document, Fault, Heard, Manifest, Written};
-use mutos_timeline::{Content, Role};
+use mutos_timeline::Content;
 
 /// SplitMix64, by which the bytes are drawn.
 fn next(state: &mut u64) -> u64 {
@@ -209,7 +209,7 @@ const WITH_MORE: [(&str, &str); 7] = [
     (
         "graph.txt",
         "mutos graph 1\n\n// of a lane\nnode #1 lane x-a=1\n  x-in 1\n// of a node\nnode #2 gain name=\"a\" x-b=2\n  \
-         // of a row\n  row #9 x-c=1\n    x-row 1\n  set level 0.5 x-d=3\n    x-set 1\n  later 1\nedge #1.out #2.in x-e=4\n  \
+         // of a row\n  row #9 x-c=1\n    x-row 1\n  by tempo #7 x-i=1\n    x-by 1\n  set level 0.5 x-d=3\n    x-set 1\n  later 1\nedge #1.out #2.in x-e=4\n  \
          x-edge 1\n\n// of a definition\ndefinition #3 x-f=5\n  input in audio x-g=6\n    x-input 1\n  node #10 gain x-h=1\n  \
          x-definition 1\n",
     ),

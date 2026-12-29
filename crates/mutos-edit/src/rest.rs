@@ -13,7 +13,7 @@ use mutos_graph::{Id, Kinds, Weight};
 use mutos_timeline::Maps;
 
 use crate::numbers::Numbers;
-use crate::project::{Problem, Project, Refused, WithLanes, refused_by};
+use crate::project::{Problem, Project, Refused, refused_by};
 use crate::settings::names;
 
 /// What can be computed of a project.
@@ -23,7 +23,8 @@ pub struct Rest<'a> {
     pub graph: mutos_graph::Rest<'a>,
     /// The maps of the timeline, without those of guides in which something is wrong.
     pub maps: Maps,
-    /// The numbers of the lanes that cannot be heard as they should be, and of the nodes of lanes that are not there, in order.
+    /// The numbers of the lanes that cannot be heard as they should be, of the nodes of lanes that are not there, and of those of
+    /// which nothing tells by which guide they go, in order. A node of a definition is silent at all instances of that.
     pub silent: Vec<Id>,
     /// Why something is left out: what is wrong or unknown, each with what it weighs.
     pub aside: Vec<(Weight, Problem)>,
@@ -75,8 +76,7 @@ impl Project {
             aside.push((self.weight(&problem), problem));
             Ok::<_, Refused>(())
         };
-        let lanes = &self.timeline.lanes;
-        let mut graph = match self.graph.rest(&WithLanes { lanes, others: kinds }) {
+        let mut graph = match self.graph.rest(&self.kinds(kinds)) {
             Err(mutos_graph::Refusal::Memory(_)) => return Err(Refused::Memory),
             Err(mutos_graph::Refusal::Problems(problems)) => Err(problems),
             Ok(rest) => Ok(rest),
@@ -106,8 +106,13 @@ impl Project {
             return Ok(Looked::Nothing(aside));
         };
         let (maps, mut silent) = (heard.maps, heard.silent);
-        silent.try_reserve(unpaired.len())?;
+        let lost = aside.iter().filter_map(|(_, problem)| match problem {
+            Problem::Graph(problem) => problem.what.unguided(),
+            _ => None,
+        });
+        silent.try_reserve(unpaired.len() + lost.clone().count())?;
         silent.extend(unpaired);
+        silent.extend(lost);
         silent.sort_unstable();
         silent.dedup();
         Ok(Looked::Part(Rest {

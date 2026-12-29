@@ -313,7 +313,7 @@ pub fn hear(document: &mut Document, told: &str) -> bool {
 }
 
 /// How the edits of each table are told, on the song, by the names of their kinds.
-const EVERY_TABLE: [(&str, &str); 38] = [
+const EVERY_TABLE: [(&str, &str); 40] = [
     (
         "Nodes",
         "nodes\n-node #10\n+node #64 mixer\n+  row #65\n+  set level#65 -3.0\n",
@@ -324,6 +324,11 @@ const EVERY_TABLE: [(&str, &str); 38] = [
         "Settings",
         "settings #8\n+  set level -3.0\n-set level#9\n+  set shape curve:\n+    point 0.0 1.0\n",
     ),
+    (
+        "NodeGoesBy",
+        "node-by #6\n+  by tempo #52\n-by metre\n+  by tuning none\n",
+    ),
+    ("NodeGoesBy", "node-by #41 of=#40\n+    by tempo @order\n"),
     ("Edges", "edges\n+edge #1.out #6.in\n-edge #7.in#8\n"),
     ("Edges", "edges of=#40\n+  edge #40.in #41.in\n-edge #40.out\n"),
     (

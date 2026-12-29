@@ -12,8 +12,8 @@
 use std::cmp::{max, min};
 use std::collections::TryReserveError;
 
-use mutos_graph::{Constant, Digest, Id, Network, Setting, Sink, Table};
-use mutos_timeline::{Beats, Clip, Content, ControlPoint, Lane, Note, Points, Position, Role, Seconds};
+use mutos_graph::{Constant, Digest, Id, Network, Role, Setting, Sink, Slot, Table};
+use mutos_timeline::{Beats, Clip, Content, ControlPoint, Guide, Lane, Note, Points, Position, Seconds};
 
 use crate::edit::{Changes, Edit};
 use crate::project::Project;
@@ -44,9 +44,17 @@ pub enum Scope {
 /// Parts of a project.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parts {
-    /// The nodes whose inputs, parameters or edges are others, and the definitions of which that holds. What comes after them
-    /// is concerned too, and is not told here.
+    /// The nodes that are others, by their kind, their rows, the guides by which they go or the edges into them, and the definitions
+    /// of which that holds. What comes after them is concerned too, and is not told here.
     pub nodes: Table<Id, ()>,
+    /// What else nodes are set to, by the parameter or the input. Another value of an input of a control changes nothing but that,
+    /// whereas another structural parameter may change the ports of the node, its memory and its delay.
+    pub settings: Table<(Id, Slot), ()>,
+    /// The guides that are others, or that tell of a scale that is another one. The nodes that go by them are concerned, which the
+    /// graph tells ([`mutos_graph::Expansion::guide`]).
+    pub guides: Table<Id, ()>,
+    /// For what those lanes and nodes go by another guide of which nothing else tells it.
+    pub roles: Table<Role, ()>,
     /// The parts of lanes that are others. None stands for a whole lane.
     pub lanes: Table<Id, Option<Extent>>,
 }
@@ -144,6 +152,11 @@ impl Scope {
     }
 }
 
+/// Whether anything in a lane sounds otherwise by another guide for a role.
+const fn is_heard(role: &Role) -> bool {
+    matches!(role, Role::Tempo | Role::Tuning)
+}
+
 impl Parts {
     fn node(&mut self, id: Id) -> Result<(), TryReserveError> {
         self.nodes.insert(id, ()).map(|_| ())
@@ -171,6 +184,42 @@ impl Parts {
             .try_for_each(|(id, _)| self.whole(*id))
     }
 
+    /// Joins what an edit of guides concerns, or of which one lanes and nodes go by, or of scales, of which guides tell.
+    fn guided(&mut self, project: &Project, edit: &Edit) -> Result<(), TryReserveError> {
+        let timeline = &project.timeline;
+        match edit {
+            Edit::Guides(guides) => {
+                let mut all = guides.entries().iter();
+                all.try_for_each(|(id, _)| self.guides.insert(*id, ()).map(|_| ()))?;
+                self.by(project, |lane| {
+                    let own = [Role::Tempo, Role::Tuning].map(|role| timeline.guide(Some(lane), &role));
+                    own.iter()
+                        .flatten()
+                        .any(|own| guides.entries().iter().any(|(id, _)| id == own))
+                })
+            }
+            Edit::GoesBy(guides) => {
+                let roles = || guides.entries().iter().map(|(role, _)| role);
+                roles().try_for_each(|role| self.roles.insert(role.clone(), ()).map(|_| ()))?;
+                self.by(project, |lane| {
+                    roles().any(|role| is_heard(role) && lane.goes_by.get(role).is_none())
+                })
+            }
+            // The scale of a tuning tells how high its notes sound.
+            Edit::Scales(scales) => {
+                let is_one = |guide: &Guide| scales.entries().iter().any(|(id, _)| guide.tells_of(*id));
+                let guides = timeline.guides.entries().iter();
+                let mut guides = guides.filter(|(_, guide)| is_one(guide));
+                guides.try_for_each(|(id, _)| self.guides.insert(*id, ()).map(|_| ()))?;
+                self.by(project, |lane| {
+                    let guide = timeline.guide(Some(lane), &Role::Tuning);
+                    guide.and_then(|id| timeline.guides.get(&id)).is_some_and(is_one)
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Joins what an edit concerns, as the project stands.
     fn add(&mut self, project: &Project, edit: &Edit) -> Result<(), TryReserveError> {
         let timeline = &project.timeline;
@@ -183,11 +232,10 @@ impl Parts {
             Some(Content::Audio(audio)) => audio.clips.get(id),
             _ => None,
         };
-        let is_heard = |role: &Role| matches!(role, Role::Tempo | Role::Tuning);
         match edit {
             Edit::Nodes(_, nodes) => nodes.entries().iter().try_for_each(|(id, _)| self.node(*id)),
             Edit::NodeRows(_, id, _)
-            | Edit::Settings(_, id, _)
+            | Edit::NodeGoesBy(_, id, _)
             | Edit::Inputs(id, _)
             | Edit::Outputs(id, _)
             | Edit::Parameters(id, _) => self.node(*id),
@@ -199,22 +247,11 @@ impl Parts {
                 let mut definitions = definitions.entries().iter();
                 definitions.try_for_each(|(id, _)| self.node(*id))
             }
-            Edit::Guides(guides) => self.by(project, |lane| {
-                let own = [Role::Tempo, Role::Tuning].map(|role| timeline.guide(Some(lane), &role));
-                own.iter()
-                    .flatten()
-                    .any(|own| guides.entries().iter().any(|(id, _)| id == own))
-            }),
-            Edit::GoesBy(guides) => self.by(project, |lane| {
-                let mut roles = guides.entries().iter().map(|(role, _)| role);
-                roles.any(|role| is_heard(role) && lane.goes_by.get(role).is_none())
-            }),
-            // The scale of a tuning tells how high its notes sound.
-            Edit::Scales(scales) => self.by(project, |lane| {
-                let guide = timeline.guide(Some(lane), &Role::Tuning);
-                let guide = guide.and_then(|id| timeline.guides.get(&id));
-                guide.is_some_and(|guide| scales.entries().iter().any(|(id, _)| guide.tells_of(*id)))
-            }),
+            Edit::Settings(_, id, settings) => {
+                let mut settings = settings.entries().iter();
+                settings.try_for_each(|(slot, _)| self.settings.insert((*id, slot.clone()), ()).map(|_| ()))
+            }
+            Edit::Guides(_) | Edit::GoesBy(_) | Edit::Scales(_) => self.guided(project, edit),
             Edit::Lanes(lanes) => lanes.entries().iter().try_for_each(|(id, _)| self.whole(*id)),
             Edit::LaneGoesBy(id, guides) => {
                 let is_one = guides.entries().iter().any(|(role, _)| is_heard(role));

@@ -9,16 +9,17 @@
 //! What users do with a project, step by step.
 
 use std::collections::TryReserveError;
+use std::num::NonZeroU32;
 
-use mutos_edit::{Changes, Edit, Entry, Extent, History, Limits, Problem, Project, Refused, Scope, Step, Work};
+use mutos_edit::{Changes, Edit, Entry, Extent, History, Limits, Parts, Problem, Project, Refused, Scope, Step, Work};
 use mutos_graph::{
-    Constant, Constants, Definition, Digest, Domain, Entrance, Id, Interface, Kind, Kinds, Layout, Name, Network, Node,
-    Output, Parameter, Real, Setting, Sink, Slot, Source, Space, Table, Value, Weight, What,
+    By, Constant, Constants, Definition, Digest, Domain, Entrance, Id, Interface, Kind, Kinds, Layout, Name, Network,
+    Node, Output, Parameter, Real, Role, Setting, Sink, Slot, Source, Space, Table, Value, Weight, What,
 };
 use mutos_timeline::{
     Audio, Beats, Choice, Clip, Content, Control, ControlPoint, Degree, Fade, Form, Guide, GuideContent, Interval,
-    Lane, Layer, Letter, Mark, Medium, Member, Note, NoteFault, Notes, Pitch, Points, Position, Reference, Role,
-    Rooted, Row, Scale, Seconds, Signs, Sound, Spelling, Statement, Take, Tuned, Way,
+    Lane, Layer, Letter, Mark, Medium, Member, Note, NoteFault, Notes, Pitch, Points, Position, Reference, Rooted, Row,
+    Scale, Seconds, Shape, Signs, Sound, Spelling, Statement, Take, Tempo, TempoPoint, Tuned, Way,
 };
 
 /// No kinds of nodes but lanes.
@@ -27,6 +28,10 @@ struct NoKinds;
 impl Kinds for NoKinds {
     fn interface(&self, _: Id, _: &Node, _: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         Ok(None)
+    }
+
+    fn serves(&self, _: Id, _: &Role) -> bool {
+        false
     }
 }
 
@@ -77,11 +82,7 @@ fn new_lane(number: u64, content: Content, order: &[u64]) -> Step {
         goes_by: Table::default(),
         content,
     };
-    let node = Node {
-        kind: Kind::Lane,
-        rows: vec![],
-        settings: Table::default(),
-    };
+    let node = Node::new(Kind::Lane);
     let edits = vec![
         Edit::Nodes(None, Changes::one(id(number), Some(node))),
         Edit::Lanes(Changes::one(id(number), Some(lane))),
@@ -208,11 +209,7 @@ fn a_step_that_would_leave_something_wrong_changes_nothing() {
 fn a_circle() -> Vec<Edit> {
     let slot = |name| Slot::from(Name::new(name).expect("a name"));
     let port = |name| Name::new(name).expect("a name");
-    let instance = Node {
-        kind: Kind::Subgraph(id(40)),
-        rows: vec![],
-        settings: Table::default(),
-    };
+    let instance = Node::new(Kind::Subgraph(id(40)));
     let mut through = Definition::default();
     let audio = (Entrance::Audio(None), Output::Audio(None));
     through.inputs.insert(port("in"), audio.0).expect("memory");
@@ -304,7 +301,11 @@ fn join(project: &mut Project, from: u64, to: u64) {
 fn instance(project: &mut Project) {
     let kind = Kind::Subgraph(id(30));
     let (rows, settings) = (vec![], Table::default());
-    let node = Node { kind, rows, settings };
+    let node = Node {
+        rows,
+        settings,
+        ..Node::new(kind)
+    };
     project.graph.network.nodes.insert(id(20), node).expect("memory");
 }
 
@@ -332,6 +333,81 @@ fn weights(project: &Project) -> Vec<Weight> {
 
 fn numbers(numbers: &[u64]) -> Table<Id, ()> {
     Table::of(numbers.iter().map(|number| (id(*number), ())).collect()).expect("different numbers")
+}
+
+/// What a node goes by can change in a movement too, as where someone tries one tempo after the other.
+#[test]
+fn guides_that_are_tried_one_after_the_other_are_one_step() {
+    let (mut project, mut history) = begun();
+    let goes = |role, by, movement| {
+        step(
+            "by",
+            vec![Edit::NodeGoesBy(None, id(4), Changes::one(role, by))],
+            movement,
+        )
+    };
+    let node = Node::new(Kind::BuiltIn(name("delay")));
+    let node = step("delay", vec![Edit::Nodes(None, Changes::one(id(4), Some(node)))], None);
+    history.make(&mut project, node, &NoKinds).expect("a delay");
+    let steps = [
+        goes(Role::Tempo, Some(By::None), Some(1)),
+        goes(Role::Tempo, None, Some(1)),
+        goes(Role::Metre, Some(By::None), Some(1)),
+    ];
+    for step in steps {
+        history.make(&mut project, step, &NoKinds).expect("a step");
+    }
+    let guides = |project: &Project| project.graph.network.nodes.get(&id(4)).map(|node| node.goes_by.len());
+    assert_eq!((guides(&project), history.next_to_undo()), (Some(1), Some("by")));
+    history.undo(&mut project).expect("a step");
+    assert_eq!((guides(&project), history.next_to_undo()), (Some(0), Some("delay")));
+}
+
+#[test]
+fn a_node_goes_by_a_guide_that_is_there() {
+    let (mut project, mut history) = begun();
+    let steady = TempoPoint {
+        at: beats(0),
+        tempo: 120.0,
+        shape: Shape::Hold,
+    };
+    let points = vec![steady];
+    let origin = Seconds::ZERO;
+    let tempo = || {
+        guide(GuideContent::Tempo(Tempo {
+            origin,
+            points: points.clone(),
+        }))
+    };
+    let node = Node::new(Kind::BuiltIn(name("delay")));
+    let goes = |by| Edit::NodeGoesBy(None, id(5), Changes::one(Role::Tempo, by));
+    let by_the_tempo = || goes(Some(By::Guide(id(4))));
+    let comes = vec![
+        Edit::Guides(Changes::one(id(4), Some(tempo()))),
+        Edit::Nodes(None, Changes::one(id(5), Some(node))),
+        by_the_tempo(),
+    ];
+    history
+        .make(&mut project, step("delay", comes, None), &NoKinds)
+        .expect("a delay");
+    // The tempo cannot go without the delay, but with what this tells of it.
+    let without = || Edit::Guides(Changes::one(id(4), None));
+    let what = What::NoGuide(id(5), Role::Tempo);
+    let within = None;
+    let lost = Problem::Graph(mutos_graph::Problem { within, what });
+    let refused = history.make(&mut project, step("no tempo", vec![without()], None), &NoKinds);
+    assert_eq!(refused, Err(Refused::Problems(vec![lost.clone()])));
+    let both = step("no tempo", vec![without(), goes(Some(By::None))], None);
+    history.make(&mut project, both, &NoKinds).expect("no tempo");
+    history.undo(&mut project).expect("a step");
+    assert!(project.check(&NoKinds).is_ok());
+    // Where someone has taken it away by hand, the delay is silent. What a later version knows by its number is not wrong.
+    project.timeline.guides.remove(&id(4));
+    for (beyond, weight) in [(vec![], Weight::Part), (vec![4], Weight::Unknown)] {
+        project.beyond = numbers(&beyond);
+        let rest = project.rest(&NoKinds).expect("a part");
+        assert_eq!((rest.aside, rest.silent), (vec![(weight, lost.clone())], vec![id(5)]));
+    }
 }
 
 /// Whatever refers to the number of something that a later version knows is unknown, and everything else is computed.
@@ -523,6 +599,107 @@ fn a_step_tells_what_it_concerns() {
     assert_eq!(lanes(scope), [(id(1), of(beats(2), Some(8)))]);
 }
 
+/// A setting that changes, a guide and what goes by it are each told by themselves.
+#[test]
+fn a_step_tells_which_settings_and_which_guides_it_concerns() {
+    let (mut project, mut history) = begun();
+    let parts = |scope: Scope| match scope {
+        Scope::These(parts) => parts,
+        Scope::All => panic!("no memory"),
+    };
+    let equal = || guide(GuideContent::Tuning(Table::default()));
+    let mut made = |edits| {
+        parts(
+            history
+                .make(&mut project, step("step", edits, None), &NoKinds)
+                .expect("a step"),
+        )
+    };
+    let node = Node::new(Kind::BuiltIn(name("delay")));
+    made(vec![Edit::Nodes(None, Changes::one(id(4), Some(node)))]);
+    let own = |ids: &[u64]| numbers(ids);
+    // What it is set to: that, and not the node.
+    let slot = || Slot::from(name("time"));
+    let setting = Setting::Constant(Constant::Value(Value::Whole(1)));
+    let scope = made(vec![Edit::Settings(None, id(4), Changes::one(slot(), Some(setting)))]);
+    let settings = Table::of(vec![((id(4), slot()), ())]).expect("one");
+    assert_eq!(
+        scope,
+        Parts {
+            settings,
+            ..Parts::default()
+        }
+    );
+    // A guide by which nothing goes, and then that by which all go that tell none: here the lane of notes.
+    let scope = made(vec![Edit::Guides(Changes::one(id(5), Some(equal())))]);
+    assert_eq!(
+        scope,
+        Parts {
+            guides: own(&[5]),
+            ..Parts::default()
+        }
+    );
+    let scope = made(vec![Edit::GoesBy(Changes::one(Role::Tuning, Some(id(5))))]);
+    let roles = Table::of(vec![(Role::Tuning, ())]).expect("one");
+    let lanes = || Table::of(vec![(id(1), None), (id(3), None)]).expect("two");
+    assert_eq!(
+        scope,
+        Parts {
+            roles,
+            lanes: lanes(),
+            ..Parts::default()
+        }
+    );
+    let scope = made(vec![Edit::Guides(Changes::one(id(5), Some(equal())))]);
+    let (guides, lanes) = (own(&[5]), lanes());
+    assert_eq!(
+        scope,
+        Parts {
+            guides,
+            lanes,
+            ..Parts::default()
+        }
+    );
+    // One of whose scales another one takes the place.
+    let scale = |period: f64| Scale {
+        period: Some(real(period)),
+        ..Scale::equal(String::new(), NonZeroU32::MIN, 12.0).expect("a scale")
+    };
+    made(vec![Edit::Scales(Changes::one(id(6), Some(scale(12.0))))]);
+    let (scale_of, root, reference) = (id(6), Spelling::C, Reference::a(440.0).expect("a frequency"));
+    let tuned = Tuned {
+        scale: scale_of,
+        root,
+        reference,
+    };
+    let points = Table::of(vec![(beats(0), Some(tuned))]).expect("a point");
+    let tuning = guide(GuideContent::Tuning(points));
+    made(vec![Edit::Guides(Changes::one(id(5), Some(tuning)))]);
+    let scope = made(vec![Edit::Scales(Changes::one(id(6), Some(scale(12.1))))]);
+    assert_eq!(
+        scope,
+        Parts {
+            guides: own(&[5]),
+            lanes: scope.lanes.clone(),
+            ..Parts::default()
+        }
+    );
+    assert_eq!(scope.lanes.len(), 2);
+    // By which guide a node goes, concerns the node.
+    let scope = made(vec![Edit::NodeGoesBy(
+        None,
+        id(4),
+        Changes::one(Role::Tempo, Some(By::None)),
+    )]);
+    assert_eq!(
+        scope,
+        Parts {
+            nodes: own(&[4]),
+            ..Parts::default()
+        }
+    );
+}
+
 #[test]
 fn the_history_holds_as_many_steps_as_it_may() {
     let (mut project, mut history) = begun();
@@ -588,7 +765,17 @@ fn every_number_is_given_once() {
     let clips = |number, take| Edit::Clips(id(4), Changes::one(id(number), Some(clip(take))));
     let node = |number, kind| {
         let (rows, settings) = (vec![], Table::default());
-        Edit::Nodes(None, Changes::one(id(number), Some(Node { kind, rows, settings })))
+        Edit::Nodes(
+            None,
+            Changes::one(
+                id(number),
+                Some(Node {
+                    rows,
+                    settings,
+                    ..Node::new(kind)
+                }),
+            ),
+        )
     };
     let known = |kind| Kind::BuiltIn(Name::new(kind).expect("a name"));
     for (edits, number) in [
@@ -681,11 +868,7 @@ fn what_is_wrong_already_is_put_right_one_by_one() {
     for (number, note) in [(20, short(0)), (30, short(1))] {
         layer.notes.insert(id(number), note).expect("memory");
     }
-    let mixer = Node {
-        kind: Kind::BuiltIn(Name::new("mixer").expect("a name")),
-        rows: vec![],
-        settings: Table::default(),
-    };
+    let mixer = Node::new(Kind::BuiltIn(Name::new("mixer").expect("a name")));
     project.graph.network.nodes.insert(id(30), mixer).expect("memory");
     project.pass_numbers().expect("numbers");
     assert_eq!(project.next, id(31));
@@ -790,11 +973,7 @@ fn each_fault_is_told_once_and_marks_have_theirs() {
     );
     project.apply(&mut [put(1)], &NoKinds).expect("a mark");
     // A node of the lane, which is not heard: both the lane and the node are looked at.
-    let node = Node {
-        kind: Kind::Lane,
-        rows: vec![],
-        settings: Table::default(),
-    };
+    let node = Node::new(Kind::Lane);
     project.graph.network.nodes.insert(id(4), node).expect("memory");
     let Err(Refused::Problems(problems)) = project.check(&NoKinds) else {
         panic!("a node whose lane is not heard");
@@ -814,9 +993,8 @@ fn name(text: &str) -> Name {
 
 fn a_node(kind: &str, rows: &[u64]) -> Node {
     Node {
-        kind: Kind::BuiltIn(name(kind)),
         rows: rows.iter().map(|row| id(*row)).collect(),
-        settings: Table::default(),
+        ..Node::new(Kind::BuiltIn(name(kind)))
     }
 }
 

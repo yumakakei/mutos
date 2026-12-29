@@ -14,16 +14,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use mutos_graph::{Constant, Digest, Fraction, Id, Layout, Name, Output, Real, Space, Table, Unit, Value};
+use mutos_graph::{Constant, Digest, Fraction, Id, Layout, Name, Output, Real, Role, Space, Table, Unit, Value};
 use mutos_math::dd::DoubleDouble;
 use mutos_math::elementary::{cos_sin_2pi_dd, log2_dd};
 use mutos_timeline::{
     Audio, Beats, ChannelControl, ChannelController, Choice, Clip, ClipFault, Clock, Content, Control, ControlFault,
     ControlPoint, Degree, Fade, FadeShape, Form, Gesture, Guide, GuideContent, Handle, Holder, Interval, Lane, Layer,
     Letter, MapError, Maps, Mark, Member, MetreMap, MetrePoint, Motion, Note, NoteController, NoteFault, Notes, Pad,
-    Pitch, Played, Points, Position, Problem, Rational, Reference, Refusal, Role, Rooted, Row, RowFault, Scale,
-    ScaleFault, Seconds, Shape, Signs, Span, Spelling, Statement, Steps, Take, TakeFault, Tempo, TempoPoint, Timeline,
-    Tuned, Tuning, Way,
+    Pitch, Played, Points, Position, Problem, Rational, Reference, Refusal, Rooted, Row, RowFault, Scale, ScaleFault,
+    Seconds, Shape, Signs, Span, Spelling, Statement, Steps, Take, TakeFault, Tempo, TempoPoint, Timeline, Tuned,
+    Tuning, Way,
 };
 
 use super::{Input, values};
@@ -706,7 +706,7 @@ impl Input<'_> {
     fn serving(&mut self, timeline: &Timeline, role: &Role, next: u64) -> Option<Id> {
         let guides = timeline.guides.entries().iter();
         let made: Vec<Id> = guides
-            .filter(|(_, guide)| role.takes(&guide.content))
+            .filter(|(_, guide)| guide.content.serves(role))
             .map(|(id, _)| *id)
             .collect();
         self.one_of(&made, next)

@@ -257,7 +257,7 @@ Every change to a project, be it to the graph, the timeline, the settings, the m
 | Inverse | The operation itself. Where it is made, it takes over the values that stood there before. Made again, it brings them back exactly |
 | Step | What the user does at once: any number of operations, all of which are made or none. What is wrong between two of them is no harm, as where a lane goes together with its node, its edges and its place in the order |
 | Check | What a step has changed is looked at, and the whole graph or timeline where others refer to it. The answer is that of a check of everything |
-| Scope | Which nodes, and which beats or seconds of which lanes, a step concerns. The sample rate and other settings by which everything is computed concern all. The invalidation of prerendered outputs (§5.2) uses it |
+| Scope | What a step concerns: which nodes, or which of their settings alone, which guides, and which beats or seconds of which lanes. The sample rate and other settings by which everything is computed concern all. The invalidation of prerendered outputs (§5.2) uses it, and so does the audio process (§5), as another value of an input needs no new schedule |
 
 - Many entries are changed in one pass through their table. To take 100,000 notes out of a million takes a tenth of a second so, and some twelve minutes one by one (on an i7-1360P), as each that goes from the middle moves all behind it.
 - **A project in which something is wrong can be edited all the same.** Files can be edited by hand (§11.5) and may then hold several mistakes. As long as one is left, a step may leave something wrong too, so that they are put right one after the other. Where all is right, no step makes anything wrong.
@@ -425,6 +425,10 @@ What a lane goes by is held in **guides,** as many as the music needs.
 - **A lane tells for each of these which guide it goes by, or that it goes by none.** Where it does not tell, it goes by that of the whole timeline.
 - So one voice can hurry while another slows down, and one hand play in another key or another metre than the other.
 - A guide of notes above a root can serve several purposes at once, as where a lane takes the notes of its key for its scale.
+- **Nodes go by guides too,** as a delay goes by a tempo, and a metronome by a metre as well. Which, a node tells as a lane does, and the graph shows it at the node.
+  - Where a node does not tell, it goes by that of the instance in which it lies, from the innermost one outwards. Where none of these tells one, a node that gets notes goes by that of their lane, and any other one by that of the whole timeline.
+  - **No node of a definition tells the number of a guide,** as that would be something else in another project. Where one has to go by another guide than those around it, the definition has a structural parameter for that, which each instance sets (§3.4).
+  - A node whose guide is not there is silent, as is a lane without its tempo (§11.2).
 
 #### Controls
 
@@ -2159,6 +2163,7 @@ Tempi, controls, the gestures of notes, and what changes within a clip have the 
 | --- | --- | --- |
 | `node` | Number; `lane`, `subgraph` and the number of its definition, or the name of a built-in kind | `name` |
 | `row`, in a node | Number | `name` |
+| `by`, in a node | What for (`tempo`, `metre` and the others of §11.4), number of the guide, `none` or an outward parameter | |
 | `set`, in a node | Parameter or input, value or outward parameter | |
 | `numbers`, `point`, below a value | A row of a list, a point of a curve | |
 | `edge` | Port from which it comes, port to which it leads | |
@@ -2718,7 +2723,7 @@ notes #1 #11
 | First line | What the operation changes |
 | --- | --- |
 | `nodes`, `edges` | The uppermost network, or with `of=#40` that of a definition |
-| `node-rows #8`, `settings #8` | The rows and the settings of a node, with `of` as well |
+| `node-rows #8`, `settings #8`, `node-by #8` | The rows and the settings of a node, and what it goes by, with `of` as well |
 | `definitions`, `inputs #40`, `outputs #40`, `parameters #40` | The definitions of subgraphs, and the ports and parameters of one |
 | `names`, `places` | The names of nodes, rows and definitions (`name #8 "Piano"`), and the places of nodes |
 | `scales`, `steps`, `rows`, `guides`, `statements`, `by` | What `scales.txt` and `guides.txt` hold |

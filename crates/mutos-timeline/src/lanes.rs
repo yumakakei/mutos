@@ -12,15 +12,15 @@
 use std::collections::TryReserveError;
 use std::fmt;
 
-use mutos_graph::{Constant, Id, Name, Output, Space, Table, Weight};
+use mutos_graph::{Constant, Id, Name, Output, Role, Space, Table, Weight};
 use mutos_math::dd::DoubleDouble;
 
 use crate::clips::{Audio, Clip, ClipFault, Position, TakeFault};
 use crate::control::{ControlFault, Points};
 use crate::notes::{ChannelControl, NoteController, NoteFault, Notes};
 use crate::{
-    Beats, Clock, Guide, GuideContent, Letter, MapError, MetreMap, Note, Pitch, Rational, Role, Rooted, Row, RowFault,
-    Scale, ScaleFault, Seconds, Spelling, Statement, Steps, Tuning,
+    Beats, Clock, Guide, GuideContent, Letter, MapError, MetreMap, Note, Pitch, Rational, Rooted, Row, RowFault, Scale,
+    ScaleFault, Seconds, Spelling, Statement, Steps, Tuning,
 };
 
 /// The timeline of a project.
@@ -627,8 +627,9 @@ impl Timeline {
     }
 
     /// Whether there is a guide of this number that serves for a role.
-    fn serves(&self, role: &Role, guide: Id) -> bool {
-        self.guides.get(&guide).is_some_and(|guide| role.takes(&guide.content))
+    #[must_use]
+    pub fn serves(&self, role: &Role, guide: Id) -> bool {
+        self.guides.get(&guide).is_some_and(|guide| guide.content.serves(role))
     }
 
     fn check_order(&self, found: &mut Findings) -> Result<(), TryReserveError> {

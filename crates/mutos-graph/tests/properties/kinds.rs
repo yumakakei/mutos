@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use mutos_graph::{
     Constant, Constants, Domain, Fraction, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output, Parameter,
-    Real, Slot, Space, Takes, Unit, Value,
+    Real, Role, Slot, Space, Takes, Unit, Value,
 };
 
 /// The names of the kinds.
@@ -113,6 +113,24 @@ pub fn value_of(space: &Space, which: usize) -> Value {
 /// What a kind of node takes and gives, as it is told below.
 type Ports = (Vec<(Slot, Input)>, Vec<(Slot, Output)>, Vec<(Slot, Parameter)>);
 
+/// The guides that there are for the tests: two tempi, a metre and a tuning.
+pub const GUIDES: [(u64, Role); 4] = [
+    (50, Role::Tempo),
+    (51, Role::Tempo),
+    (53, Role::Metre),
+    (54, Role::Tuning),
+];
+
+/// For what a kind of node goes by a guide.
+fn goes_by(kind: &str) -> &'static [Role] {
+    match kind {
+        "delay" => &[Role::Tempo],
+        "lfo" => &[Role::Tempo, Role::Metre],
+        "transpose" => &[Role::Tuning],
+        _ => &[],
+    }
+}
+
 /// What a structural parameter of a node is, by its name and what it can be.
 pub type Set<'a> = &'a dyn Fn(&str, &Parameter) -> Constant;
 
@@ -124,6 +142,11 @@ pub fn interface(node: &Node, set: Set<'_>) -> Option<Interface> {
         _ => (Vec::new(), vec![(slot("out"), Output::Notes)], Vec::new()),
     };
     let mut interface = Interface::default();
+    if let Kind::BuiltIn(kind) = &node.kind {
+        for role in goes_by(kind.as_str()) {
+            interface.goes_by.insert(role.clone(), ()).expect("memory for a role");
+        }
+    }
     for (slot, input) in inputs {
         interface.inputs.insert(slot, input).expect("memory for a port");
     }
@@ -246,5 +269,9 @@ pub struct TestKinds;
 impl Kinds for TestKinds {
     fn interface(&self, _: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         Ok(interface(node, &|name, parameter| set.of(&slot(name), parameter)))
+    }
+
+    fn serves(&self, guide: Id, role: &Role) -> bool {
+        GUIDES.contains(&(guide.get(), role.clone()))
     }
 }

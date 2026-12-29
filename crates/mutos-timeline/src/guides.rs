@@ -11,7 +11,7 @@
 //! whole. So one voice may hurry while another one slows down, one hand play in another key than the other, and what belongs to
 //! a film stay on its second.
 
-use mutos_graph::{Id, Name, Table};
+use mutos_graph::{Id, Role, Table};
 use mutos_math::dd::DoubleDouble;
 
 use crate::{Beats, MapError, MetrePoint, Pitch, Seconds, Signs, TempoMap, TempoPoint, Tuned};
@@ -38,6 +38,20 @@ pub enum GuideContent {
     Tuning(Table<Beats, Option<Tuned>>),
     /// The signs that notes have.
     Signs(Signs),
+}
+
+impl GuideContent {
+    /// Whether it can serve for a role.
+    #[must_use]
+    pub fn serves(&self, role: &Role) -> bool {
+        match role {
+            Role::Tempo => matches!(self, Self::Tempo(_)),
+            Role::Metre => matches!(self, Self::Metres(_)),
+            Role::Tuning => matches!(self, Self::Tuning(_)),
+            Role::Signs => matches!(self, Self::Signs(_)),
+            Role::Key | Role::Scale | Role::Chord | Role::Other(_) => matches!(self, Self::Harmony(_)) && role.is_one(),
+        }
+    }
 }
 
 impl Guide {
@@ -76,79 +90,6 @@ pub struct Rooted {
     pub scale: Id,
     /// The lowest note, where it is not the root, as that of C over E.
     pub bass: Option<Pitch>,
-}
-
-/// What a lane goes by a guide for.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Role {
-    /// Its beats fall on the seconds that a tempo tells. Without a tempo, a beat lasts a second.
-    Tempo,
-    /// Its bars are those of a metre.
-    Metre,
-    /// Its notes that tell a name sound as a tuning has it.
-    Tuning,
-    /// Its notes are written with these signs.
-    Signs,
-    /// It is in a key, which tells its signature, and how notes are written that do not tell it.
-    Key,
-    /// It takes the notes of a scale.
-    Scale,
-    /// It goes with chords.
-    Chord,
-    /// Something else, by which a user has notes above a root: the upper tetrachord of a maqam, or a second harmony. By the
-    /// name of one of those above it is none; [`Role::of`] gives the right one for any name.
-    Other(Name),
-}
-
-/// The names of the roles.
-const ROLES: [(Role, &str); 7] = [
-    (Role::Tempo, "tempo"),
-    (Role::Metre, "metre"),
-    (Role::Tuning, "tuning"),
-    (Role::Signs, "signs"),
-    (Role::Key, "key"),
-    (Role::Scale, "scale"),
-    (Role::Chord, "chord"),
-];
-
-impl Role {
-    /// The role that has a name.
-    #[must_use]
-    pub fn of(name: Name) -> Self {
-        let own = ROLES.iter().find(|(_, own)| *own == name.as_str());
-        own.map_or(Self::Other(name), |(role, _)| role.clone())
-    }
-
-    /// Its name.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Other(name) => name.as_str(),
-            _ => ROLES
-                .iter()
-                .find(|(role, _)| role == self)
-                .map_or("", |(_, name)| *name),
-        }
-    }
-
-    /// Whether it is one, and not another by the name of one of MUTOS's own.
-    pub(crate) fn is_one(&self) -> bool {
-        !matches!(self, Self::Other(name) if ROLES.iter().any(|(_, own)| *own == name.as_str()))
-    }
-
-    /// Whether a guide with this content serves for it.
-    #[must_use]
-    pub fn takes(&self, content: &GuideContent) -> bool {
-        match self {
-            Self::Tempo => matches!(content, GuideContent::Tempo(_)),
-            Self::Metre => matches!(content, GuideContent::Metres(_)),
-            Self::Tuning => matches!(content, GuideContent::Tuning(_)),
-            Self::Signs => matches!(content, GuideContent::Signs(_)),
-            Self::Key | Self::Scale | Self::Chord | Self::Other(_) => {
-                matches!(content, GuideContent::Harmony(_)) && self.is_one()
-            }
-        }
-    }
 }
 
 /// How the beats of a lane fall on the seconds of the timeline.

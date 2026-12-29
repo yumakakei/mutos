@@ -10,7 +10,9 @@
 
 use std::collections::TryReserveError;
 
-use crate::{Constant, Id, Layout, Name, Node, Output, Parameter, Setting, Slot, Space, Table, Value, Weight};
+use crate::{
+    By, Constant, Guided, Id, Layout, Name, Node, Output, Parameter, Role, Setting, Slot, Space, Table, Value, Weight,
+};
 
 /// The ports and the structural parameters of a node that is no subgraph.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -21,6 +23,8 @@ pub struct Interface {
     pub outputs: Table<Slot, Output>,
     /// Its structural parameters.
     pub parameters: Table<Slot, Parameter>,
+    /// For what it goes by a guide: a delay by a tempo, a metronome by a metre as well.
+    pub goes_by: Table<Role, ()>,
 }
 
 /// What an input port of a node takes.
@@ -96,6 +100,18 @@ impl<'a> Constants<'a> {
         self.told(self.node.settings.get(slot)?).and_then(value)
     }
 
+    /// By which guide the node goes for a role, if it tells that.
+    pub(crate) fn guide(&self, role: &Role) -> Option<Guided> {
+        Some(match self.node.goes_by.get(role)? {
+            By::Guide(guide) => Guided::By(*guide),
+            By::None => Guided::ByNone,
+            By::Outward(name) => match self.set.get(self.outward.position(name)?)? {
+                Constant::Thing(guide) => Guided::By(*guide),
+                _ => Guided::ByNone,
+            },
+        })
+    }
+
     /// The value that is set for a structural parameter of the definition in which the node lies.
     pub(crate) fn outward(&self, name: &Name) -> Option<&'a Value> {
         self.set.get(self.outward.position(name)?).and_then(value)
@@ -120,4 +136,7 @@ pub trait Kinds {
     ///
     /// Where there is no memory for them.
     fn interface(&self, id: Id, node: &Node, constants: Constants<'_>) -> Result<Option<Interface>, TryReserveError>;
+
+    /// Whether there is a guide of this number, which can serve for a role. Those lie on the timeline.
+    fn serves(&self, guide: Id, role: &Role) -> bool;
 }

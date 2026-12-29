@@ -1,0 +1,19 @@
+mutos graph 1
+
+node #1 lane
+node #2 delay
+  by tempo #50
+  by metre none
+  set time 1.0
+node #3 subgraph #10
+  by tempo #50
+  set other #51
+edge #1.out #2.in
+
+definition #10
+  input in audio
+  parameter other things default=none
+  node #11 delay
+    by tempo @other
+    by verse none
+  edge #10.in #11.in

@@ -16,7 +16,8 @@ use crate::inference::{NO_INPUTS, NO_PARAMETERS};
 use crate::table::{filled, push};
 use crate::wiring::{Origin, Part, Wired, Wiring};
 use crate::{
-    Constant, Constants, Id, Input, Interface, Layout, Name, Node, Output, Parameter, Sink, Slot, Table, Takes, Value,
+    Constant, Constants, Guided, Id, Input, Interface, Layout, Name, Node, Output, Parameter, Role, Sink, Slot, Table,
+    Takes, Value,
 };
 
 /// The nodes of a graph with every subgraph expanded, each with where its signals come from. Nodes are told by their places
@@ -377,17 +378,39 @@ impl<'c> Expansion<'c> {
         })
     }
 
+    /// The guide by which a node goes for a role, as the graph tells it: by itself, or else by the innermost instance in which it lies
+    /// and that tells one. None where nothing here tells it, so that the node goes by that of the notes which it gets, or of the
+    /// whole timeline.
+    #[must_use]
+    pub fn guide(&self, node: usize, role: &Role) -> Option<Guided> {
+        let leaf = &self.nodes[node];
+        let (mut node, mut instance) = (leaf.node, self.instances[leaf.instance]);
+        loop {
+            let constants = self.constants(node, instance);
+            if let Some(guide) = constants.guide(role) {
+                return Some(guide);
+            }
+            let id = instance.id?;
+            instance = self.instances[instance.within];
+            node = Self::wired(self.checked, instance).0.network.nodes.get(&id)?;
+        }
+    }
+
+    /// What the parameters of a node are set to that lies in an instance.
+    fn constants(&self, node: &'c Node, instance: Instance) -> Constants<'c> {
+        Constants {
+            node,
+            outward: Self::parameters(self.checked, instance),
+            set: &self.checked.contexts[instance.context].set,
+        }
+    }
+
     /// What a structural parameter of a node is, set or by default ([`Constants::of`]); none where the node has no such parameter,
     /// or its kind is not known.
     #[must_use]
     pub fn constant(&self, node: usize, slot: &Slot) -> Option<Constant> {
         let leaf = &self.nodes[node];
-        let instance = self.instances[leaf.instance];
-        let constants = Constants {
-            node: leaf.node,
-            outward: Self::parameters(self.checked, instance),
-            set: &self.checked.contexts[instance.context].set,
-        };
+        let constants = self.constants(leaf.node, self.instances[leaf.instance]);
         Some(constants.of(slot, leaf.interface?.parameters.get(slot)?))
     }
 }

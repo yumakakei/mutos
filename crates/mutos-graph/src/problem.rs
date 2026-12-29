@@ -11,7 +11,7 @@
 use std::collections::TryReserveError;
 use std::fmt;
 
-use crate::{Id, Layout, Name, Sink, Slot, Space};
+use crate::{Id, Layout, Name, Role, Sink, Slot, Space};
 
 /// Why a graph cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +108,18 @@ pub enum What {
     NoParameter(Id, Slot),
     /// The node's parameter is set to something that is none of its values.
     Setting(Id, Slot),
+    /// The node, which lies in a definition, tells the number of a guide for this role. Where the definition comes into another
+    /// project, that is something else.
+    GuideWithin(Id, Role),
+    /// There is no guide of the number that the node tells for this role, or that an instance sets for it, or it cannot serve for
+    /// that.
+    NoGuide(Id, Role),
+    /// The node cannot go for this role by what it tells: by a parameter that is not there, or that can be something else than the
+    /// number of a guide. Or there is no such role.
+    GoesBy(Id, Role),
+    /// The node is of a kind that this version knows, but that goes by nothing for this role, or it tells a parameter of which this
+    /// version does not know what it can be.
+    UnknownRole(Id, Role),
     /// The edge into this port begins at one that this version does not know, of a node of a kind that it does, or of a
     /// definition.
     UnknownSource(Sink),
@@ -120,15 +132,26 @@ pub enum What {
 }
 
 impl What {
+    /// The node that this keeps from being computed as it is meant, as nothing tells any more by which guide it goes.
+    #[must_use]
+    pub const fn unguided(&self) -> Option<Id> {
+        match self {
+            Self::GuideWithin(id, _) | Self::NoGuide(id, _) | Self::GoesBy(id, _) => Some(*id),
+            _ => None,
+        }
+    }
+
     /// How much of the graph it keeps from being computed.
     #[must_use]
     pub const fn weight(&self) -> Weight {
         match self {
-            Self::UnknownSource(_) | Self::UnknownSink(_) | Self::UnknownParameter(..) | Self::UnknownValue(..) => {
-                Weight::Unknown
-            }
+            Self::UnknownSource(_)
+            | Self::UnknownSink(_)
+            | Self::UnknownParameter(..)
+            | Self::UnknownValue(..)
+            | Self::UnknownRole(..)
             // The port may have more names in a later version, and take these then.
-            Self::Type {
+            | Self::Type {
                 arrives: Type::Control(Space::Choice(_)),
                 takes: Type::Control(Space::Choice(_)),
                 ..
@@ -140,7 +163,10 @@ impl What {
             | Self::Type { .. }
             | Self::Layout { .. }
             | Self::NoParameter(..)
-            | Self::Setting(..) => Weight::Part,
+            | Self::Setting(..)
+            | Self::GuideWithin(..)
+            | Self::NoGuide(..)
+            | Self::GoesBy(..) => Weight::Part,
             Self::Number(_)
             | Self::ContainsItself(_)
             | Self::Default(_)

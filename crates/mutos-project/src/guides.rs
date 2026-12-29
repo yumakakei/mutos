@@ -11,10 +11,10 @@
 
 use std::fmt::{self, Write as _};
 
-use mutos_graph::{Id, Table};
+use mutos_graph::{Id, Role, Table};
 use mutos_timeline::{
-    Beats, Form, Guide, GuideContent, Metre, MetrePoint, Reference, Role, Rooted, Seconds, Sign, Signs, Statement,
-    Tempo, TempoPoint, Tuned,
+    Beats, Form, Guide, GuideContent, Metre, MetrePoint, Reference, Rooted, Seconds, Sign, Signs, Statement, Tempo,
+    TempoPoint, Tuned,
 };
 
 use crate::kept::{Keeper, Kept, Read, Unknown, attributes, once};

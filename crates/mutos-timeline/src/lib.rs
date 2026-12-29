@@ -45,7 +45,7 @@ pub use bezier::Handle;
 pub use clips::{Audio, Choice, Clip, ClipFault, Fade, FadeShape, Position, Take, TakeFault};
 pub use control::{ControlFault, ControlPoint, Points, Way};
 pub use curve::{Fault, Shape};
-pub use guides::{Clock, Guide, GuideContent, Role, Rooted, Tempo};
+pub use guides::{Clock, Guide, GuideContent, Rooted, Tempo};
 pub use lanes::{Content, Control, Heard, Holder, Lane, Maps, Mark, Part, Problem, Refusal, Timeline};
 pub use media::{Medium, Sound};
 pub use metre::{BarPosition, Group, Metre, MetreMap, MetrePoint};

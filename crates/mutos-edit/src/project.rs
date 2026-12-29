@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
 
 use mutos_graph::{
-    Constant, Constants, Digest, Graph, Id, Interface, Kind, Kinds, Name, Network, Node, Real, Sink, Source, Table,
-    Weight,
+    Constant, Constants, Digest, Graph, Id, Interface, Kind, Kinds, Name, Network, Node, Real, Role, Sink, Source,
+    Table, Weight,
 };
 use mutos_timeline::{Lane, Medium, Part, Timeline};
 
@@ -135,19 +135,25 @@ impl From<TryReserveError> for Refused {
     }
 }
 
-/// The kinds of nodes, those of lanes by what the lanes give.
-pub(crate) struct WithLanes<'a> {
-    pub(crate) lanes: &'a Table<Id, Lane>,
-    pub(crate) others: &'a dyn Kinds,
+/// The kinds of nodes in a project ([`Project::kinds`]).
+pub struct ProjectKinds<'a> {
+    timeline: &'a Timeline,
+    others: &'a dyn Kinds,
 }
 
-impl Kinds for WithLanes<'_> {
+impl fmt::Debug for ProjectKinds<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProjectKinds").finish_non_exhaustive()
+    }
+}
+
+impl Kinds for ProjectKinds<'_> {
     fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         if node.kind != Kind::Lane {
             return self.others.interface(id, node, set);
         }
         // What a lane gives that is not there, nobody knows. That it is not, is told of the lane and not of each edge.
-        let Some(output) = self.lanes.get(&id).and_then(Lane::output) else {
+        let Some(output) = self.timeline.lanes.get(&id).and_then(Lane::output) else {
             return Ok(None);
         };
         let mut outputs = Table::EMPTY;
@@ -155,14 +161,27 @@ impl Kinds for WithLanes<'_> {
             outputs.insert(name.into(), output)?;
         }
         Ok(Some(Interface {
-            inputs: Table::EMPTY,
             outputs,
-            parameters: Table::EMPTY,
+            ..Interface::default()
         }))
+    }
+
+    fn serves(&self, guide: Id, role: &Role) -> bool {
+        self.timeline.serves(role, guide)
     }
 }
 
 impl Project {
+    /// The kinds of nodes that the project's graph has to be looked at with: those of lanes by what the lanes give, and all others
+    /// as they are told here. They know the guides of its timeline.
+    #[must_use]
+    pub const fn kinds<'a>(&'a self, others: &'a dyn Kinds) -> ProjectKinds<'a> {
+        ProjectKinds {
+            timeline: &self.timeline,
+            others,
+        }
+    }
+
     /// Looks whether all of the project is right and known. [`Self::rest`] tells what can be computed where it is not.
     ///
     /// # Errors
@@ -192,9 +211,7 @@ impl Project {
     }
 
     fn check_graph(&self, kinds: &dyn Kinds) -> Result<(), Refused> {
-        let lanes = &self.timeline.lanes;
-        let kinds = WithLanes { lanes, others: kinds };
-        match self.graph.check(&kinds) {
+        match self.graph.check(&self.kinds(kinds)) {
             Ok(_) => Ok(()),
             Err(mutos_graph::Refusal::Memory(_)) => Err(Refused::Memory),
             Err(mutos_graph::Refusal::Problems(problems)) => Err(refused(problems, Problem::Graph)),
@@ -533,12 +550,15 @@ impl Edit {
             Self::Nodes(..)
                 | Self::NodeRows(..)
                 | Self::Settings(..)
+                | Self::NodeGoesBy(..)
                 | Self::Edges(..)
                 | Self::Definitions(..)
                 | Self::Inputs(..)
                 | Self::Outputs(..)
                 | Self::Parameters(..)
                 | Self::Lanes(..)
+                // Nodes go by them too.
+                | Self::Guides(..)
         )
     }
 

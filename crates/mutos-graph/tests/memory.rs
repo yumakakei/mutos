@@ -10,7 +10,7 @@
 
 use std::collections::TryReserveError;
 
-use mutos_graph::{Constants, Id, Interface, Kinds, Node, Refusal, Table};
+use mutos_graph::{Constants, Id, Interface, Kinds, Node, Refusal, Role, Table};
 
 mod properties;
 mod scarce;
@@ -24,6 +24,10 @@ struct Rich;
 impl Kinds for Rich {
     fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         with_all(|| TestKinds.interface(id, node, set))
+    }
+
+    fn serves(&self, guide: Id, role: &Role) -> bool {
+        TestKinds.serves(guide, role)
     }
 }
 

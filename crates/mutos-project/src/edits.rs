@@ -25,8 +25,8 @@ use std::collections::{HashSet, TryReserveError};
 use std::fmt::{self, Write as _};
 
 use mutos_edit::{Changes, Edit, Frame, History, Refused, Scope, Step};
-use mutos_graph::{Constant, Definition, Id, Name, Network, Node, Sink, Table};
-use mutos_timeline::{Beats, ChannelControl, Clip, Content, Lane, Layer, Role, Seconds};
+use mutos_graph::{By, Constant, Definition, Id, Name, Network, Node, Role, Sink, Table};
+use mutos_timeline::{Beats, ChannelControl, Clip, Content, Lane, Layer, Seconds};
 
 use crate::canvas::{self, CanvasFile};
 use crate::document::{Beside, Document};
@@ -278,6 +278,7 @@ impl<'a> Teller<'a> {
             Edit::Nodes(..)
             | Edit::NodeRows(..)
             | Edit::Settings(..)
+            | Edit::NodeGoesBy(..)
             | Edit::Edges(..)
             | Edit::Definitions(_)
             | Edit::Inputs(..)
@@ -326,6 +327,12 @@ impl<'a> Teller<'a> {
                 let depth = 1 + usize::from(of.is_some());
                 let put = |page: &mut Page, slot: &_, setting: &_| writer.setting(page, depth, *id, slot, setting);
                 self.changes(settings, put, |page, slot| write!(page, "set {slot:?}"))
+            }
+            Edit::NodeGoesBy(of, id, guides) => {
+                writeln!(self.page, "node-by #{id}{}", Of(*of))?;
+                let depth = 1 + usize::from(of.is_some());
+                let put = |page: &mut Page, role: &Role, by: &By| writer.by(page, depth, *id, role, by);
+                self.changes(guides, put, |page, role| write!(page, "by {}", role.name()))
             }
             Edit::Edges(of, edges) => {
                 writeln!(self.page, "edges{}", Of(*of))?;
@@ -632,7 +639,7 @@ impl<'a> Lines<'a> {
     /// The edit, and what this version does not know of what it puts in.
     fn edit(self) -> Result<(Edit, Beside), Fault> {
         match self.table {
-            "nodes" | "node-rows" | "settings" | "edges" => self.of_network(),
+            "nodes" | "node-rows" | "settings" | "node-by" | "edges" => self.of_network(),
             "definitions" | "inputs" | "outputs" | "parameters" => self.of_definitions(),
             "lane-name" | "lane-by" | "layers" | "layer-choices" | "marks" | "points" => self.of_lane(),
             "notes" | "controls" | "control-points" => self.of_layer(),
@@ -671,10 +678,10 @@ impl<'a> Lines<'a> {
             (table, Some(own)) => {
                 let mut nodes = nodes;
                 let node = nodes.remove(&own).ok_or(Fault::Place)?;
-                if table == "node-rows" {
-                    Edit::NodeRows(of, own, node.rows)
-                } else {
-                    Edit::Settings(of, own, self.changes(node.settings, "set", |words| words.read(slot))?)
+                match table {
+                    "node-rows" => Edit::NodeRows(of, own, node.rows),
+                    "node-by" => Edit::NodeGoesBy(of, own, self.changes(node.goes_by, "by", role)?),
+                    _ => Edit::Settings(of, own, self.changes(node.settings, "set", |words| words.read(slot))?),
                 }
             }
             _ => return Err(Fault::Word),
@@ -746,10 +753,7 @@ impl<'a> Lines<'a> {
             _ => self.in_lane(format_args!("lane #{own} marks\n")),
         }?;
         let edit = match (self.table, lane.content) {
-            ("lane-by", _) => {
-                let read = |words: &mut Words<'a>| Ok(Role::of(words.read(name)?));
-                Edit::LaneGoesBy(own, self.changes(lane.goes_by, "by", read)?)
-            }
+            ("lane-by", _) => Edit::LaneGoesBy(own, self.changes(lane.goes_by, "by", role)?),
             ("layers", Content::Notes(notes)) => {
                 Edit::Layers(own, self.changes(notes.layers, "layer", |words| words.read(id))?)
             }
@@ -931,7 +935,7 @@ impl<'a> Lines<'a> {
                 match self.table {
                     "guides" => Edit::Guides(self.changes(file.guides, "guide", number)?),
                     "statements" => Edit::Statements(self.changes(file.statements, "statement", number)?),
-                    _ => Edit::GoesBy(self.changes(file.goes_by, "by", |words| Ok(Role::of(words.read(name)?)))?),
+                    _ => Edit::GoesBy(self.changes(file.goes_by, "by", role)?),
                 }
             }
             "order" | "places" => {
@@ -987,6 +991,11 @@ fn numbered<T>(
     read: fn(&str, &mut Numbering) -> Result<Read<T>, Wrong>,
 ) -> impl FnOnce(&str) -> Result<Read<T>, Wrong> {
     move |text| read(text, &mut numbers())
+}
+
+/// What a line tells a guide for.
+fn role(words: &mut Words<'_>) -> Result<Role, Fault> {
+    Ok(Role::of(words.read(name)?))
 }
 
 /// What a line tells that begins with this word, and nothing more.

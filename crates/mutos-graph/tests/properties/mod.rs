@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mutos_graph::{
-    Constant, Definition, Domain, Entrance, Feed, Graph, Id, Input as Takes, Kind, Name, Network, Node, Output,
-    Parameter, Problem, Refusal, Setting, Sink, Slot, Source, Space, Table, Type, Value, Weight, What,
+    By, Constant, Definition, Domain, Entrance, Feed, Graph, Id, Input as Takes, Kind, Name, Network, Node, Output,
+    Parameter, Problem, Refusal, Role, Setting, Sink, Slot, Source, Space, Table, Type, Value, Weight, What,
 };
 
 use kinds::{TestKinds, default_of, layouts, name, slot, spaces};
@@ -64,7 +64,7 @@ impl Input<'_> {
             Domain::Spaces => Constant::Space(self.space()),
             Domain::Values(Space::Switch) => Constant::Value(Value::Switch(!self.byte().is_multiple_of(2))),
             Domain::Unknown(_) => Constant::Unknown(text("7:9")),
-            Domain::Things => Constant::Thing(Id::new(1 + u64::from(self.byte() % 8 == 1)).expect("a number above 0")),
+            Domain::Things => Constant::Thing(Id::new([50, 2, 53, 1][self.byte() % 4]).expect("a number above 0")),
             Domain::Values(space) => Constant::Value(kinds::value_of(space, value)),
             _ => panic!("a domain of another sort"),
         }
@@ -177,11 +177,11 @@ impl Input<'_> {
             };
             let rows = (0..self.byte() % 3).map(|_| self.number(next)).collect();
             let mut node = Node {
-                kind,
                 rows,
-                settings: Table::default(),
+                ..Node::new(kind)
             };
             self.set(graph, own, &mut node);
+            self.go_by(own, &mut node);
             put(&mut network.nodes, id, node);
         }
         let ends = ends(graph, own, &network);
@@ -216,6 +216,23 @@ impl Input<'_> {
             }
         }
         network
+    }
+
+    /// Tells by which guide a node goes, of a few nodes.
+    fn go_by(&mut self, own: Option<&Definition>, node: &mut Node) {
+        while self.byte() >= 192 {
+            let role = self.pick(&roles()).expect("a role");
+            let by = match self.byte() % 8 {
+                0 | 1 => By::None,
+                2..=4 => By::Guide(Id::new([50, 51, 53, 99][self.byte() % 4]).expect("a number above 0")),
+                _ => {
+                    let outward = own.map_or(&[][..], |own| own.parameters.entries()).iter();
+                    let outward: Vec<Name> = outward.map(|(name, _)| name.clone()).collect();
+                    By::Outward(self.pick(&outward).unwrap_or_else(|| name("p0")))
+                }
+            };
+            put(&mut node.goes_by, role, by);
+        }
     }
 
     /// Sets some of what a node can be set to.
@@ -269,6 +286,12 @@ impl Input<'_> {
             put(&mut node.settings, slot("nothing"), setting);
         }
     }
+}
+
+/// The roles for which the nodes of the tests tell a guide, and one that is none.
+fn roles() -> [Role; 5] {
+    let other = |text| Role::Other(name(text));
+    [Role::Tempo, Role::Metre, Role::Tuning, other("verse"), other("tempo")]
 }
 
 fn text(written: &str) -> Arc<String> {
@@ -554,7 +577,7 @@ fn leaves_the_rest(graph: &Graph, found: &[Problem]) {
         let what = put_back(&mut again, graph, problem);
         assert!(
             !what || fits_now || again.check(&TestKinds).is_err(),
-            "{problem:?} is not in the way of {graph:?}"
+            "{problem:?} is not in the way, but left out with {aside:?} of {graph:?}"
         );
     }
 }
@@ -571,6 +594,7 @@ fn network_of<'g>(graph: &'g mut Graph, problem: &Problem) -> &'g mut Network {
 enum About<'p> {
     Edge(&'p Sink),
     Setting(Id, &'p Slot),
+    Guide(Id, &'p Role),
     Node(Id),
 }
 
@@ -587,6 +611,10 @@ fn about(problem: &Problem) -> About<'_> {
         | What::Setting(id, slot)
         | What::UnknownParameter(id, slot)
         | What::UnknownValue(id, slot) => About::Setting(*id, slot),
+        What::GuideWithin(id, role)
+        | What::NoGuide(id, role)
+        | What::GoesBy(id, role)
+        | What::UnknownRole(id, role) => About::Guide(*id, role),
         what => panic!("{what:?} speaks of nothing alone"),
     }
 }
@@ -599,6 +627,11 @@ fn leave_out(graph: &mut Graph, problem: &Problem) {
             // Its node may have been left out already.
             if let Some(node) = network.nodes.get_mut(&id) {
                 node.settings.remove(slot);
+            }
+        }
+        About::Guide(id, role) => {
+            if let Some(node) = network.nodes.get_mut(&id) {
+                node.goes_by.remove(role);
             }
         }
         About::Node(id) => {
@@ -645,6 +678,15 @@ fn put_back(graph: &mut Graph, whole: &Graph, problem: &Problem) -> bool {
             }
             is_there
         }
+        About::Guide(id, role) => {
+            let by = old.nodes.get(&id).and_then(|node| node.goes_by.get(role));
+            let node = network.nodes.get_mut(&id);
+            let is_there = node.is_some();
+            if let (Some(node), Some(by)) = (node, by) {
+                put(&mut node.goes_by, role.clone(), by.clone());
+            }
+            is_there
+        }
         About::Node(id) => {
             let node = copy_of_node(old.nodes.get(&id).expect("the node"));
             put(&mut network.nodes, id, node);
@@ -658,6 +700,7 @@ fn copy_of_node(node: &Node) -> Node {
         kind: node.kind.clone(),
         rows: node.rows.clone(),
         settings: node.settings.clone(),
+        goes_by: node.goes_by.clone(),
     }
 }
 
@@ -732,6 +775,13 @@ fn expands(graph: &Graph, checked: &mutos_graph::Checked<'_>) {
                 constant,
                 plain.constant(path, *id, &slot(text)),
                 "{text} of {id} at {path:?} in {graph:?}"
+            );
+        }
+        for role in roles() {
+            assert_eq!(
+                expansion.guide(at, &role),
+                plain.guide(path, *id, &role),
+                "by which {role:?} {id} at {path:?} goes in {graph:?}"
             );
         }
         let key = feeds.iter().find(|(slot, _)| {

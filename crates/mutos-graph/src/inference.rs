@@ -22,8 +22,8 @@ use crate::problem::{Problem, Type, What};
 use crate::table::{filled, push};
 use crate::wiring::{Wired, Wiring};
 use crate::{
-    Constant, Constants, Definition, Entrance, Graph, Id, Input, Interface, Kind, Kinds, Layout, Name, Network, Node,
-    Output, Parameter, Sink, Slot, Source, Table, Takes, Weight,
+    By, Constant, Constants, Definition, Domain, Entrance, Graph, Guided, Id, Input, Interface, Kind, Kinds, Layout,
+    Name, Network, Node, Output, Parameter, Role, Sink, Slot, Source, Table, Takes, Weight,
 };
 
 /// The network of a definition whose structural parameters are set in one way, or the uppermost network.
@@ -324,6 +324,7 @@ impl<'a, 'w> Inference<'a, 'w> {
             if let Some(interface) = &interface {
                 self.settings(definition, (*id, constants), interface)?;
             }
+            self.guides(definition, (*id, constants), interface.as_ref())?;
             interfaces.push(interface);
         }
         let mut context = Context {
@@ -356,6 +357,35 @@ impl<'a, 'w> Inference<'a, 'w> {
                 }
             };
             self.tell(definition, id, slot, refused)?;
+        }
+        Ok(())
+    }
+
+    /// Looks at the guides by which a node goes. An instance may tell any for what lies in it.
+    fn guides(
+        &mut self,
+        definition: Option<usize>,
+        (id, constants): (Id, Constants<'_>),
+        interface: Option<&Interface>,
+    ) -> Result<(), TryReserveError> {
+        for (role, by) in constants.node.goes_by.entries() {
+            let bound = match by {
+                By::Outward(name) => constants.outward.get(name).map(|parameter| &parameter.domain),
+                _ => Some(&Domain::Things),
+            };
+            let is_read = interface.is_none_or(|interface| interface.goes_by.get(role).is_some());
+            let what: fn(Id, Role) -> What = match (bound, by) {
+                _ if !role.is_one() => What::GoesBy,
+                (Some(Domain::Unknown(_)), _) => What::UnknownRole,
+                (Some(Domain::Things), By::Guide(_)) if definition.is_some() => What::GuideWithin,
+                (Some(Domain::Things), _) if !is_read => What::UnknownRole,
+                (Some(Domain::Things), _) => match constants.guide(role) {
+                    Some(Guided::By(guide)) if !self.kinds.serves(guide, role) => What::NoGuide,
+                    _ => continue,
+                },
+                _ => What::GoesBy,
+            };
+            self.add(definition, what(id, role.clone()))?;
         }
         Ok(())
     }

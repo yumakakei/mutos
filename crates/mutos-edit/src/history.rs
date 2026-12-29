@@ -92,6 +92,7 @@ impl Edit {
         match (self, next) {
             (Self::Nodes(a, own), Self::Nodes(x, its)) if a == x => pair.changes(own, its),
             (Self::Settings(a, b, own), Self::Settings(x, y, its)) if a == x && b == y => pair.changes(own, its),
+            (Self::NodeGoesBy(a, b, own), Self::NodeGoesBy(x, y, its)) if a == x && b == y => pair.changes(own, its),
             (Self::Edges(a, own), Self::Edges(x, its)) if a == x => pair.changes(own, its),
             (Self::Definitions(own), Self::Definitions(its)) => pair.changes(own, its),
             (Self::Inputs(a, own), Self::Inputs(x, its)) if a == x => pair.changes(own, its),

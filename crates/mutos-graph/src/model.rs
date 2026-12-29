@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use crate::{Constant, Domain, Id, Layout, Name, Slot, Space, Table, Value, Weight};
+use crate::{By, Constant, Domain, Id, Layout, Name, Role, Slot, Space, Table, Value, Weight};
 
 /// The whole graph.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -60,6 +60,23 @@ pub struct Node {
     /// What its parameters are set to, those that are not set having their defaults. A value of a control input counts while
     /// no edge leads there.
     pub settings: Table<Slot, Setting>,
+    /// The guides by which it goes, each for a role, or all that lies in it, if it is an instance. For a role that is not told
+    /// here, it goes by that of the instance in which it lies, or else, at the uppermost level, by that of the notes that it gets,
+    /// or of the whole timeline.
+    pub goes_by: Table<Role, By>,
+}
+
+impl Node {
+    /// A node of a kind, of which nothing else is told.
+    #[must_use]
+    pub const fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            rows: Vec::new(),
+            settings: Table::EMPTY,
+            goes_by: Table::EMPTY,
+        }
+    }
 }
 
 /// What a node is.

@@ -14,14 +14,14 @@ use std::fmt::Write as _;
 use mutos_edit::Moment;
 use mutos_graph::{
     Constant, Constants, Domain, Entrance, Fraction, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output,
-    Parameter, Real, Setting, Slot, Space, Table, Takes, Unit, Value,
+    Parameter, Real, Role, Setting, Slot, Space, Table, Takes, Unit, Value,
 };
 use mutos_hash::sha512;
 use mutos_project::{
     CanvasFile, Fault, File, GraphFile, GuidesFile, LaneFile, Manifest, MetaFile, Notice, Number, Numbering, Read,
     ScalesFile, SettingsFile, Wrong,
 };
-use mutos_timeline::{Beats, Content, Lane, Letter, Rational, Role, Timeline};
+use mutos_timeline::{Beats, Content, Lane, Letter, Rational, Timeline};
 
 const GRAPH: &str = include_str!("data/song/graph.txt");
 const SCALES: &str = include_str!("data/song/scales.txt");
@@ -168,6 +168,10 @@ fn the_song_means_what_it_says() {
 struct SongKinds(Table<Id, Lane>);
 
 impl Kinds for SongKinds {
+    fn serves(&self, guide: Id, role: &Role) -> bool {
+        timeline().serves(role, guide)
+    }
+
     fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         let slot = |text| Slot::from(name(text));
         let of_row = |text, row: &Id| Slot {
@@ -231,6 +235,7 @@ impl Kinds for SongKinds {
             inputs: Table::of(inputs).expect("ports of different names"),
             outputs: Table::of(outputs).expect("ports of different names"),
             parameters: Table::of(parameters).expect("parameters of different names"),
+            goes_by: Table::default(),
         }))
     }
 }
@@ -849,6 +854,8 @@ fn lines_that_belong_nowhere_and_what_comes_twice_are_told() {
         ("row #2", Fault::Place),
         ("set level 1.0", Fault::Place),
         ("node #1 gain\nset level 1.0\nset level 2.0", Fault::Twice),
+        ("node #1 delay\nby tempo #2\nby tempo none", Fault::Twice),
+        ("by tempo #2", Fault::Place),
         ("node #1 gain\nnode #1 gain", Fault::Twice),
         ("node #1 mixer\nrow #1", Fault::Twice),
         ("node #1 gain name=\"a\" name=\"b\"", Fault::Twice),

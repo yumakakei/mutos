@@ -14,8 +14,8 @@ mod properties;
 use std::sync::Arc;
 
 use mutos_graph::{
-    Checked, Constant, Definition, Domain, Entrance, Feed, Graph, Id, Kind, Layout, Network, Node, Output, Parameter,
-    Problem, Refusal, Setting, Sink, Slot, Source, Space, Table, Type, Value, Weight, What,
+    By, Checked, Constant, Definition, Domain, Entrance, Feed, Graph, Guided, Id, Kind, Layout, Network, Node, Output,
+    Parameter, Problem, Refusal, Role, Setting, Sink, Slot, Source, Space, Type, Value, Weight, What,
 };
 use properties::kinds::{TestKinds, layout, more_choices, name, none, number, row, slot, spaces};
 
@@ -25,11 +25,7 @@ fn id(number: u64) -> Id {
 
 /// Puts a node into a network, and gives it for what is to be set there.
 fn node(network: &mut Network, number: u64, kind: Kind) -> &mut Node {
-    let node = Node {
-        kind,
-        rows: Vec::new(),
-        settings: Table::default(),
-    };
+    let node = Node::new(kind);
     network.nodes.insert(id(number), node).expect("memory for a node");
     network.nodes.get_mut(&id(number)).expect("the node")
 }
@@ -673,6 +669,125 @@ fn a_binding_may_be_right_in_a_later_version() {
         let mut expected = vec![told(layout_may_be, 21, "layout"), told(mode_may_be, 22, "mode")];
         expected.sort_unstable();
         assert_eq!(problems(&graph), expected, "{what}");
+    }
+}
+
+/// Tells by which guide a node goes for a role.
+fn go(node: &mut Node, role: Role, by: By) {
+    node.goes_by.insert(role, by).expect("memory for a role");
+}
+
+/// A tempo that a node tells, by its number.
+fn tempo(number: u64) -> By {
+    By::Guide(id(number))
+}
+
+#[test]
+fn a_node_goes_by_what_is_told_nearest_to_it() {
+    let delay = || Kind::BuiltIn(name("delay"));
+    let mut graph = Graph::default();
+    // In definition 10, one tells nothing, one goes by no tempo, and one by that which each instance sets.
+    let mut inside = Network::default();
+    node(&mut inside, 11, delay());
+    go(node(&mut inside, 12, delay()), Role::Tempo, By::None);
+    go(node(&mut inside, 13, delay()), Role::Tempo, By::Outward(name("other")));
+    define(&mut graph, 10, &[], &[], inside);
+    parameter(&mut graph, 10, "other", Domain::Things, none());
+    // In 20 lie two instances of that, one of which tells that it goes by none.
+    let mut around = Network::default();
+    node(&mut around, 21, Kind::Subgraph(id(10)));
+    go(node(&mut around, 22, Kind::Subgraph(id(10))), Role::Tempo, By::None);
+    define(&mut graph, 20, &[], &[], around);
+    let network = &mut graph.network;
+    node(network, 1, Kind::Subgraph(id(10)));
+    let told = node(network, 2, Kind::Subgraph(id(10)));
+    go(told, Role::Tempo, tempo(50));
+    set(told, "other", Constant::Thing(id(51)));
+    go(node(network, 3, Kind::Subgraph(id(20))), Role::Tempo, tempo(51));
+    go(node(network, 4, delay()), Role::Tempo, tempo(50));
+
+    let checked = checked(&graph);
+    let expansion = checked.expand().expect("memory");
+    let of = |node| match expansion.guide(node, &Role::Tempo) {
+        None => "?".to_owned(),
+        Some(Guided::ByNone) => "none".to_owned(),
+        Some(Guided::By(id)) => id.to_string(),
+    };
+    let all: Vec<String> = (0..expansion.nodes().len()).map(of).collect();
+    let expected = [
+        "50", // the delay by itself
+        "?", "none", "none", // the instance that tells nothing
+        "50", "none", "51", // that which tells both
+        "51", "none", "none", "none", "none", "none", // the two within the third
+    ];
+    assert_eq!(all, expected);
+    assert_eq!(expansion.guide(4, &Role::Metre), None, "of a metre, nothing is told");
+}
+
+/// What is wrong with the guide of a node for a role.
+type OfRole = fn(Id, Role) -> What;
+
+#[test]
+fn a_guide_is_there_and_serves_and_is_not_told_within_a_definition() {
+    let other = |text| Role::Other(name(text));
+    let mut graph = Graph::default();
+    // An instance may tell what nothing in it goes by, and a node of a kind that is not known anything.
+    define(&mut graph, 10, &[], &[], Network::default());
+    let network = &mut graph.network;
+    go(node(network, 1, Kind::Subgraph(id(10))), Role::Metre, tempo(53));
+    go(node(network, 2, Kind::BuiltIn(name("later"))), Role::Tuning, tempo(54));
+    checked(&graph);
+    let of_kinds: [(&str, Role, By, OfRole); 7] = [
+        ("delay", Role::Tempo, tempo(99), What::NoGuide),
+        // That is a metre.
+        ("delay", Role::Tempo, tempo(53), What::NoGuide),
+        ("gain", Role::Tempo, tempo(50), What::UnknownRole),
+        ("gain", Role::Tempo, By::None, What::UnknownRole),
+        ("gain", Role::Tempo, tempo(99), What::UnknownRole),
+        ("delay", other("tempo"), tempo(50), What::GoesBy),
+        ("delay", Role::Tempo, By::Outward(name("other")), What::GoesBy),
+    ];
+    for (kind, role, by, what) in of_kinds {
+        let mut graph = Graph::default();
+        go(
+            node(&mut graph.network, 1, Kind::BuiltIn(name(kind))),
+            role.clone(),
+            by.clone(),
+        );
+        assert_eq!(problems(&graph), wrong(what(id(1), role)), "{kind} {by:?}");
+    }
+    let tables = Domain::Unknown(Arc::new("tables".to_owned()));
+    let unread = || Constant::Unknown(Arc::default());
+    let outward = || By::Outward(name("other"));
+    let of_parameters: [(By, Domain, Constant, Option<OfRole>); 6] = [
+        (tempo(50), Domain::Things, none(), Some(What::GuideWithin)),
+        (outward(), Domain::Things, none(), None),
+        (outward(), Domain::Things, Constant::Thing(id(50)), None),
+        (outward(), Domain::Things, Constant::Thing(id(99)), Some(What::NoGuide)),
+        (
+            outward(),
+            Domain::Layouts,
+            Constant::Layout(layout("mono")),
+            Some(What::GoesBy),
+        ),
+        (outward(), tables, unread(), Some(What::UnknownRole)),
+    ];
+    for (by, domain, default, what) in of_parameters {
+        let mut graph = Graph::default();
+        let mut inside = Network::default();
+        go(
+            node(&mut inside, 11, Kind::BuiltIn(name("delay"))),
+            Role::Tempo,
+            by.clone(),
+        );
+        define(&mut graph, 10, &[], &[], inside);
+        let told = format!("{by:?} of {domain:?}");
+        parameter(&mut graph, 10, "other", domain, default);
+        let found = graph.check(&TestKinds).map(|_| ());
+        let within = Some(id(10));
+        let expected = what.map(|what| what(id(11), Role::Tempo));
+        let expected = expected.map_or(Ok(()), |what| Err(Refusal::Problems(vec![Problem { within, what }])));
+        assert_eq!(found, expected, "{told}");
     }
 }
 

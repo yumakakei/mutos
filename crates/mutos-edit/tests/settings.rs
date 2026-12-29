@@ -12,7 +12,7 @@ use std::collections::TryReserveError;
 use std::sync::Arc;
 
 use mutos_edit::{Basis, Changes, Edit, Problem, Project, ProjectSetting, Refused, Scope, Step};
-use mutos_graph::{Constant, Constants, Fraction, Id, Interface, Kinds, Layout, Name, Node, Real, Value, Weight};
+use mutos_graph::{Constant, Constants, Fraction, Id, Interface, Kinds, Layout, Name, Node, Real, Role, Value, Weight};
 use mutos_timeline::Rational;
 
 /// No kinds of nodes at all.
@@ -21,6 +21,10 @@ struct NoKinds;
 impl Kinds for NoKinds {
     fn interface(&self, _: Id, _: &Node, _: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         Ok(None)
+    }
+
+    fn serves(&self, _: Id, _: &Role) -> bool {
+        false
     }
 }
 

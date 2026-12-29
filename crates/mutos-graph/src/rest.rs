@@ -14,7 +14,7 @@ use std::collections::TryReserveError;
 
 use crate::problem::{Problem, Refusal, Weight, What};
 use crate::table::push;
-use crate::{Definition, Graph, Id, Kind, Kinds, Network, Node, Sink, Slot, Source};
+use crate::{By, Definition, Graph, Id, Kind, Kinds, Network, Node, Role, Sink, Slot, Source};
 
 /// What can be computed of a graph.
 #[derive(Debug)]
@@ -98,6 +98,10 @@ impl Graph {
                 _ => return None,
             },
             What::NoSink(Sink::Node(id, _)) => *id,
+            What::NoGuide(id, role) => match network.nodes.get(id)?.goes_by.get(role)? {
+                By::Guide(guide) => return Some(*guide),
+                _ => return None,
+            },
             What::NoSource(sink) => match network.edges.get(sink)? {
                 Source::Node(id, _) => *id,
                 Source::Input(_) => return None,
@@ -127,12 +131,13 @@ impl Graph {
 }
 
 /// What is left out of networks, each by the definition in whose network it lies, if in one: nodes, edges by where they lead,
-/// and settings. All lists rise.
+/// settings, and what nodes go by. All lists rise.
 #[derive(Default)]
 struct Aside<'a> {
     nodes: Vec<(Option<Id>, Id)>,
     edges: Vec<(Option<Id>, &'a Sink)>,
     settings: Vec<(Option<Id>, Id, &'a Slot)>,
+    guides: Vec<(Option<Id>, Id, &'a Role)>,
 }
 
 impl<'a> Aside<'a> {
@@ -151,6 +156,10 @@ impl<'a> Aside<'a> {
                 | What::Setting(id, slot)
                 | What::UnknownParameter(id, slot)
                 | What::UnknownValue(id, slot) => push(&mut aside.settings, (*within, *id, slot))?,
+                What::GuideWithin(id, role)
+                | What::NoGuide(id, role)
+                | What::GoesBy(id, role)
+                | What::UnknownRole(id, role) => push(&mut aside.guides, (*within, *id, role))?,
                 What::Number(_)
                 | What::ContainsItself(_)
                 | What::Default(_)
@@ -162,6 +171,7 @@ impl<'a> Aside<'a> {
         aside.nodes.sort_unstable();
         aside.edges.sort_unstable();
         aside.settings.sort_unstable();
+        aside.guides.sort_unstable();
         Ok(aside)
     }
 
@@ -180,8 +190,15 @@ impl<'a> Aside<'a> {
                     let is_gone = self.settings.binary_search(&(within, *id, slot)).is_ok();
                     Ok((!is_gone).then(|| setting.clone()))
                 })?;
-                let kind = node.kind.clone();
-                Ok(Some(Node { kind, rows, settings }))
+                Ok(Some(Node {
+                    kind: node.kind.clone(),
+                    rows,
+                    settings,
+                    goes_by: node.goes_by.copied(|role, by| {
+                        let is_gone = self.guides.binary_search(&(within, *id, role)).is_ok();
+                        Ok((!is_gone).then(|| by.clone()))
+                    })?,
+                }))
             })?,
             edges: network.edges.copied(|sink, source| {
                 let leads_there = matches!(sink, Sink::Node(id, _) if is_gone(id));

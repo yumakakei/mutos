@@ -26,6 +26,7 @@ node #4 gain
 node #5 mixer
   row #6
 node #7 subgraph #20
+node #8 delay
 edge #2.out #4.level
 edge #3.out #4.in
 edge #4.out #5.in#6
@@ -35,6 +36,7 @@ definition #20
   input in audio
   output out audio
   node #21 gain
+  node #22 delay
   edge #20.in #21.in
   edge #21.out #20.out
 ";
@@ -72,13 +74,18 @@ point 0 -3.0
 /// A project with something else in the place of a piece of its files: the numbers of what cannot be computed as it is meant,
 /// and what the reasons weigh for which something is left out.
 fn computed(old: &str, new: &str) -> (Vec<u64>, Vec<Weight>) {
+    computed_with(GUIDES, old, new)
+}
+
+/// The same, with these guides.
+fn computed_with(guides: &str, old: &str, new: &str) -> (Vec<u64>, Vec<Weight>) {
     let files = [
         ("graph.txt", GRAPH),
         ("scales.txt", SCALES),
         ("canvas.txt", "mutos canvas 1\n\nlanes #1 #2\n"),
         ("settings.txt", "mutos settings 1\n\nset rate 48000\n"),
         ("meta.txt", "mutos meta 1\n\n"),
-        ("timelines/1/guides.txt", GUIDES),
+        ("timelines/1/guides.txt", guides),
         ("timelines/1/lanes/1.txt", NOTES),
         ("timelines/1/lanes/2.txt", LEVELS),
     ];
@@ -180,12 +187,12 @@ fn what_a_later_version_knows_of_a_thing_keeps_that_alone_from_sounding() {
         ("layer #15", "!later 1\nlayer #15", vec![1], vec![]),
         ("velocity=0.5", "velocity=0.5 !tie=1", vec![1], vec![]),
         ("point 0 -3.0", "point 0 -3.0 !later=1", vec![2], vec![]),
-        ("point 0 120.0", "point 0 120.0 !later=1", vec![1, 2], vec![]),
+        ("point 0 120.0", "point 0 120.0 !later=1", vec![1, 2, 8, 22], vec![]),
         ("lane #1 notes\n", "lane #1 notes\nby tempo #13\n", vec![], vec![]),
         ("point 0 90.0", "point 0 90.0 !later=1", vec![], vec![]),
         ("\ntuning #11\n", "\ntuning #11 !later=1\n", vec![1], vec![]),
         ("by tuning #11\n", "by tuning #11 !later=1\n", vec![1], vec![]),
-        ("by tempo #10\n", "by tempo #10 !later=1\n", vec![1, 2], vec![]),
+        ("by tempo #10\n", "by tempo #10 !later=1\n", vec![1, 2, 8, 22], vec![]),
         ("up 7.0 5", "up 7.0 5 !later=1", vec![1], vec![]),
         ("scale #14", "scale #14 !later=1", vec![], vec![]),
         // A lane of another sort: its node, and its place among the others on the screen. Of what comes from it, no one knows.
@@ -204,7 +211,7 @@ fn what_a_later_version_knows_of_a_thing_keeps_that_alone_from_sounding() {
 #[test]
 fn a_marked_setting_that_is_not_known_silences_the_whole_project() {
     let unknown = || vec![Weight::Unknown];
-    let all = || vec![1, 2, 3, 4, 5, 7];
+    let all = || vec![1, 2, 3, 4, 5, 7, 8];
     for (old, new, silent, weights) in [
         ("rate 48000", "rate 48000/1001", vec![], vec![]),
         ("set rate 48000\n", "set rate 48000\nset later 1\n", vec![], unknown()),
@@ -220,4 +227,67 @@ fn a_marked_setting_that_is_not_known_silences_the_whole_project() {
     ] {
         assert_eq!(computed(old, new), (silent, weights), "{new}");
     }
+}
+
+/// Nodes go by guides as lanes do, and so do those of definitions, each by that of its instance.
+#[test]
+fn a_node_is_silent_without_what_it_goes_by() {
+    let unknown = || vec![Weight::Unknown];
+    for (old, new, silent, weights) in [
+        // What a kind does not go by, it can do without.
+        ("node #4 gain\n", "node #4 gain\n  by tempo #13\n", vec![], unknown()),
+        ("node #4 gain\n", "node #4 gain\n  !by tempo #13\n", vec![4], unknown()),
+        ("node #8 delay\n", "node #8 delay\n  by tempo #13\n", vec![], vec![]),
+        (
+            "node #8 delay\n",
+            "node #8 delay\n  by tempo #13 !later=1\n",
+            vec![8],
+            vec![],
+        ),
+        (
+            "node #8 delay\n",
+            "node #8 delay\n  by tempo #14\n",
+            vec![8],
+            vec![Weight::Part],
+        ),
+        (
+            "node #8 delay\n",
+            "node #8 delay\n  by tempo #11\n",
+            vec![8],
+            vec![Weight::Part],
+        ),
+        (
+            "  node #22 delay\n",
+            "  node #22 delay\n    by tempo #13\n",
+            vec![22],
+            vec![Weight::Part],
+        ),
+        (
+            "  node #22 delay\n",
+            "  node #22 delay\n    by tempo none\n",
+            vec![],
+            vec![],
+        ),
+    ] {
+        assert_eq!(computed(old, new), (silent, weights), "{new}");
+    }
+    // A tempo of which a later version tells more: whoever goes by it, by itself or in an instance that does.
+    let marked = GUIDES.replace("point 0 90.0", "point 0 90.0 !later=1");
+    for (old, new, silent) in [
+        ("node #8 delay\n", "node #8 delay\n", vec![]),
+        ("node #8 delay\n", "node #8 delay\n  by tempo #13\n", vec![8]),
+        (
+            "node #7 subgraph #20\n",
+            "node #7 subgraph #20\n  by tempo #13\n",
+            vec![22],
+        ),
+    ] {
+        assert_eq!(computed_with(&marked, old, new), (silent, vec![]), "{new}");
+    }
+    let marked = GUIDES.replace("point 0 120.0", "point 0 120.0 !later=1");
+    let told = "node #8 delay\n  by tempo none\n";
+    assert_eq!(
+        computed_with(&marked, "node #8 delay\n", told),
+        (vec![1, 2, 22], vec![])
+    );
 }

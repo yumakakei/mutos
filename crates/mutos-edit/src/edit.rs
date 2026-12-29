@@ -11,12 +11,12 @@
 use std::mem::swap;
 
 use mutos_graph::{
-    Constant, Definition, Digest, Entrance, Id, Name, Network, Node, Output, Parameter, Real, Setting, Sink, Slot,
-    Source, Table,
+    By, Constant, Definition, Digest, Entrance, Id, Name, Network, Node, Output, Parameter, Real, Role, Setting, Sink,
+    Slot, Source, Table,
 };
 use mutos_timeline::{
     Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Fade, Guide, Lane, Layer, Mark, Medium, Note, Notes,
-    Points, Position, Role, Row, Scale, Seconds, Statement, Steps, Take,
+    Points, Position, Row, Scale, Seconds, Statement, Steps, Take,
 };
 
 use crate::project::{Project, Refused};
@@ -59,6 +59,8 @@ pub enum Edit {
     NodeRows(Option<Id>, Id, Vec<Id>),
     /// What parameters and inputs of a node are set to.
     Settings(Option<Id>, Id, Changes<Slot, Setting>),
+    /// The guides by which a node goes, or those by which nothing in it goes any more.
+    NodeGoesBy(Option<Id>, Id, Changes<Role, By>),
     /// Edges, by the ports into which they lead.
     Edges(Option<Id>, Changes<Sink, Source>),
     /// Definitions of subgraphs.
@@ -229,6 +231,7 @@ impl Project {
                 Ok(())
             }
             Edit::Settings(of, id, settings) => exchange(&mut self.node(*of, *id)?.settings, settings),
+            Edit::NodeGoesBy(of, id, guides) => exchange(&mut self.node(*of, *id)?.goes_by, guides),
             Edit::Edges(of, edges) => exchange(&mut self.network(*of)?.edges, edges),
             Edit::Definitions(definitions) => exchange(&mut self.graph.definitions, definitions),
             Edit::Inputs(id, inputs) => exchange(&mut self.definition(*id)?.inputs, inputs),

@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mutos_graph::{
-    Constant, Definition, Domain, Entrance, Graph, Id, Input, Interface, Kind, Layout, Name, Network, Node, Output,
-    Parameter, Setting, Sink, Slot, Source, Space, Takes, Type, Value,
+    By, Constant, Definition, Domain, Entrance, Graph, Guided, Id, Input, Interface, Kind, Layout, Name, Network, Node,
+    Output, Parameter, Role, Setting, Sink, Slot, Source, Space, Takes, Type, Value,
 };
 
 use super::kinds;
@@ -365,6 +365,7 @@ impl<'a> Plain<'a> {
     /// Whether every port gets what it takes, and every parameter is set to what it can be; else what is wrong.
     pub fn fits_together(&self) -> Result<(), String> {
         self.settings()?;
+        self.guides()?;
         // Ports of the same layout: those that an edge joins, and those of a node that has one layout.
         let mut same: Vec<BTreeSet<Port>> = Vec::new();
         let mut join = |a: Port, b: Port| {
@@ -433,6 +434,57 @@ impl<'a> Plain<'a> {
             }
             if can_be.is_some_and(|layouts| layouts.is_empty()) {
                 return Err(format!("no layout is that of all of {ports:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The guide that a node at a path tells for a role.
+    fn told_guide(&self, path: &[Id], node: &Node, role: &Role) -> Option<Guided> {
+        Some(match node.goes_by.get(role)? {
+            By::Guide(guide) => Guided::By(*guide),
+            By::None => Guided::ByNone,
+            By::Outward(name) => match self.set(path).get(name)? {
+                Constant::Thing(guide) => Guided::By(*guide),
+                _ => Guided::ByNone,
+            },
+        })
+    }
+
+    /// That by which a node at a path goes, from itself outwards.
+    pub fn guide(&self, path: &[Id], id: Id, role: &Role) -> Option<Guided> {
+        let node = self.network(path).nodes.get(&id)?;
+        self.told_guide(path, node, role).or_else(|| {
+            let (id, outer) = path.split_last()?;
+            self.guide(outer, *id, role)
+        })
+    }
+
+    /// Whether each node goes by guides that there are, and that its kind asks for.
+    fn guides(&self) -> Result<(), String> {
+        let is_there = |guide: Id, role: &Role| kinds::GUIDES.iter().any(|(id, own)| *id == guide.get() && own == role);
+        for path in self.paths() {
+            let own = self.own(&path);
+            for (id, node) in self.network(&path).nodes.entries() {
+                let interface = self
+                    .interface(&path, node)
+                    .filter(|_| !matches!(node.kind, Kind::Subgraph(_)));
+                for (role, by) in node.goes_by.entries() {
+                    let may_tell = match by {
+                        By::Guide(_) => own.is_none(),
+                        By::None => true,
+                        By::Outward(name) => own.is_some_and(|own| {
+                            own.parameters.get(name).is_some_and(|own| own.domain == Domain::Things)
+                        }),
+                    };
+                    let is_right = may_tell
+                        && !matches!(role, Role::Other(name) if name.as_str() == "tempo")
+                        && interface.as_ref().is_none_or(|own| own.goes_by.get(role).is_some())
+                        && !matches!(self.told_guide(&path, node, role), Some(Guided::By(guide)) if !is_there(guide, role));
+                    if !is_right {
+                        return Err(format!("{id} at {path:?} goes by {by:?} for {role:?}"));
+                    }
+                }
             }
         }
         Ok(())

@@ -10,8 +10,10 @@
 //! without which it would not sound right (docs/DESIGN.md §11.3): a line or an attribute with `!` before it.
 
 use mutos_edit::{Problem, Refused, Rest};
-use mutos_graph::{Domain, Entrance, Graph, Id, Kind, Kinds, Network, Output, Sink, Weight, What};
-use mutos_timeline::{Content, Role};
+use mutos_graph::{
+    Domain, Entrance, Graph, Guided, Id, Kind, Kinds, Network, Output, Refusal, Role, Sink, Weight, What,
+};
+use mutos_timeline::Content;
 
 use crate::document::Document;
 use crate::kept::{Kept, has_mark};
@@ -88,6 +90,12 @@ impl<'a> Silent<'a> {
                         self.put(*id)?;
                     }
                 }
+                What::UnknownRole(id, role) => {
+                    let told = format_args!("by {}", role.name());
+                    if kept.is_marked(Some(*id), told).map_err(memory)? {
+                        self.put(*id)?;
+                    }
+                }
                 What::UnknownSource(sink) | What::UnknownSink(sink) => {
                     let told = format_args!("edge {sink:?}");
                     if kept.is_marked(problem.within, told).map_err(memory)? {
@@ -143,6 +151,7 @@ impl Document {
         silent.beside(kept)?;
         silent.within(kept, &rest.aside)?;
         self.lanes(&mut silent)?;
+        self.guided(&mut silent, rest.graph.graph(), kinds)?;
         if self.is_set_by_a_later_version(&rest.aside)? {
             // The nodes of the lanes are among these, and all that sounds comes through one of them.
             let mut nodes = self.project.graph.network.nodes.entries().iter();
@@ -171,6 +180,52 @@ impl Document {
         Ok(false)
     }
 
+    /// Whether something that is not known and is marked stands in a guide, or in a scale of which it tells.
+    fn is_vital(&self, guide: Id) -> bool {
+        let content = self.project.timeline.guides.get(&guide);
+        let has_scale = |scale: Id| content.is_some_and(|content| content.tells_of(scale));
+        let mut scales = self.kept.scales.vital().filter_map(|(within, _)| within);
+        let mut guides = self.kept.guides.vital();
+        guides.any(|(within, _)| within == Some(guide)) || scales.any(has_scale)
+    }
+
+    /// Whether it stands in the line that tells by which guide that goes for a role which does not tell it.
+    fn is_role_vital(&self, role: &Role) -> bool {
+        let by = |told: &str| told.strip_prefix("by ") == Some(role.name());
+        let mut lines = self.kept.guides.vital();
+        lines.any(|(within, told)| within.is_none() && by(told))
+    }
+
+    /// The nodes that go by such a guide, in the graph of what can be computed.
+    fn guided(&self, silent: &mut Silent<'_>, graph: &Graph, kinds: &dyn Kinds) -> Result<(), Refused> {
+        if self.kept.guides.vital().next().is_none() && self.kept.scales.vital().next().is_none() {
+            return Ok(());
+        }
+        let kinds = self.project.kinds(kinds);
+        let checked = match graph.check(&kinds) {
+            Ok(checked) => checked,
+            Err(Refusal::Memory(_)) => return Err(Refused::Memory),
+            Err(Refusal::Problems(problems)) => unreachable!("{problems:?} in what is left of a graph"),
+        };
+        let nodes = checked.expand()?;
+        for (at, node) in nodes.nodes().iter().enumerate() {
+            let mut roles = node.interface.map_or(&[][..], |own| own.goes_by.entries()).iter();
+            let is_marked = roles.any(|(role, ())| match nodes.guide(at, role) {
+                Some(Guided::By(guide)) => self.is_vital(guide),
+                Some(Guided::ByNone) => false,
+                // Where it goes by that of its notes, their lane is silent.
+                None => {
+                    let guide = self.project.timeline.guide(None, role);
+                    guide.is_some_and(|guide| self.is_vital(guide)) || self.is_role_vital(role)
+                }
+            });
+            if is_marked {
+                silent.put(node.id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The lanes in whose files something stands that is not known and is marked, and those that go by such a tempo or, where
     /// they have notes, by such a tuning, or by one of whose scales is such: these tell when and how high the notes sound.
     fn lanes(&self, silent: &mut Silent<'_>) -> Result<(), Refused> {
@@ -180,25 +235,14 @@ impl Document {
                 silent.put(*id)?;
             }
         }
-        let is_vital = |role: &Role, guide: Id| {
-            let content = timeline.guides.get(&guide);
-            let has_scale = |scale: Id| content.is_some_and(|content| content.tells_of(scale));
-            let mut scales = kept.scales.vital().filter_map(|(within, _)| within);
-            let mut guides = kept.guides.vital();
-            guides.any(|(within, _)| within == Some(guide)) || (*role == Role::Tuning && scales.any(has_scale))
-        };
-        // By what those lanes go that do not tell it.
-        let is_told = |role: &Role| {
-            let by = |told: &str| told.strip_prefix("by ") == Some(role.name());
-            kept.guides.vital().any(|(within, told)| within.is_none() && by(told))
-        };
         for (id, lane) in timeline.lanes.entries() {
             let has_notes = matches!(lane.content, Content::Notes(_));
             let mut roles = [Role::Tempo, Role::Tuning].into_iter();
             let is_marked = roles.any(|role| {
                 let guide = timeline.guide(Some(lane), &role);
                 let is_own = lane.goes_by.get(&role).is_some();
-                let is_marked = guide.is_some_and(|guide| is_vital(&role, guide)) || (!is_own && is_told(&role));
+                let is_marked =
+                    guide.is_some_and(|guide| self.is_vital(guide)) || (!is_own && self.is_role_vital(&role));
                 is_marked && (has_notes || role == Role::Tempo)
             });
             if is_marked {

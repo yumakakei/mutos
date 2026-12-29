@@ -14,8 +14,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use mutos_graph::{
-    Constant, Definition, Domain, Entrance, Graph, Id, Kind, Name, Network, Node, Output, Parameter, Setting, Sink,
-    Slot, Source, Table,
+    By, Constant, Definition, Domain, Entrance, Graph, Id, Kind, Name, Network, Node, Output, Parameter, Role, Setting,
+    Sink, Slot, Source, Table,
 };
 
 use crate::kept::{Keeper, Kept, Read, Unknown, attributes, once};
@@ -48,6 +48,7 @@ struct NodeParts {
     kind: Kind,
     rows: Vec<Id>,
     settings: Gathered<Slot, Setting>,
+    goes_by: Gathered<Role, By>,
 }
 
 #[derive(Default)]
@@ -212,6 +213,7 @@ impl Place {
             kind: parts.kind,
             rows: parts.rows,
             settings: parts.settings.take()?,
+            goes_by: parts.goes_by.take()?,
         };
         Ok(self.network.nodes.push(id, line, node)?)
     }
@@ -269,8 +271,13 @@ impl Place {
             built_in => Kind::BuiltIn(name(built_in)?),
         };
         self.thing(self.around().map_or(0, |_| 1), at, ("node", id), words)?;
-        let (rows, settings) = (Vec::new(), Gathered::default());
-        let parts = NodeParts { kind, rows, settings };
+        let (rows, settings, goes_by) = (Vec::new(), Gathered::default(), Gathered::default());
+        let parts = NodeParts {
+            kind,
+            rows,
+            settings,
+            goes_by,
+        };
         self.node = Some(Open { id, line: at.0, parts });
         Ok(())
     }
@@ -311,6 +318,24 @@ impl Place {
             (_, Told::Below(parts)) => return self.begin(at, Target::Setting(slot), (first, parts), unknown),
         };
         self.setting(at, slot, setting, unknown)
+    }
+
+    /// The guide by which a node goes for a role.
+    fn by(&mut self, at: At<'_>, mut words: Words<'_>) -> Result<(), Stop> {
+        let level = self.around().map_or(1, |_| 2);
+        let node = self.node.as_mut().ok_or(Fault::Place)?;
+        let role = Role::of(words.read(name)?);
+        let by = match words.next()? {
+            "none" => By::None,
+            word => match word.strip_prefix('@') {
+                Some(outward) => By::Outward(name(outward)?),
+                None => By::Guide(id(word)?),
+            },
+        };
+        let unknown = attributes(words, |_, _| Ok(false))?;
+        let told = format_args!("by {}", role.name());
+        self.keeper.told(level, at, (Some(node.id), told), unknown)?;
+        Ok(node.parts.goes_by.push(role, at.0, by)?)
     }
 
     fn begin(&mut self, at: At<'_>, target: Target, begun: (&str, Parts), unknown: Unknown) -> Result<(), Stop> {
@@ -416,6 +441,7 @@ impl Reader for Place {
     const KINDS: &[&str] = &[
         "node",
         "row",
+        "by",
         "set",
         "edge",
         "definition",
@@ -440,7 +466,7 @@ impl Reader for Place {
             "definition" => Some(0),
             _ if self.is_between => None,
             "node" | "edge" => Some(around),
-            "row" | "set" => self.node.is_some().then_some(around + 1),
+            "row" | "by" | "set" => self.node.is_some().then_some(around + 1),
             "input" | "output" | "parameter" => self.definition.is_some().then_some(1),
             _ => None,
         }
@@ -453,6 +479,7 @@ impl Reader for Place {
             _ if self.is_between => Err(Fault::Place.into()),
             "node" => self.a_node(at, words),
             "row" => self.row(at, words),
+            "by" => self.by(at, words),
             "set" => self.set(at, words),
             "edge" => self.edge(at, words),
             "input" | "output" => self.port(kind, at, words),
@@ -658,6 +685,9 @@ impl Writer<'_> {
         for row in &node.rows {
             self.row(page, depth + 1, *row)?;
         }
+        for (role, by) in node.goes_by.entries() {
+            self.by(page, depth + 1, id, role, by)?;
+        }
         for (slot, setting) in node.settings.entries() {
             self.setting(page, depth + 1, id, slot, setting)?;
         }
@@ -669,6 +699,18 @@ impl Writer<'_> {
         write!(page, "{:1$}row #{id}", "", 2 * depth)?;
         self.thing(page, "row", id)?;
         self.kept.within(page, depth + 1, Some(id), "row")
+    }
+
+    /// The guide by which a node goes for a role.
+    pub(crate) fn by(&self, page: &mut Page, depth: usize, node: Id, role: &Role, by: &By) -> fmt::Result {
+        write!(page, "{:1$}by {2} ", "", 2 * depth, role.name())?;
+        match by {
+            By::Guide(guide) => write!(page, "#{guide}"),
+            By::None => page.write_str("none"),
+            By::Outward(name) => write!(page, "@{name}"),
+        }?;
+        self.kept
+            .whole(page, depth, Some(node), format_args!("by {}", role.name()))
     }
 
     pub(crate) fn setting(

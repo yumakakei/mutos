@@ -18,12 +18,12 @@ use std::sync::Arc;
 
 use mutos_edit::{Changes, Edit, Entry, Extent, Frame, History, Moment, Parts, Problem, Project, Refused, Scope, Step};
 use mutos_graph::{
-    Constant, Constants, Definition, Digest, Entrance, Fraction, Graph, Id, Interface, Kind, Kinds, Name, Network,
-    Node, Output, Parameter, Real, Setting, Sink, Slot, Source, Table, Unit, Value, Weight,
+    By, Constant, Constants, Definition, Digest, Entrance, Fraction, Graph, Id, Interface, Kind, Kinds, Name, Network,
+    Node, Output, Parameter, Real, Role, Setting, Sink, Slot, Source, Table, Unit, Value, Weight, What,
 };
 use mutos_timeline::{
-    Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Guide, Lane, Layer, Mark, Medium, Note, Points, Role,
-    Row, Scale, Seconds, Sound, Statement, Steps, Take, Timeline,
+    Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Guide, Lane, Layer, Mark, Medium, Note, Points, Row,
+    Scale, Seconds, Sound, Statement, Steps, Take, Timeline,
 };
 
 #[path = "../../../mutos-graph/tests/properties/mod.rs"]
@@ -74,7 +74,7 @@ pub fn copy(project: &Project) -> Project {
 /// Edits of one entry.
 mod one {
     use super::{
-        Beats, Changes, ChannelControl, Choice, Clip, Constant, ControlPoint, Definition, Digest, Edit, Entrance,
+        Beats, By, Changes, ChannelControl, Choice, Clip, Constant, ControlPoint, Definition, Digest, Edit, Entrance,
         Guide, Id, Lane, Layer, Mark, Medium, Name, Node, Note, Output, Parameter, Points, Real, Role, Row, Scale,
         Seconds, Setting, Sink, Slot, Source, Statement, Steps, Take,
     };
@@ -90,6 +90,7 @@ mod one {
     one! {
         node Nodes(of: Option<Id>; Id, Node),
         setting Settings(of: Option<Id>, node: Id; Slot, Setting),
+        node_goes_by NodeGoesBy(of: Option<Id>, node: Id; Role, By),
         edge Edges(of: Option<Id>; Sink, Source),
         definition Definitions(; Id, Definition),
         input Inputs(of: Id; Name, Entrance),
@@ -144,6 +145,7 @@ fn copy_of_node(node: &Node) -> Node {
         kind: node.kind.clone(),
         rows: node.rows.clone(),
         settings: node.settings.clone(),
+        goes_by: node.goes_by.clone(),
     }
 }
 
@@ -195,6 +197,10 @@ fn put(project: &mut Project, edit: &Edit) -> bool {
         Edit::Settings(of, id, settings) => {
             let node = node(project, *of, *id);
             set(node.map(|node| &mut node.settings), settings, Clone::clone)
+        }
+        Edit::NodeGoesBy(of, id, guides) => {
+            let node = node(project, *of, *id);
+            set(node.map(|node| &mut node.goes_by), guides, Clone::clone)
         }
         Edit::Edges(of, edges) => set(network(project, *of).map(|own| &mut own.edges), edges, Clone::clone),
         Edit::Inputs(id, inputs) => set(
@@ -417,6 +423,11 @@ fn heaviest(project: &Project) -> Option<Weight> {
 struct OwnKinds<'a>(&'a Project);
 
 impl Kinds for OwnKinds<'_> {
+    fn serves(&self, guide: Id, role: &Role) -> bool {
+        let mut guides = self.0.timeline.guides.entries().iter();
+        guides.any(|(id, own)| *id == guide && own.content.serves(role))
+    }
+
     fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         if node.kind != Kind::Lane {
             return TestKinds.interface(id, node, set);
@@ -499,7 +510,14 @@ pub fn leaves_the_rest(project: &Project) {
             assert_eq!(rest.aside, weights.into_iter().zip(problems).collect::<Vec<_>>());
             let (graph, heard) = (graph.expect("a graph"), heard.expect("a timeline"));
             assert!(is_same(rest.graph.graph(), graph.graph()));
-            let silent: BTreeSet<Id> = heard.silent.into_iter().chain(alone).collect();
+            let lost = rest.aside.iter().filter_map(|(_, problem)| match problem {
+                Problem::Graph(problem) => match &problem.what {
+                    What::GuideWithin(id, _) | What::NoGuide(id, _) | What::GoesBy(id, _) => Some(*id),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let silent: BTreeSet<Id> = heard.silent.into_iter().chain(alone).chain(lost).collect();
             assert!(silent.iter().eq(&rest.silent), "{silent:?}, {:?}", rest.silent);
         }
         Err(Refused::Problems(all)) => assert!(is_whole && all == problems, "{all:?}, {problems:?}"),
@@ -624,7 +642,26 @@ pub fn is_told(old: &Project, new: &Project, scope: &Scope) {
         );
     }
     nodes_are_told(old, new, scope);
+    guides_are_told(old, new, scope);
     media_are_told(old, new, scope);
+}
+
+/// Whatever goes by a guide that is another one, or by another guide than before.
+fn guides_are_told(old: &Project, new: &Project, scope: &Parts) {
+    let (before, after) = (&old.timeline, &new.timeline);
+    let scales = differing(&before.scales, &after.scales);
+    let mut guides = differing(&before.guides, &after.guides);
+    for timeline in [before, after] {
+        let tells = timeline.guides.entries().iter();
+        let tells = tells.filter(|(_, guide)| scales.iter().any(|scale| guide.tells_of(*scale)));
+        guides.extend(tells.map(|(id, _)| *id));
+    }
+    for guide in guides {
+        assert!(scope.guides.get(&guide).is_some(), "the guide {guide} in {scope:?}");
+    }
+    for role in differing(&before.goes_by, &after.goes_by) {
+        assert!(scope.roles.get(&role).is_some(), "{role:?} in {scope:?}");
+    }
 }
 
 /// Whatever has a medium or a state among what it uses that comes, goes or is another one.
@@ -761,11 +798,20 @@ fn nodes_are_told(old: &Project, new: &Project, scope: &Parts) {
                 Sink::Node(id, _) => Some(id),
                 Sink::Output(_) => id,
             });
-        for node in differing(&before.nodes, &after.nodes).into_iter().chain(sinks) {
-            assert!(
-                scope.nodes.get(&node).is_some(),
-                "the node {node} of {id:?} in {scope:?}"
-            );
+        let is_told = |node: Id| scope.nodes.get(&node).is_some();
+        for node in differing(&before.nodes, &after.nodes).into_iter().chain(sinks.clone()) {
+            // Where only something is set otherwise, the scope tells what.
+            let (Some(old), Some(new)) = (before.nodes.get(&node), after.nodes.get(&node)) else {
+                assert!(is_told(node), "the node {node} of {id:?} comes or goes in {scope:?}");
+                continue;
+            };
+            let bare = |node: &Node| format!("{:?} {:?} {:?}", node.kind, node.rows, node.goes_by);
+            let is_same = bare(old) == bare(new) && !sinks.clone().any(|sink| sink == node);
+            assert!(is_same || is_told(node), "the node {node} of {id:?} in {scope:?}");
+            for slot in differing(&old.settings, &new.settings) {
+                let is_set = scope.settings.get(&(node, slot.clone())).is_some();
+                assert!(is_set || is_told(node), "{slot:?} of {node} of {id:?} in {scope:?}");
+            }
         }
     }
 }
@@ -837,6 +883,7 @@ impl Shift {
             },
             rows: node.rows.iter().map(|row| self.id(*row)).collect(),
             settings: Table::of(settings.collect()).expect("different names"),
+            goes_by: node.goes_by.clone(),
         }
     }
 
@@ -994,11 +1041,7 @@ impl Shift {
 
 /// The node of a lane.
 fn a_lane() -> Node {
-    Node {
-        kind: Kind::Lane,
-        rows: vec![],
-        settings: Table::default(),
-    }
+    Node::new(Kind::Lane)
 }
 
 /// Of what is drawn, from which edits take what they put into the project.
@@ -1602,7 +1645,7 @@ impl Draw<'_> {
         let drawn = material.graph.network.nodes.entries();
         let at = self.below(drawn.len());
         let drawn = drawn.get(at).map(|(_, node)| Shift(next.saturating_add(1)).node(node));
-        match self.below(9) {
+        match self.below(10) {
             0 | 1 => {
                 let id = self.fresh(next);
                 let mut node = drawn;
@@ -1660,6 +1703,14 @@ impl Draw<'_> {
                     rows.push(self.fresh(next));
                 }
                 vec![one::node_rows(of, id, rows)]
+            }
+            8 => {
+                let guides = project.timeline.guides.entries().iter().map(|(id, _)| *id);
+                let guide = self.one(guides).map_or(By::None, By::Guide);
+                let outward = By::Outward(Name::new("p0").expect("a name"));
+                let by = [None, Some(guide), Some(By::None), Some(outward)][self.below(4)].clone();
+                let role = [Role::Tempo, Role::Metre, Role::Tuning][self.below(3)].clone();
+                vec![one::node_goes_by(of, id, role, by)]
             }
             _ => {
                 let id = self.one(definitions.iter().map(|(id, _)| *id)).unwrap_or(Id::FIRST);

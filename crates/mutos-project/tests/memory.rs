@@ -13,7 +13,7 @@ use std::collections::TryReserveError;
 use std::fmt::{self, Debug};
 
 use mutos_edit::{History, Refused};
-use mutos_graph::{Constants, Digest, Id, Interface, Kinds, Name, Node, Table};
+use mutos_graph::{Constants, Digest, Id, Interface, Kinds, Name, Node, Role, Table};
 use mutos_hash::sha512;
 use mutos_project::folder::{Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{
@@ -39,6 +39,10 @@ struct Rich;
 impl Kinds for Rich {
     fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
         with_all(|| TestKinds.interface(id, node, set))
+    }
+
+    fn serves(&self, guide: Id, role: &Role) -> bool {
+        TestKinds.serves(guide, role)
     }
 }
 
