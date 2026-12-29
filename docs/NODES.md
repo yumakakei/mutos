@@ -42,11 +42,11 @@ Each node has the following:
 - The only values that may be refused are those for which the computation is undefined, such as non-finite values and filters of length 0.
 - **Two kinds of parameter:** each parameter is either continuous or structural (DESIGN §3.2).
   - Continuous: may change from sample to sample. It has a control input port.
-  - Structural: changing it requires allocating memory again or changes the delay. It has no port, and changing it compiles the schedule again. Parameters whose kind is in doubt are classified by whether they change the delay or require allocating again.
+  - Structural: changing it requires allocating memory again, or changes the delay or the ports of the node. It has no port, and changing it compiles the schedule again. What no value space holds is structural too, such as the coefficients of a matrix, and so is every parameter whose kind is in doubt: a later version can make a structural parameter continuous without breaking a project, and not the other way round. Where a length moves, as the time of a delay does, its greatest value is structural, and the value itself continuous.
 - **Units:** parameters are held in physical units that do not depend on the sample rate (seconds for time, hertz for frequency, decibels for levels and so on). Even what is naturally counted in samples, such as the length of an FIR, is given in seconds by default and converted into samples at each rate during preparation (the rounding of the conversion is a parameter too). A number of samples can be chosen instead, but the parameter is then documented as one that depends on the rate (DESIGN §2.3).
   - At any rate, a node's output lies within the bounds of its exact result at that rate, up to the Nyquist frequency (DESIGN §2.3). Tests measure it against the reference at rates from 44.1 kHz to 768 kHz, and compare no rate with another.
 - **Smoothing parameters:** to prevent the steps (zipper noise) that **changes of static values from the user interface**, such as turning knobs, would make, values change over time. The time and the curve of smoothing can be set for each parameter.
-  - Values that come through control edges (lanes of the timeline, outputs of other nodes) are not smoothed: the interpolation of breakpoints (the curves of each value space, DESIGN §3.1) has already decided the shape of their changes.
+  - Values that come through control edges (lanes of the timeline, outputs of other nodes) are not smoothed: the interpolation of breakpoints (the curves of each value space, DESIGN §3.1) has already decided the shape of their changes. Switches and choices are the exception, as nothing lies between their values: the node decides how one goes over into the other, as a mixer does with the ramps of its inputs (DESIGN §2.1).
   - Static values do not change in export and prerendering, so smoothing works only in playback in real time.
 - **Accuracy to the sample:** breakpoints that come through control edges take effect at their offsets within the block. A node either divides the block at the breakpoints, or advances the value sample by sample.
 - **Computing coefficients again:** values derived from parameters by heavy computation, such as the coefficients of a filter, are computed again only when the parameters change. While the changes go on (during automation), **every sample has its own,** computed from the parameters' values at that sample.
@@ -81,8 +81,8 @@ Each node has the following:
 ### 1.5 Feedback inside nodes, and decomposition into graphs
 
 - The graph is a DAG (DESIGN principle 3), but feedback **inside a node** (the feedback of a delay, IIR filters, the detection of a feedback compressor) is free.
-- Processing with feedback therefore cannot be expressed as a combination of small nodes. A feedback compressor, for instance, has a cycle that returns its output to its detector, so it cannot be decomposed in the graph into "detector, gain computer, multiplication". Such processing is implemented as one node.
-- Processing without feedback (a feed-forward compressor and the like) can be decomposed in principle. But the signal of gain changes sample by sample, so it must be carried on an audio edge (a mono signal), not a control edge (a sequence of breakpoints).
+- Processing with feedback is one node, or a subgraph that is placed as a loop (DESIGN §3.4). In a loop, a signal comes back at least one sample later. What needs it back at once is one node: a feedback compressor, for instance, returns its output to its detector within the same sample.
+- Processing without feedback (a feed-forward compressor and the like) can be decomposed in principle. The signal of gain, which changes from sample to sample, goes along a control edge, as that can carry a value for every sample.
 - Combinations of processing without feedback can be distributed as subgraphs (DESIGN §3.4). Multiband dynamics and the like may be offered as subgraphs made of built-in nodes.
 
 ### 1.6 Passing measured values to the user interface
@@ -93,7 +93,7 @@ Each node has the following:
 ### 1.7 From audio to control
 
 - Turning an audio signal into a control edge (an envelope follower and the like) is done by explicit conversion nodes (DESIGN principle 1).
-- The conversion decimates, and turns the signal into a polyline within a bound of the error measured in the value space (DESIGN §3.1). The interval of decimation and the bound of the error can be set.
+- The conversion gives a value for every sample. It can also be set to decimate, and to turn the signal into a polyline within a bound of the error measured in the value space (DESIGN §3.1). The interval and the bound can be set. As the next point of a polyline depends on what comes after it, the node then reports as its latency how far it looks ahead.
 
 ### 1.8 Tests
 
@@ -131,6 +131,7 @@ m \le \sup_t{\lvert x(t)\rvert} \le \frac{m}{\cos(\pi/2n)}
 ```
 
 - **Loops that amplify differences,** such as feedback through distortion, have a bound for each step (DESIGN §6.2).
+- **Nodes that decide by a threshold,** such as a gate, have a bound for how far their input or the threshold would have to be moved for the exact result to be what they give. A decision that falls one sample earlier makes a difference as large as the signal itself.
 - **Settings that make a bound large** (a low factor, a short kernel and so on) are not refused. The bound is computed for them, and shown as a number.
 
 ### 1.10 Methods that are not offered

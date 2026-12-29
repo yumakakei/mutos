@@ -15,12 +15,13 @@ This document sets the constraints that the implementation follows. [docs/NODES.
 
 ## 1. Principles
 
+   - What a node goes by, such as a tempo, a metre or a tuning (§4.4), is no signal, and no edge. A node names it by its number, as a lane does, and the graph shows at the node which one it is.
 1. **The graph is the only truth.** Where every signal comes from and where it goes is shown by the edges of the graph. MUTOS makes no implicit path: no hidden send, no implicit injection from the timeline into a plugin, no implicit upmix or downmix.
 2. **The topology does not change in time; changes in time are the timeline's.** Precisely:
    - The structure of the graph and its static parameter values do not change with the position in the song.
    - Every piece of data indexed by the position in the song (notes, automation, the enabling of mixer inputs, tempo and metre) lives on the timeline.
    - Changes in time that run by themselves, as those of an LFO, an envelope or an oscillator do, are signal processing, and may be placed in the graph.
-3. **The graph has no cycle (it is a DAG).** MUTOS does not handle feedback sample by sample between nodes.
+3. **The edges of the graph make no cycle (it is a DAG).** A signal goes back only within a subgraph that is placed as a loop (§3.4), and comes back at least one sample later.
    - A future virtual chip, a synthesizer built as a graph, will need subgraphs that contain cycles to be compiled into loops run sample by sample. Room is left for it and MUTOS to share a graph engine, but the implementation of MUTOS does not assume it.
 4. **A settings screen is the settings of a node.** Dedicated screens such as the mixer view hold no state of their own: they show and edit the settings of the node that they belong to.
 5. **The user is given the greatest freedom: no constant is hard-coded.** MUTOS forbids no choice of the user's, even one that seems wrong.
@@ -83,8 +84,9 @@ A typical path is as follows; the nodes can be rearranged freely.
 
 - The sample rate is a setting of the project, chosen when the project is created and changeable afterwards.
 - A resampler is placed **only right after the reading of audio media**, and is left out where the media come at the project's rate already.
-  - The inside of the graph thus runs entirely at one rate, and the scheduler may assume that every node has the same block length.
+  - The inside of the graph thus runs entirely at one rate. The nodes of one schedule take blocks of the same length, which is shorter within loops (§3.4).
 - Where a device's rate differs from the project's, the device output node converts just before its output, and the device input node just after its input. What flows in the graph is always at the project's rate.
+- A file output has a rate of its own, by default that of the project, and converts right before it writes.
 - As the rate can change, positions on the timeline must not be stored as numbers of samples (§4).
 - **Independence of the sample rate:** the parameters of MUTOS's own nodes are held in **physical units that do not depend on the sample rate**: seconds for time, hertz for frequency (docs/NODES.md §1.2). A parameter whose behaviour depends on the rate says so in its documentation.
 - **At any rate, accuracy is promised up to the Nyquist frequency** (§6). An export lies within its bounds of the exact result at its rate over the whole band, from 0 Hz to half the rate: up to 384 kHz at 768 kHz.
@@ -106,16 +108,17 @@ MUTOS is to have a spatial audio system of its own, which places sources anywher
   - This form of data is built into the model of the graph from the start (milestone M2, §14). Turning an enumeration into data later would mean remaking the project format and the type checks.
 - **Audio edges have a channel layout as their type.** The layout is data, as above, and is checked when an edge is connected. Layouts are converted by explicit conversion nodes; there is no implicit upmix or downmix (principle 1).
 - **Mixers have kinds.** The kind decides the placement parameters of each input, and what comes out: audio of a layout, or a scene.
-  - The stereo mixer: gain and pan (with a pan law that is a setting). Its output is stereo.
+  - The mixer that only adds: gain. Its inputs all have one layout, whichever it is, and so has its output. It chooses no number of loudspeakers.
+  - The stereo mixer: gain and pan (with a pan law that is a setting), for inputs in mono and in stereo. Its output is stereo.
   - The spatial mixer: gain, a position in three dimensions, the direction and directivity of the source, its spread and so on.
   - New kinds of mixer can be added without changing the model of the graph.
-- **The spatial mixer outputs a scene, and a renderer turns the scene into signals.** A scene is a type of edge of its own (§3.1). It carries its elements (objects, sets of Ambisonics components, signals for loudspeakers at any positions) as signals together with what changes in time about them: positions, directions, spread. From one scene, monitoring on headphones, a set of loudspeakers and an export as ADM can branch off.
-  - A signal and its position cannot drift apart. On edges of their own, positions could lose their match with the signals on the way through branches and subgraphs, and delay compensation (§3.5) would delay the one without the other.
+- **The spatial mixer outputs a scene, and a renderer turns the scene into signals.** Nothing before the renderer tells how many loudspeakers there are. A scene is a type of edge of its own (§3.1). It carries its elements (objects, sets of Ambisonics components, signals for loudspeakers at any positions) as signals together with what changes in time about them: positions, directions, spread. From one scene, monitoring on headphones, a set of loudspeakers and an export as ADM can branch off.
+  - A signal and its position cannot drift apart. On edges of their own, positions could lose their match with the signals on the way through branches and subgraphs.
   - The check of types refuses connections without a meaning, such as a scene straight into an equalizer.
   - The elements of a scene correspond to the objects, HOA and DirectSpeakers of ADM, so reading and writing them are direct.
   - The cost: nodes that work on scenes (rotation, the reverberation of a whole scene, renderers) have to be made for them, and ordinary audio nodes reach an element only by taking it out and putting it back.
 - **The type of a control is a value space (§3.1).** Were a position three scalar edges with each coordinate interpolated linearly, a source meant to circle the listener would pass close by the listener instead. A space of positions in three dimensions, which has both a straight line and an orbit around the listener as interpolations, avoids this.
-- The delays and the Doppler effect due to distance are time-varying delays inside the spatial mixer. They are signal processing, not a matter for delay compensation (§3.5).
+- **The renderer has the listener.** The places of a scene are seen from a fixed origin. Where the listener is and which way they face belong to the renderer, and so does what the distance does to a sound: its level, its delay and the Doppler effect. The listener can then move without the scene being made anew. A node of its own puts these effects into a signal for those who want them there. The delays are signal processing, not a matter for delay compensation (§3.5).
 - The directions of sources and of the listener are controls in the value space of orientations (quaternions, interpolated by spherical linear interpolation, §3.1). Where the listener's position and direction change discontinuously, as at a cut between cameras in a film, the change is a discontinuous segment of the lane.
 - **Sources are placed with the mouse, in a view of the space in three dimensions.** Three more views stand beside it, so that a source can be placed exactly: from above (x and y), from the front (x and z) and from the side (y and z). Selecting and editing work in all four together.
   - The mouse moves in two dimensions. A point on a view taken at an angle stands for endlessly many positions at different depths. In a view along an axis, a drag changes two coordinates and leaves the third as it is. In the view taken at an angle, a drag keeps the height, which changes only while a modifier key is held.
@@ -193,7 +196,7 @@ The inputs of continuous parameters follow these rules:
 
 ### 3.3 The timeline and the graph
 
-- Notes come from the timeline.
+- Notes that belong to a place in the song lie on the timeline. What is played on a keyboard, and the notes that nodes make, go along the same edges.
 - Each lane of the timeline corresponds one to one to a **source node** of the graph (a node that outputs notes, controls or audio). Lanes of marks (§4.4) have none, as nothing of them is heard.
   - A note lane is a source node that outputs notes. One lane can play several instruments, and event-processing nodes (an arpeggiator, transposition and so on) can be placed between.
   - A lane that enables a mixer's input is a control input of the mixer (its values Boolean, drawn as the ramps of §2.1). Such lanes are shown together, mixer by mixer.
@@ -209,6 +212,7 @@ The inputs of continuous parameters follow these rules:
   - **Exposed structural parameters:** the structural parameters of the nodes inside (the order of a filter and so on, §3.2) have no port, so the method above cannot expose them. A subgraph can therefore have **exposed structural parameters** without ports, constants of each instance; inside, structural parameters are bound to them. Changing one compiles the schedule again, as changing a structural parameter does.
   - **An audio port can leave its layout open.** What is inside then takes on the layout that comes there, instance by instance: one definition serves mono and stereo. Where two ports must have the same layout, as two signals that are summed inside, that is checked at each instance.
 - **Nesting:** subgraphs can be placed inside subgraphs, with no limit on the depth (principle 5). A subgraph that contains itself, directly or indirectly, is refused as a structural premise, since it would expand without end. The number of nodes after the expansion can grow exponentially with the depth. The size is computed before anything is expanded, and what cannot be handled is an error (§13.3).
+- **A subgraph can be placed in three ways:** as it is; as a loop, in which what comes out at some of its output ports goes back into some of its input ports after a time that is told for each; or once for each note that comes to one of its input ports, where every copy has states of its own.
 - **Expansion:** subgraphs are expanded flat at the compilation of the schedule (§5), so they cost nothing at run time.
   - **The checks expand nothing.** A graph with no cycle seen from outside can have one once it is expanded, depending on the paths inside its subgraphs. So each definition tells which of its input ports lead to which of its output ports, and which of them must have the same layout. Where it has an instance, the check goes by this alone.
   - A cycle is found if and only if the expanded graph has one: in the innermost network that holds the whole cycle, each passage through an instance leads from one of its inputs to one of its outputs. The check takes a time in proportion to the definitions, not to the expanded graph.
@@ -232,7 +236,7 @@ The time that the check and the expansion take, as medians on an i7-1360P:
 
 ### 3.5 Delay compensation
 
-As the graph is a DAG, the latency accumulated up to each node can be computed as a longest path. Where paths join, delays are inserted into the shorter paths to align them. As the topology does not change in time, the values of delay compensation change during playback only when the graph is edited (changes of structural parameters, and freezing and unfreezing, among the edits). Prerendering does not change them (§5.2).
+As the graph is a DAG, the latency accumulated up to each node can be computed as a longest path. Where paths join, delays are inserted into the shorter paths to align them. This holds for edges of every type: audio, notes, controls and scenes. As the topology does not change in time, the values of delay compensation change during playback only when the graph is edited (changes of structural parameters, and freezing and unfreezing, among the edits). Prerendering does not change them (§5.2).
 
 A plugin in another process (§10) can add delay for the exchange between processes. That delay is counted in the latency of its node, and compensated too.
 
@@ -617,7 +621,7 @@ A form multiplies the numbers of the row and adds to them, counted round, and te
 
 ## 5. Real-time processing
 
-The audio thread does not allocate memory, wait for locks, make system calls or do I/O. The only exceptions are the waits that the APIs of audio devices require (§8.2) and the synchronization with the processes of plugins (§10.4).
+The audio thread does not allocate memory, wait for locks, make system calls or do I/O. The only exceptions are the waits that the APIs of audio devices require (§8.2), the synchronization with the processes of plugins (§10.4), and the waits of the threads that compute one block together for one another.
 
 - **From an edit of the graph to its effect:** edit operations reach the audio process from the core process (§8.4), where they are compiled into a schedule on a thread that is not real-time, and then published to the audio thread.
   - The publication passes slots, allocated beforehand, by index, and the audio side takes a slot with `Mutex::try_lock`. This method needs no unsafe code.
@@ -1672,7 +1676,7 @@ Linux has the most items because MUTOS stacks small, independent mechanisms ther
   - Windows: `WaitOnAddress` cannot cross processes, so an event object or a semaphore.
   - Between Linux and a host in Wine (§10.13): a byte written into a pipe.
 - Every block makes a context switch between processes, so the number of processes adds directly to the latency and to the load on the CPU.
-- **One process for each plugin binary.** The instances of one product share one process. The latency and the load on the CPU are lower than with a process for each instance, and different products are isolated from each other.
+- **One process for each plugin binary.** The instances of one product share one process, but for the second instance by which a part is rendered in the background (§5.2): it has a host of its own, so that a crash there does not silence what is playing. The latency and the load on the CPU are lower than with a process for each instance, and different products are isolated from each other.
   - Hence when one instance of a binary crashes, the other instances in the same process go down with it. The restoring of §10.1 covers every instance in the process.
 - **The design of the IPC does not assume that both sides run on the same kernel**, so that the same format can serve plugins in a virtual machine (§10.9) later.
   - Messages and the layout of shared memory hold no pointers, no handles and no numbers of file descriptors. Places are offsets from the start of the shared memory.
@@ -2023,7 +2027,7 @@ project.mutos/
   - The manifest holds the name and the version of the format.
   - Later versions **only add** items, and never change the meaning of existing ones.
   - What a newer version adds, be it a line, a part of one or a file, is kept when read, and written back (§11.3). It is not lost when it passes through an older MUTOS.
-  - Unknown kinds of node are kept with their ports and edges, and shown in the graph as "unknown nodes". Such a node cannot be computed, so it outputs silence, and MUTOS shows that it does.
+  - Unknown kinds of node are kept with their ports and edges, and shown in the graph as "unknown nodes". Such a node cannot be computed. In playback it outputs silence, and MUTOS shows that it does. An export stops and lists all that cannot be computed, missing media and plugins among it. The user then chooses for each: silence, its input as it is, or only what is not known left out.
   - Where a meaning must change, the name of the format or its major version changes, and a conversion from older versions is written. An older MUTOS does not open a project of a major version that it does not know.
 
 ### 11.3 The format of the files of text
