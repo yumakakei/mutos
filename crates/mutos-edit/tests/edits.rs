@@ -12,13 +12,13 @@ use std::collections::TryReserveError;
 
 use mutos_edit::{Changes, Edit, Entry, Extent, History, Limits, Problem, Project, Refused, Scope, Step, Work};
 use mutos_graph::{
-    Constant, Constants, Definition, Digest, Domain, Id, Interface, Kind, Kinds, Layout, Name, Network, Node,
-    Parameter, Real, Setting, Sink, Slot, Source, Space, Table, Value, What,
+    Constant, Constants, Definition, Digest, Domain, Entrance, Id, Interface, Kind, Kinds, Layout, Name, Network, Node,
+    Output, Parameter, Real, Setting, Sink, Slot, Source, Space, Table, Value, Weight, What,
 };
 use mutos_timeline::{
-    Audio, Beats, Clip, Content, Control, ControlPoint, Degree, Fade, Guide, GuideContent, Interval, Lane, Layer, Mark,
-    Medium, Note, NoteFault, Notes, Pitch, Points, Position, Reference, Role, Scale, Seconds, Sound, Spelling, Take,
-    Tuned, Way,
+    Audio, Beats, Choice, Clip, Content, Control, ControlPoint, Degree, Fade, Form, Guide, GuideContent, Interval,
+    Lane, Layer, Letter, Mark, Medium, Member, Note, NoteFault, Notes, Pitch, Points, Position, Reference, Role,
+    Rooted, Row, Scale, Seconds, Signs, Sound, Spelling, Statement, Take, Tuned, Way,
 };
 
 /// No kinds of nodes but lanes.
@@ -201,6 +201,259 @@ fn a_step_that_would_leave_something_wrong_changes_nothing() {
         ),
     ] {
         assert_eq!(project.apply(&mut [edit], &NoKinds), Err(expected));
+    }
+}
+
+/// The definition 40, whose network has nothing in it, and an instance of it, 41, whose output comes back to itself.
+fn a_circle() -> Vec<Edit> {
+    let slot = |name| Slot::from(Name::new(name).expect("a name"));
+    let port = |name| Name::new(name).expect("a name");
+    let instance = Node {
+        kind: Kind::Subgraph(id(40)),
+        rows: vec![],
+        settings: Table::default(),
+    };
+    let mut through = Definition::default();
+    let audio = (Entrance::Audio(None), Output::Audio(None));
+    through.inputs.insert(port("in"), audio.0).expect("memory");
+    through.outputs.insert(port("out"), audio.1).expect("memory");
+    let (sink, source) = (Sink::Output(port("out")), Source::Input(port("in")));
+    through.network.edges.insert(sink, source).expect("memory");
+    let back = (Sink::Node(id(41), slot("in")), Source::Node(id(41), slot("out")));
+    vec![
+        Edit::Definitions(Changes::one(id(40), Some(through))),
+        Edit::Nodes(None, Changes::one(id(41), Some(instance))),
+        Edit::Edges(None, Changes::one(back.0, Some(back.1))),
+    ]
+}
+
+/// What is unknown or wrong already lets no step bring something that weighs more.
+#[test]
+fn no_step_makes_things_worse_than_they_are() {
+    let role = Role::Tempo;
+    // A tempo that a later version knows, and one that nobody does.
+    let unknown = || vec![Edit::GoesBy(Changes::one(role.clone(), Some(id(30))))];
+    let wrong = || vec![Edit::GoesBy(Changes::one(role.clone(), Some(id(31))))];
+    let refuses = |project: &mut Project, mut edits: Vec<Edit>| match project.apply(&mut edits, &NoKinds) {
+        Ok(_) => None,
+        Err(Refused::Problems(problems)) => Some(problems.len()),
+        Err(other) => panic!("{other}"),
+    };
+    // Where all is right, nothing else is left.
+    let (mut project, _) = begun();
+    project.next = id(40);
+    project.beyond = numbers(&[30]);
+    for edits in [unknown(), wrong(), a_circle()] {
+        assert_eq!(refuses(&mut project, edits), Some(1));
+    }
+    // The file of a lane is missing, or a later version has written it. Its node is there.
+    project.timeline.lanes.remove(&id(3));
+    project.timeline.order = vec![id(1)];
+    project.beyond.insert(id(3), ()).expect("memory");
+    assert_eq!(weights(&project), [Weight::Unknown]);
+    assert_eq!(project.rest(&NoKinds).expect("a part").silent, [id(3)]);
+    assert_eq!(
+        (refuses(&mut project, wrong()), refuses(&mut project, a_circle())),
+        (Some(1), Some(1))
+    );
+    assert_eq!(refuses(&mut project, unknown()), None);
+    assert_eq!(weights(&project), [Weight::Unknown; 2]);
+    // Someone has written something wrong into a file.
+    project.beyond = Table::EMPTY;
+    assert_eq!(weights(&project), [Weight::Part; 2]);
+    assert_eq!(refuses(&mut project, a_circle()), Some(1));
+    assert_eq!(refuses(&mut project, wrong()), None);
+    // Where signals go round already, a step may leave them so.
+    let mut round = Project {
+        next: id(40),
+        ..Project::default()
+    };
+    round.follow(&mut a_circle()).expect("a circle");
+    assert!(round.rest(&NoKinds).is_err());
+    assert_eq!(refuses(&mut round, wrong()), None);
+    assert!(matches!(round.check(&NoKinds), Err(Refused::Problems(problems)) if problems.len() == 2));
+}
+
+fn own(project: &mut Project) -> &mut Lane {
+    project.timeline.lanes.get_mut(&id(1)).expect("a lane")
+}
+
+fn notes(project: &mut Project) -> &mut Notes {
+    let Content::Notes(notes) = &mut own(project).content else {
+        panic!("a lane of notes")
+    };
+    notes
+}
+
+/// A change that someone makes to a project by hand.
+type Change<'a> = &'a dyn Fn(&mut Project);
+
+fn guide(content: GuideContent) -> Guide {
+    let name = String::new();
+    Guide { name, content }
+}
+
+/// An edge from the output of one node to the input of another one.
+fn join(project: &mut Project, from: u64, to: u64) {
+    let slot = |name| Slot::from(Name::new(name).expect("a name"));
+    let (sink, source) = (Sink::Node(id(to), slot("in")), Source::Node(id(from), slot("out")));
+    project.graph.network.edges.insert(sink, source).expect("memory");
+}
+
+/// The node 20, an instance of the definition 30.
+fn instance(project: &mut Project) {
+    let kind = Kind::Subgraph(id(30));
+    let (rows, settings) = (vec![], Table::default());
+    let node = Node { kind, rows, settings };
+    project.graph.network.nodes.insert(id(20), node).expect("memory");
+}
+
+/// The statement 21 of a row.
+fn statement(project: &mut Project, row: u64) {
+    let (row, form) = (id(row), Form::PRIME);
+    let statements = &mut project.timeline.statements;
+    statements.insert(id(21), Statement { row, form }).expect("memory");
+}
+
+/// The note 22, which stands for the first number of a statement.
+fn stands(project: &mut Project, statement: u64) {
+    let (statement, at) = (id(statement), 0);
+    let mut own = note(0, 60.0);
+    own.rows = vec![Member { statement, at }];
+    let layer = notes(project).layers.get_mut(&id(2)).expect("a layer");
+    layer.notes.insert(id(22), own).expect("memory");
+}
+
+/// What the reasons weigh for which something is left out of a project.
+fn weights(project: &Project) -> Vec<Weight> {
+    let rest = project.rest(&NoKinds).expect("a part");
+    rest.aside.iter().map(|(weight, _)| *weight).collect()
+}
+
+fn numbers(numbers: &[u64]) -> Table<Id, ()> {
+    Table::of(numbers.iter().map(|number| (id(*number), ())).collect()).expect("different numbers")
+}
+
+/// Whatever refers to the number of something that a later version knows is unknown, and everything else is computed.
+#[test]
+fn what_refers_to_something_beyond_is_not_wrong() {
+    let harmony = |project: &mut Project| {
+        let (root, scale, bass) = (Pitch::natural(Letter::C, 4), id(30), None);
+        let points = Table::of(vec![(beats(0), Some(Rooted { root, scale, bass }))]).expect("a point");
+        let harmony = guide(GuideContent::Harmony(points));
+        project.timeline.guides.insert(id(23), harmony).expect("memory");
+    };
+    let tuning = |project: &mut Project| {
+        let (scale, root, reference) = (id(30), Spelling::C, Reference::a(440.0).expect("a frequency"));
+        let points = Table::of(vec![(beats(0), Some(Tuned { scale, root, reference }))]).expect("a point");
+        let tuning = guide(GuideContent::Tuning(points));
+        project.timeline.guides.insert(id(23), tuning).expect("memory");
+    };
+    let row = |project: &mut Project| {
+        let (name, of, order) = (String::new(), id(30), vec![]);
+        let row = Row { name, of, order };
+        project.timeline.rows.insert(id(20), row).expect("memory");
+    };
+    let without_a_lane = |project: &mut Project| {
+        project.graph.network.nodes.remove(&id(3));
+        project.timeline.lanes.remove(&id(3));
+        project.timeline.order = vec![id(1)];
+        join(project, 30, 1);
+    };
+    let changes: [(&str, Change<'_>); 12] = [
+        ("an edge from it", &without_a_lane),
+        ("an edge to it", &|project| join(project, 1, 30)),
+        ("an instance of it", &instance),
+        ("a row of its notes", &row),
+        ("a statement of it", &|project| statement(project, 30)),
+        ("a note that stands in it", &|project| stands(project, 30)),
+        ("a tempo", &|project| {
+            project.timeline.goes_by.insert(Role::Tempo, id(30)).expect("memory");
+        }),
+        ("the tempo of a lane", &|project| {
+            own(project).goes_by.insert(Role::Tempo, Some(id(30))).expect("memory");
+        }),
+        ("a scale", &harmony),
+        ("a tuning", &tuning),
+        ("a layer", &|project| {
+            _ = notes(project).chosen.insert(beats(0), id(30)).expect("memory");
+        }),
+        ("a place in the order", &|project| project.timeline.order.push(id(30))),
+    ];
+    for (what, change) in changes {
+        let (mut project, _) = begun();
+        change(&mut project);
+        for (beyond, weight) in [
+            (numbers(&[]), Weight::Part),
+            (numbers(&[30]), Weight::Unknown),
+            (numbers(&[29, 31]), Weight::Part),
+        ] {
+            project.beyond = beyond;
+            assert_eq!(weights(&project), [weight], "{what}, {:?}", project.beyond);
+        }
+    }
+}
+
+/// What is there and does not fit is wrong, even if something else has the same number: a port that an instance does not have, and
+/// a guide that tells of something else. A note does not stand in a row that is missing, though its statement is there.
+#[test]
+fn what_is_there_and_does_not_fit_is_wrong() {
+    let port = |project: &mut Project| {
+        instance(project);
+        let definition = Definition::default();
+        project.graph.definitions.insert(id(30), definition).expect("memory");
+        join(project, 1, 20);
+    };
+    let other = |project: &mut Project| {
+        let signs = guide(GuideContent::Signs(Signs::default()));
+        project.timeline.guides.insert(id(30), signs).expect("memory");
+        project.timeline.goes_by.insert(Role::Tempo, id(30)).expect("memory");
+    };
+    let lost = |project: &mut Project| {
+        statement(project, 30);
+        stands(project, 21);
+    };
+    let changes: [(Change<'_>, &[Weight]); 3] = [
+        (&port, &[Weight::Part]),
+        (&other, &[Weight::Part]),
+        (&lost, &[Weight::Unknown; 2]),
+    ];
+    for (change, expected) in changes {
+        let (mut project, _) = begun();
+        change(&mut project);
+        project.beyond = numbers(&[20, 30]);
+        assert_eq!(weights(&project), expected);
+    }
+}
+
+/// A clip has values for a lane, and is heard by a take.
+#[test]
+fn a_clip_may_tell_of_what_a_later_version_knows() {
+    let values = |clip: &mut Clip| _ = clip.controls.insert(id(30), Points::default()).expect("memory");
+    let take = |clip: &mut Clip| {
+        let (take, fade) = (id(30), Fade::NONE);
+        _ = clip
+            .chosen
+            .insert(Seconds::ZERO, Choice { take, fade })
+            .expect("memory");
+    };
+    let changes: [&dyn Fn(&mut Clip); 2] = [&values, &take];
+    for change in changes {
+        let (mut project, mut history) = begun();
+        let mut own = clip(24);
+        change(&mut own);
+        let layout = Layout::named("mono").expect("memory").expect("a layout");
+        let clips = Table::default();
+        let audio = new_lane(4, Content::Audio(Audio { layout, clips }), &[1, 3, 4]);
+        history.make(&mut project, audio, &NoKinds).expect("a lane");
+        let lane = project.timeline.lanes.get_mut(&id(4)).expect("a lane");
+        let Content::Audio(audio) = &mut lane.content else {
+            panic!("a lane of audio")
+        };
+        audio.clips.insert(id(25), own).expect("memory");
+        assert_eq!(weights(&project), [Weight::Part]);
+        project.beyond = numbers(&[30]);
+        assert_eq!(weights(&project), [Weight::Unknown]);
     }
 }
 
@@ -443,6 +696,8 @@ fn what_is_wrong_already_is_put_right_one_by_one() {
     };
     let of_note = |number| Problem::Timeline(mutos_timeline::Problem::Note(id(number), NoteFault::Length));
     assert_eq!(wrong(&project), [of_note(20), of_note(30), Problem::Number(id(30))]);
+    // Of what a number tells that two things have, nobody knows.
+    assert!(matches!(project.rest(&NoKinds), Err(Refused::Problems(all)) if all.len() == 3));
     let mut put = |history: &mut History, number, new: Option<Note>| {
         let edits = vec![Edit::Notes(id(1), id(2), Changes::one(id(number), new))];
         let done = history.make(&mut project, step("note", edits, None), &NoKinds);

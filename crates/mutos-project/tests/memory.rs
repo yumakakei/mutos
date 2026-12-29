@@ -9,10 +9,11 @@
 //! Wherever memory runs out while a file is read or written, that is told, and nothing else is made of it: the files of a
 //! song, as they are and with anything changed in them, and the folder in which they are saved.
 
+use std::collections::TryReserveError;
 use std::fmt::{self, Debug};
 
 use mutos_edit::{History, Refused};
-use mutos_graph::{Digest, Id, Name, Table};
+use mutos_graph::{Constants, Digest, Id, Interface, Kinds, Name, Node, Table};
 use mutos_hash::sha512;
 use mutos_project::folder::{Last, Opened, Saved, State, Unopened, Unsaved, finish, open, save};
 use mutos_project::{
@@ -27,9 +28,19 @@ mod plenty;
 mod scarce;
 
 use documents::Parts;
+use documents::edits::graphs::kinds::TestKinds;
 use documents::files::{self as properties, SONG};
 use plenty::{Files, NoMemory};
 use scarce::{whatever_is_refused, with_all};
+
+/// The kinds of the tests, which always have the memory that they need.
+struct Rich;
+
+impl Kinds for Rich {
+    fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
+        with_all(|| TestKinds.interface(id, node, set))
+    }
+}
 
 /// Whether a text is a file of a form, and whatever is refused while it is read and written.
 fn is_one<T: PartialEq + Debug>(
@@ -162,6 +173,21 @@ fn a_whole_project_is_read_and_written_with_any_memory() {
     // Two things without a number, and one that this version does not know.
     assert_eq!((found.document.project.next.get(), found.notices.len()), (94, 1));
     whatever_is_refused("a small project", || found.document.write().ok());
+    // What can be computed of it, with something in it without which some of its nodes do not sound right.
+    let graph = "mutos graph 1\nnode #1 lane\nnode #2 lane !later=1\nnode #3 lane\nnode #4 gain\n  !set later 1\n  !set level 5:4\n\
+                 !edge #4.out #4.in !later=1\n!edge #4.side #4.side\ndefinition #6\n  !input a scene\n";
+    let guides = "mutos guides 1\nby tempo #5\ntempo #5\n  point 0 120.0 !later=1\n";
+    let strange = read(&[
+        ("graph.txt", graph.as_bytes()),
+        ("timelines/1/guides.txt", guides.as_bytes()),
+    ]);
+    let document = strange.expect("a project").document;
+    let told = whatever_is_refused("what is strange in it", || match document.rest(&Rich) {
+        Err(Refused::Memory) => None,
+        Err(refused) => Some(with_all(|| format!("{refused:?}"))),
+        Ok(rest) => Some(with_all(|| format!("{:?} {}", rest.silent, rest.aside.len()))),
+    });
+    println!("{told}");
     let wrong = read(&[("graph.txt", b"mutos graph 2\n"), ("meta.txt", b"\xFF")]);
     assert!(matches!(wrong, Err(Unread::Wrong(wrong)) if wrong.len() == 2));
 }

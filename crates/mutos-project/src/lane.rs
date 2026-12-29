@@ -9,6 +9,7 @@
 //! The files of the lanes, one for each (docs/DESIGN.md §4.4, §11.4).
 
 use std::fmt::{self, Write as _};
+use std::sync::Arc;
 
 use mutos_edit::Frame;
 use mutos_graph::{Constant, Digest, Id, Layout, Name, Real, Space, Table};
@@ -22,7 +23,7 @@ use crate::music::{
     Driven, DrivenNote, Faded, Lasting, Listed, Point, Pressed, Sounding, beats, controller, fade, list,
     note_controller, pad, pitch, point, seconds, span, told,
 };
-use crate::reader::{self, Filling, Reader, Whole};
+use crate::reader::{Filling, Reader, Told, Whole, told_by};
 use crate::scales::named;
 use crate::values::{Below, Channels, Decimal, Fixed, Kind, Named, digest, fraction, layout, name, real, space};
 use crate::words::{Fault, Gathered, Numbering, Page, Stop, Words, Wrong, id, text, whole};
@@ -608,12 +609,12 @@ impl Place {
         } else {
             Target::Note(words.read(name)?)
         };
-        let constant = words.read(reader::told)?;
+        let (first, constant) = told_by(&mut words)?;
         let unknown = none(words)?;
         match constant {
-            reader::Told::Whole(constant) => self.marked(at, target, constant, unknown),
-            reader::Told::Below(parts) => {
-                self.filling = Some(Filling::new(target, at, parts, unknown)?);
+            Told::Whole(constant) => self.marked(at, target, constant, unknown),
+            Told::Below(parts) => {
+                self.filling = Some(Filling::new(target, at, (first, parts), unknown)?);
                 Ok(())
             }
         }
@@ -695,6 +696,7 @@ impl Reader for Place {
     fn filled(&mut self, at: At<'_>, target: Target, whole: Whole, unknown: Unknown) -> Result<(), Stop> {
         match whole {
             Whole::Constant(constant) => self.marked(at, target, constant, unknown),
+            Whole::Unknown(text) => self.marked(at, target, Constant::Unknown(Arc::new(text)), unknown),
             Whole::Metre(_) => Ok(()),
         }
     }

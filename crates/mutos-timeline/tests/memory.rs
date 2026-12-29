@@ -34,6 +34,13 @@ fn timelines_are_checked_with_any_memory() {
             Err(Refusal::Memory) => None,
         });
         right += usize::from(found.is_ok());
+        let heard = whatever_is_refused(&what, || match timeline.rest() {
+            Ok(heard) => Some(Ok(heard.aside)),
+            Err(Refusal::Problems(problems)) => Some(Err(problems)),
+            Err(Refusal::Memory) => None,
+        });
+        let all = heard.unwrap_or_else(|problems| problems);
+        assert_eq!(all, found.err().unwrap_or_default(), "{what}");
         for (_, scale) in timeline.scales.entries() {
             for first in 0..scale.up.len() {
                 if scale.mode(first, String::new()).is_some() {

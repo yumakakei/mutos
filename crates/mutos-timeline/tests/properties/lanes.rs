@@ -1486,6 +1486,7 @@ pub fn holds(timeline: &Timeline) {
     };
     let once: BTreeSet<Problem> = found.iter().cloned().collect();
     assert_eq!(once.len(), found.len(), "{found:?}");
+    leaves_the_rest(timeline, &found);
     let mut told: BTreeMap<(Holder, Rational), Vec<ControlFault>> = BTreeMap::new();
     let mut others = BTreeSet::new();
     for problem in once {
@@ -1532,6 +1533,139 @@ pub fn holds(timeline: &Timeline) {
     }
 }
 
+/// What is wrong keeps nothing else from being heard: those lanes alone are silent in which something wrong is heard, or of which
+/// nothing tells when or how high something in them sounds.
+fn leaves_the_rest(timeline: &Timeline, found: &[Problem]) {
+    let is_double = found.iter().any(|problem| matches!(problem, Problem::Number(_)));
+    let heard = match timeline.rest() {
+        Ok(heard) => heard,
+        Err(Refusal::Problems(all)) => return assert!(is_double && all == found, "{all:?}, {found:?}"),
+        Err(Refusal::Memory) => panic!("no memory"),
+    };
+    assert!(!is_double && heard.aside == found, "{:?}, {found:?}", heard.aside);
+    // Each guide has its map but for those that make none.
+    let has_map = |role: Role| {
+        let guides = timeline.guides.entries().iter();
+        let guides = guides.filter(move |(_, guide)| serves(&role, &guide.content));
+        let is_none = |id: Id| {
+            found
+                .iter()
+                .any(|problem| matches!(problem, Problem::Map(own, _) if *own == id))
+        };
+        guides.map(|(id, _)| *id).filter(move |id| !is_none(*id))
+    };
+    assert!(ids(&heard.maps.clocks).eq(has_map(Role::Tempo)));
+    assert!(ids(&heard.maps.metres).eq(has_map(Role::Metre)));
+    let silent = timeline.lanes.entries().iter().filter(|(id, lane)| {
+        let is_wrong = found.iter().any(|problem| is_heard_in(problem, *id, lane));
+        let clock = timeline.clock(&heard.maps, lane);
+        is_wrong || (lies_at_beats(lane) && clock.is_none()) || (has_names(lane) && !is_in_tune(timeline, lane))
+    });
+    let silent: Vec<Id> = silent.map(|(id, _)| *id).collect();
+    assert_eq!(heard.silent, silent, "{found:?} of {timeline:?}");
+    // Of all others, it is told when and how high everything sounds.
+    for (id, lane) in timeline.lanes.entries() {
+        let Content::Notes(notes) = &lane.content else { continue };
+        for (_, note) in notes
+            .layers
+            .entries()
+            .iter()
+            .flat_map(|(_, layer)| layer.notes.entries())
+        {
+            let is_told = timeline
+                .clock(&heard.maps, lane)
+                .and_then(|clock| note.heard(clock))
+                .is_some()
+                && (note.pitch.is_none() || timeline.height(lane, note).is_some());
+            assert!(is_told || silent.contains(id), "{note:?} of {id}");
+        }
+    }
+}
+
+/// Whether what is wrong is heard in a lane: in something that it has.
+fn is_heard_in(problem: &Problem, id: Id, lane: &Lane) -> bool {
+    let has = |part: Id| match &lane.content {
+        Content::Notes(notes) => notes
+            .layers
+            .entries()
+            .iter()
+            .any(|(layer, own)| *layer == part || ids(&own.notes).any(|note| note == part)),
+        Content::Audio(audio) => audio
+            .clips
+            .entries()
+            .iter()
+            .any(|(clip, own)| *clip == part || ids(&own.takes).any(|take| take == part)),
+        Content::Control(_) | Content::Marks(_) => false,
+    };
+    match problem {
+        Problem::Point(holder, ..) => match holder {
+            Holder::Lane(own) => *own == id,
+            Holder::Layer(part, _) | Holder::Note(part, _) | Holder::Level(part) | Holder::Clip { clip: part, .. } => {
+                has(*part)
+            }
+        },
+        Problem::NoLayer(own, _) => *own == id,
+        Problem::Controller(part, _)
+        | Problem::Note(part, _)
+        | Problem::Clip(part, _)
+        | Problem::Take(part, _)
+        | Problem::Choice(part, _) => has(*part),
+        _ => false,
+    }
+}
+
+/// Whether something that is heard of a lane lies at a beat.
+fn lies_at_beats(lane: &Lane) -> bool {
+    match &lane.content {
+        Content::Notes(notes) => {
+            let mut layers = notes.layers.entries().iter();
+            layers.any(|(_, layer)| layer.notes.len() + layer.controls.len() > 0)
+        }
+        Content::Control(control) => !control.points.0.is_empty(),
+        Content::Audio(audio) => {
+            let mut clips = audio.clips.entries().iter();
+            clips.any(|(_, clip)| matches!(clip.at, Position::Beat(_)))
+        }
+        Content::Marks(_) => false,
+    }
+}
+
+fn has_names(lane: &Lane) -> bool {
+    let Content::Notes(notes) = &lane.content else {
+        return false;
+    };
+    let mut notes = notes
+        .layers
+        .entries()
+        .iter()
+        .flat_map(|(_, layer)| layer.notes.entries());
+    notes.any(|(_, note)| matches!(note.pitch, Some(Pitch::Named { .. })))
+}
+
+/// Whether the tuning of a lane is whole: it goes by none, or by one all of whose scales are there and are one.
+fn is_in_tune(timeline: &Timeline, lane: &Lane) -> bool {
+    let Some(guide) = guide_of(timeline, lane, &Role::Tuning) else {
+        return true;
+    };
+    let mut guides = timeline.guides.entries().iter();
+    let Some((_, guide)) = guides.find(|(id, _)| *id == guide) else {
+        return false;
+    };
+    let GuideContent::Tuning(points) = &guide.content else {
+        return false;
+    };
+    points
+        .entries()
+        .iter()
+        .filter_map(|(_, tuned)| tuned.as_ref())
+        .all(|tuned| {
+            let hertz = tuned.reference.hertz.get();
+            let mut scales = timeline.scales.entries().iter();
+            let scale = scales.find(|(id, _)| *id == tuned.scale);
+            hertz > 0.0 && hertz.is_finite() && scale.is_some_and(|(_, scale)| scale_fault(scale).is_none())
+        })
+}
+
 /// Every tempo and every guide of metres of a timeline that is right has its map, and every lane goes by the one that it tells,
 /// or by that of the whole, or by none: then its beats are seconds.
 fn sounds(timeline: &Timeline, maps: &Maps) {
@@ -1544,7 +1678,7 @@ fn sounds(timeline: &Timeline, maps: &Maps) {
     assert!(ids(&maps.clocks).eq(of(Role::Tempo)));
     assert!(ids(&maps.metres).eq(of(Role::Metre)));
     for (_, lane) in timeline.lanes.entries() {
-        let clock = timeline.clock(maps, lane);
+        let clock = timeline.clock(maps, lane).expect("one whose guides are right");
         let tempo = match goes_by(timeline, lane, &Role::Tempo) {
             Some(GuideContent::Tempo(tempo)) => Some(tempo),
             _ => None,
@@ -1586,12 +1720,18 @@ fn sounds(timeline: &Timeline, maps: &Maps) {
     }
 }
 
-/// What the lane goes by for a role: what it tells itself, or else what the whole timeline does.
-fn goes_by<'a>(timeline: &'a Timeline, lane: &Lane, role: &Role) -> Option<&'a GuideContent> {
+/// The number of the guide by which a lane goes for a role: what it tells itself, or else what the whole timeline does.
+fn guide_of(timeline: &Timeline, lane: &Lane, role: &Role) -> Option<Id> {
     let own = lane.goes_by.entries().iter().find(|(other, _)| other == role);
     let all = timeline.goes_by.entries().iter().find(|(other, _)| other == role);
     let id = own.map_or_else(|| all.map(|(_, id)| *id), |(_, id)| *id);
     assert_eq!(timeline.guide(Some(lane), role), id);
+    id
+}
+
+/// What such a guide holds, if it is there.
+fn goes_by<'a>(timeline: &'a Timeline, lane: &Lane, role: &Role) -> Option<&'a GuideContent> {
+    let id = guide_of(timeline, lane, role);
     let guide = timeline.guides.entries().iter().find(|(other, _)| Some(*other) == id);
     guide.map(|(_, guide)| &guide.content)
 }
@@ -1606,20 +1746,24 @@ fn holding<T>(points: &Table<Beats, T>, at: Beats) -> Option<&T> {
 /// A note sounds as the tuning of its lane has it, is written as it tells or as its key has it, and stands for the numbers of
 /// the rows to which it belongs.
 fn is_as_told(timeline: &Timeline, lane: &Lane, note: &Note) {
-    let tuned = match goes_by(timeline, lane, &Role::Tuning) {
-        Some(GuideContent::Tuning(points)) => holding(points, note.at).and_then(Option::as_ref),
-        _ => None,
+    // Where the lane goes by a tuning that is not there or is none, nothing tells what a name sounds like.
+    let (tuned, mut is_untold) = match goes_by(timeline, lane, &Role::Tuning) {
+        Some(GuideContent::Tuning(points)) => (holding(points, note.at).and_then(Option::as_ref), false),
+        _ => (None, guide_of(timeline, lane, &Role::Tuning).is_some()),
     };
     let scale = |id: &Id| ids(&timeline.scales).position(|other| other == *id);
     let scale = |id: &Id| scale(id).map(|at| &timeline.scales.entries()[at].1);
     let tuning = tuned.and_then(|tuned| Tuning::new(scale(&tuned.scale)?, &tuned.root, &tuned.reference));
+    is_untold |= tuned.is_some() && tuning.is_none();
+    assert_eq!(timeline.tuning(lane, note.at).is_none(), is_untold, "{timeline:?}");
     let tuning = tuning.unwrap_or(Tuning::EQUAL);
     let height = |pitch: &Pitch| match pitch {
         Pitch::Named { spelling, octave } => tuning.height(spelling, *octave),
         Pitch::Height { semitones, .. } => DoubleDouble::from_f64(semitones.get()),
     };
     let sounds = timeline.height(lane, note);
-    assert_eq!(sounds.is_some(), note.pitch.is_some());
+    let is_named = matches!(note.pitch, Some(Pitch::Named { .. }));
+    assert_eq!(sounds.is_some(), note.pitch.is_some() && !(is_named && is_untold));
     if let Some((sounds, pitch)) = sounds.zip(note.pitch.as_ref()) {
         // Both are within 2⁻⁹⁷ of the numbers of which they come. A height that a note tells itself is just that.
         let (scale, root, reference) = match (pitch, tuned) {

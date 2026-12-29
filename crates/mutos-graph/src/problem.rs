@@ -48,6 +48,17 @@ pub struct Problem {
     pub what: What,
 }
 
+/// How much of a graph a problem keeps from being computed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Weight {
+    /// What it speaks of, and that alone. A later version may know that, and then nothing is wrong.
+    Unknown,
+    /// What it speaks of, and that alone: [`Graph::rest`](crate::Graph::rest) is the graph without it.
+    Part,
+    /// All of it.
+    Whole,
+}
+
 /// The kinds of problems.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum What {
@@ -93,10 +104,51 @@ pub enum What {
         /// outputs lead.
         takes: Vec<Layout>,
     },
-    /// The node has no such parameter.
+    /// The definition of which the node is an instance has no such port or parameter.
     NoParameter(Id, Slot),
     /// The node's parameter is set to something that is none of its values.
     Setting(Id, Slot),
+    /// The edge into this port begins at one that this version does not know, of a node of a kind that it does, or of a
+    /// definition.
+    UnknownSource(Sink),
+    /// The edge leads to a port that this version does not know, of a node of a kind that it does, or of a definition.
+    UnknownSink(Sink),
+    /// The node is of a kind that this version knows, but not with this parameter.
+    UnknownParameter(Id, Slot),
+    /// The node's parameter is set to something that this version cannot read, or to a choice that it does not know.
+    UnknownValue(Id, Slot),
+}
+
+impl What {
+    /// How much of the graph it keeps from being computed.
+    #[must_use]
+    pub const fn weight(&self) -> Weight {
+        match self {
+            Self::UnknownSource(_) | Self::UnknownSink(_) | Self::UnknownParameter(..) | Self::UnknownValue(..) => {
+                Weight::Unknown
+            }
+            // The port may have more names in a later version, and take these then.
+            Self::Type {
+                arrives: Type::Control(Space::Choice(_)),
+                takes: Type::Control(Space::Choice(_)),
+                ..
+            } => Weight::Unknown,
+            Self::NoDefinition(_)
+            | Self::LaneWithin(_)
+            | Self::NoSource(_)
+            | Self::NoSink(_)
+            | Self::Type { .. }
+            | Self::Layout { .. }
+            | Self::NoParameter(..)
+            | Self::Setting(..) => Weight::Part,
+            Self::Number(_)
+            | Self::ContainsItself(_)
+            | Self::Default(_)
+            | Self::SameName(_)
+            | Self::Circle(_)
+            | Self::Size => Weight::Whole,
+        }
+    }
 }
 
 /// The type of a port.

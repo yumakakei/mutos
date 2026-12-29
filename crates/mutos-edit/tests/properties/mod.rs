@@ -12,13 +12,13 @@
 
 #![allow(dead_code, reason = "the fuzz target and each file of tests take what they need")]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, TryReserveError};
 use std::fmt::Debug;
 
-use mutos_edit::{Changes, Edit, Entry, Extent, Frame, History, Moment, Parts, Project, Refused, Scope, Step};
+use mutos_edit::{Changes, Edit, Entry, Extent, Frame, History, Moment, Parts, Problem, Project, Refused, Scope, Step};
 use mutos_graph::{
-    Constant, Definition, Digest, Entrance, Graph, Id, Kind, Name, Network, Node, Output, Parameter, Real, Setting,
-    Sink, Slot, Source, Table, Unit, Value,
+    Constant, Constants, Definition, Digest, Entrance, Graph, Id, Interface, Kind, Kinds, Name, Network, Node, Output,
+    Parameter, Real, Setting, Sink, Slot, Source, Table, Unit, Value, Weight,
 };
 use mutos_timeline::{
     Beats, ChannelControl, Choice, Clip, Content, ControlPoint, Guide, Lane, Layer, Mark, Medium, Note, Points, Role,
@@ -66,6 +66,7 @@ pub fn copy(project: &Project) -> Project {
         states: project.states.clone(),
         work: project.work.clone(),
         next: project.next,
+        beyond: project.beyond.clone(),
     }
 }
 
@@ -399,8 +400,107 @@ fn plainly(before: &Project, edits: &[Edit]) -> Option<Project> {
     if graph.keys().any(is_twice) || !can_be_told(&project) {
         return None;
     }
-    let is_right = |project: &Project| project.check(&TestKinds).is_ok();
-    (is_right(&project) || !is_right(before)).then_some(project)
+    (heaviest(&project) <= heaviest(before)).then_some(project)
+}
+
+/// How much the heaviest of all that is wrong or unknown weighs.
+fn heaviest(project: &Project) -> Option<Weight> {
+    match project.rest(&TestKinds) {
+        Ok(rest) => rest.aside.iter().map(|(weight, _)| *weight).max(),
+        Err(Refused::Problems(_)) => Some(Weight::Whole),
+        Err(refused) => panic!("{refused}"),
+    }
+}
+
+/// The kinds of nodes of the tests, those of lanes by what the lanes give.
+struct OwnKinds<'a>(&'a Project);
+
+impl Kinds for OwnKinds<'_> {
+    fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
+        if node.kind != Kind::Lane {
+            return TestKinds.interface(id, node, set);
+        }
+        let mut lanes = self.0.timeline.lanes.entries().iter();
+        let output = lanes
+            .find(|(other, _)| *other == id)
+            .and_then(|(_, lane)| lane.output());
+        Ok(output.map(|output| Interface {
+            outputs: Table::of(vec![(Name::new("out").expect("a name").into(), output)]).expect("one port"),
+            ..Interface::default()
+        }))
+    }
+}
+
+/// What can be computed of a project is what can be of its graph and of its timeline, and what is wrong or unknown keeps nothing
+/// else from that.
+pub fn leaves_the_rest(project: &Project) {
+    let mut problems = Vec::new();
+    let graph = match project.graph.rest(&OwnKinds(project)) {
+        Ok(mut rest) => {
+            problems.extend(std::mem::take(&mut rest.aside).into_iter().map(Problem::Graph));
+            Some(rest)
+        }
+        Err(mutos_graph::Refusal::Problems(all)) => {
+            problems.extend(all.into_iter().map(Problem::Graph));
+            None
+        }
+        Err(refusal) => panic!("{refusal}"),
+    };
+    let heard = match project.timeline.rest() {
+        Ok(heard) => {
+            problems.extend(heard.aside.iter().cloned().map(Problem::Timeline));
+            Some(heard)
+        }
+        Err(mutos_timeline::Refusal::Problems(all)) => {
+            problems.extend(all.into_iter().map(Problem::Timeline));
+            None
+        }
+        Err(refusal) => panic!("{refusal}"),
+    };
+    let [of_graph, of_timeline] = numbers(project).map(|numbers| counted(&numbers));
+    let is_heard = |id: &Id| {
+        let mut lanes = project.timeline.lanes.entries().iter();
+        lanes.any(|(other, lane)| other == id && lane.output().is_some())
+    };
+    let is_node = |id: &Id| {
+        let node = project.graph.network.nodes.get(id);
+        node.is_some_and(|node| node.kind == Kind::Lane)
+    };
+    let all: BTreeSet<Id> = of_graph.keys().chain(of_timeline.keys()).copied().collect();
+    let alone: Vec<Id> = all.iter().filter(|id| is_heard(id) != is_node(id)).copied().collect();
+    problems.extend(alone.iter().map(|id| Problem::Lane(*id)));
+    let has_both = |id: &&Id| of_graph.contains_key(id) && of_timeline.contains_key(id);
+    let is_lane = |id: &Id| project.timeline.lanes.get(id).is_some();
+    let twice = all.iter().filter(has_both).filter(|id| !(is_node(id) && is_lane(id)));
+    problems.extend(twice.map(|id| Problem::Number(*id)));
+    // What refers to nothing here is unknown where its number is one of those that a later version knows.
+    let weight = |problem: &Problem| {
+        let (weight, missing) = match problem {
+            Problem::Graph(own) => (own.what.weight(), project.graph.missing(own)),
+            Problem::Timeline(own) => (own.weight(), project.timeline.missing(own)),
+            Problem::Lane(id) => (Weight::Part, Some(*id)),
+            Problem::Number(_) => (Weight::Whole, None),
+        };
+        let mut beyond = project.beyond.entries().iter();
+        let is_known = missing.is_some_and(|id| beyond.any(|(other, ())| *other == id));
+        if is_known { Weight::Unknown } else { weight }
+    };
+    let weights: Vec<Weight> = problems.iter().map(weight).collect();
+    let (told, strict) = (project.rest(&TestKinds), project.check(&TestKinds));
+    assert_eq!(strict.is_ok(), problems.is_empty(), "{problems:?}");
+    let is_whole = weights.contains(&Weight::Whole) || graph.is_none() || heard.is_none();
+    match told {
+        Ok(rest) => {
+            assert!(!is_whole, "{problems:?}");
+            assert_eq!(rest.aside, weights.into_iter().zip(problems).collect::<Vec<_>>());
+            let (graph, heard) = (graph.expect("a graph"), heard.expect("a timeline"));
+            assert!(is_same(rest.graph.graph(), graph.graph()));
+            let silent: BTreeSet<Id> = heard.silent.into_iter().chain(alone).collect();
+            assert!(silent.iter().eq(&rest.silent), "{silent:?}, {:?}", rest.silent);
+        }
+        Err(Refused::Problems(all)) => assert!(is_whole && all == problems, "{all:?}, {problems:?}"),
+        Err(refused) => panic!("{refused}"),
+    }
 }
 
 /// Whether two things are the same. A handle of a curve may stand nowhere where someone has written so, and nowhere is not the
@@ -1625,10 +1725,24 @@ pub fn beginning() -> Vec<Edit> {
 pub struct Counts {
     pub by_hand: usize,
     pub wrong: usize,
+    /// How often nothing was wrong after a change by hand, or what the heaviest of it weighed.
+    pub weights: [usize; 4],
     pub made: usize,
     pub refused: usize,
     pub undone: usize,
     pub kinds: BTreeMap<String, [usize; 2]>,
+}
+
+impl Counts {
+    fn weigh(&mut self, project: &Project) {
+        let at = match heaviest(project) {
+            None => 0,
+            Some(Weight::Unknown) => 1,
+            Some(Weight::Part) => 2,
+            Some(Weight::Whole) => 3,
+        };
+        self.weights[at] += 1;
+    }
 }
 
 /// The name of its kind, and whether something comes to stand in the last entry or it goes.
@@ -1652,6 +1766,14 @@ fn by_hand(project: &Project, edits: &[Edit]) -> Option<Project> {
     let names = names.filter(|(id, name)| !name.is_empty() && graph.contains(id));
     changed.names = Table::of(names.cloned().collect()).expect("different numbers");
     changed.pass_numbers().expect("numbers behind these");
+    // Of what is gone, a later version has some or all of it, or its file is missing.
+    let there: BTreeSet<Id> = numbers(&changed).into_iter().flatten().collect();
+    let is_all = project.next.get().is_multiple_of(2);
+    let is_beyond = |id: &Id| !there.contains(id) && (is_all || id.get().is_multiple_of(2));
+    let gone: BTreeSet<Id> = numbers(project).into_iter().flatten().filter(is_beyond).collect();
+    for id in gone {
+        changed.beyond.insert(id, ()).expect("memory for a number");
+    }
     can_be_told(&changed).then_some(changed)
 }
 
@@ -1714,6 +1836,8 @@ pub fn edits(bytes: &[u8]) -> Counts {
             after.clear();
             counts.by_hand += 1;
             counts.wrong += usize::from(project.check(&TestKinds).is_err());
+            leaves_the_rest(&project);
+            counts.weigh(&project);
             continue;
         }
         let (old, told) = (copy(&project), format!("{edits:?}"));
@@ -1733,6 +1857,7 @@ pub fn edits(bytes: &[u8]) -> Counts {
                     "{project:?}\nis not\n{expected:?}\nafter {told}"
                 );
                 is_told(&old, &project, &scope);
+                leaves_the_rest(&project);
                 before.push(old);
                 after.clear();
                 counts.made += 1;

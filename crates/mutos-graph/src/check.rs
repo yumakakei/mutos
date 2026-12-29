@@ -38,8 +38,9 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// Where something is wrong, all of it that can be told at once: what is not there hides what goes round, and that what
-    /// does not fit. Or where there is no memory to look at it.
+    /// Where something is wrong or not known, all of it that can be told at once: what is not there hides what goes round, and
+    /// that what does not fit. [`Graph::rest`] tells what can be computed without it. Or where there is no memory to look at
+    /// it.
     pub fn check(&self, kinds: &dyn Kinds) -> Result<Checked<'_>, Refusal> {
         let mut problems = Vec::new();
         structure::check(self, &mut problems)?;

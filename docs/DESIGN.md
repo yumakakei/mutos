@@ -256,6 +256,7 @@ Every change to a project, be it to the graph, the timeline, the settings, the m
 
 - Many entries are changed in one pass through their table. To take 100,000 notes out of a million takes a tenth of a second so, and some twelve minutes one by one (on an i7-1360P), as each that goes from the middle moves all behind it.
 - **A project in which something is wrong can be edited all the same.** Files can be edited by hand (§11.5) and may then hold several mistakes. As long as one is left, a step may leave something wrong too, so that they are put right one after the other. Where all is right, no step makes anything wrong.
+- **No step makes a project worse than it is.** Where all that is found is unknown (§11.2), a step may leave something unknown, but nothing wrong. What keeps all from being computed, signals that go round, a subgraph within itself or a number that comes twice, is refused wherever nothing of that kind was there before.
 - **A copy of the project can follow a step,** as those of the other processes do (§8.4), and as a lost project does while it is recovered (§11.11). Whether something is wrong afterwards is not checked once more, as it was so in the first copy. A step that does not fit to the copy, as it is one of another project, is refused as a whole.
 - **What no file can tell is refused, whatever else is wrong with the project:** a name for something that the graph does not have, a sound without a sample rate above 0, or a second date of creation. The file would lose it, or could not be read any more.
 - The operations are inputs of fuzzing as they are (the arbitrary sequences of edit operations of §13.1). A step is compared with a plain way of making it on a copy, entry by entry with a check of everything: it is made or refused alike, and to the same end. What is undone is exactly as it was.
@@ -2030,6 +2031,20 @@ project.mutos/
   - Unknown kinds of node are kept with their ports and edges, and shown in the graph as "unknown nodes". Such a node cannot be computed. In playback it outputs silence, and MUTOS shows that it does. An export stops and lists all that cannot be computed, missing media and plugins among it. The user then chooses for each: silence, its input as it is, or only what is not known left out.
   - Where a meaning must change, the name of the format or its major version changes, and a conversion from older versions is written. An older MUTOS does not open a project of a major version that it does not know.
 
+#### What can be computed in spite of mistakes and unknown things
+
+**Whatever is wrong or unknown keeps only that from being computed of which it speaks.** MUTOS leaves that out, computes all else, and tells what it has left out.
+
+| What is found | Examples | What is not computed |
+| --- | --- | --- |
+| Unknown | A parameter, a port or a value that a later version has brought; a lane whose file is missing; an edge from a node that this version cannot read | That alone. A parameter has its default then |
+| Wrong | An edge between ports that do not fit together, a subgraph without its definition, a note that ends before it begins | Likewise: the edge, the node, the lane |
+| Wrong as a whole | Signals that go round without a delay, a subgraph within itself, a number that comes twice | All |
+
+- **What has `!` before it is needed for the sound (§11.3).** Where this version does not know it, that with which it stands counts as something that cannot be computed: the node, all instances of the definition, the lane, or the lanes that go by the tempo or the tuning.
+- What is wrong in the definition of a subgraph is left out at all of its instances, though it may be right at some: where one of them is set to mono, an edge inside can begin at a second channel that is not there.
+- A lane is silent as a whole where something in it is wrong. So it is where its tempo or its tuning is not there, as nothing tells then when or how high it sounds.
+
 ### 11.3 The format of the files of text
 
 **The files of text have one format of MUTOS's own, made of lines,** after netlists. MUTOS reads and writes neither GraphML nor DOT. Several standard formats describe graphs, but none suffices for this use:
@@ -2071,9 +2086,9 @@ layer #11
 | What is not known | What happens to it |
 | --- | --- |
 | The kind of a line | The line is kept as it stands, with all lines below it that stand further in, as these are part of it |
-| A word of a line whose kind is known | The same. The screen shows the line and why it cannot be read |
+| A word of a line whose kind is known | The same. Values, ports and parameters that cannot be read are there all the same, as unknown ones (§11.2). The screen shows the line and why it cannot be read |
 | An attribute | It stays at the end of its line, whatever else changes there |
-| A kind or an attribute that begins with `!` | Without it, the project would not sound right. It is kept as well, and the user is told of it when the project is opened |
+| A kind or an attribute that begins with `!` | Without it, that with which it stands would not sound right (§11.2). It is kept as well, and the user is told of it when the project is opened. A line of a known kind may have the `!` too, and keeps it |
 | A name that begins with `x-` | It belongs to users and scripts. MUTOS does not use it, and tells nobody of it |
 | A file | It is kept unread, if the manifest has it and its path is one that a file of text can have |
 

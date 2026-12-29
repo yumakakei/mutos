@@ -16,10 +16,11 @@ pub mod kinds;
 pub mod plain;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use mutos_graph::{
     Constant, Definition, Domain, Entrance, Feed, Graph, Id, Input as Takes, Kind, Name, Network, Node, Output,
-    Parameter, Refusal, Setting, Sink, Slot, Source, Space, Table, Type, Value, What,
+    Parameter, Problem, Refusal, Setting, Sink, Slot, Source, Space, Table, Type, Value, Weight, What,
 };
 
 use kinds::{TestKinds, default_of, layouts, name, slot, spaces};
@@ -62,6 +63,7 @@ impl Input<'_> {
             Domain::Layouts => Constant::Layout(self.pick(&layouts()).expect("a layout")),
             Domain::Spaces => Constant::Space(self.space()),
             Domain::Values(Space::Switch) => Constant::Value(Value::Switch(!self.byte().is_multiple_of(2))),
+            Domain::Unknown(_) => Constant::Unknown(text("7:9")),
             Domain::Values(space) => Constant::Value(kinds::value_of(space, value)),
             _ => panic!("a domain of another sort"),
         }
@@ -76,7 +78,9 @@ impl Input<'_> {
         for at in 0..count {
             let mut definition = Definition::default();
             for port in 0..self.byte() % 4 {
-                let entrance = match self.byte() % 8 {
+                let kind = self.byte();
+                let entrance = match kind % 8 {
+                    _ if kind >= 250 => Entrance::Unknown(text("scene")),
                     0..=2 => Entrance::Audio(None),
                     3 => Entrance::Audio(self.pick(&layouts())),
                     4 => Entrance::Notes,
@@ -95,7 +99,9 @@ impl Input<'_> {
                 put(&mut definition.inputs, name(&format!("i{port}")), entrance);
             }
             for port in 0..self.byte() % 4 {
-                let output = match self.byte() % 8 {
+                let kind = self.byte();
+                let output = match kind % 8 {
+                    _ if kind >= 250 => Output::Unknown(text("scene")),
                     0..=3 => Output::Audio(None),
                     4 => Output::Audio(self.pick(&layouts())),
                     5 => Output::Notes,
@@ -106,12 +112,15 @@ impl Input<'_> {
             for parameter in 0..self.byte() % 3 {
                 let kind = self.byte();
                 let domain = match kind % 4 {
+                    _ if (240..248).contains(&kind) => Domain::Unknown(text("tables")),
                     0 | 1 => Domain::Layouts,
                     2 => Domain::Spaces,
                     _ => Domain::Values(Space::Switch),
                 };
                 let default = match (kind, &domain) {
                     (251, Domain::Values(_)) => Constant::Value(Value::Choice(name("on"))),
+                    // A file tells what this version does not know of a parameter all in one.
+                    (_, Domain::Unknown(_)) => Constant::Unknown(text("")),
                     _ => self.constant(&domain, 0),
                 };
                 let of = if kind >= 252 { "i" } else { "p" };
@@ -239,6 +248,7 @@ impl Input<'_> {
                 3 | 4 if structural && !outward.is_empty() => Setting::Outward(self.pick(&outward).expect("a name")),
                 _ if how == 255 => Setting::Outward(name("p0")),
                 _ if how == 247 => Setting::Constant(Constant::Value(Value::Whole(1))),
+                _ if how == 239 => Setting::Constant(Constant::Unknown(text("5:5"))),
                 _ => Setting::Constant(self.constant(&domain, how / 8)),
             };
             put(&mut node.settings, slot, setting);
@@ -250,6 +260,10 @@ impl Input<'_> {
     }
 }
 
+fn text(written: &str) -> Arc<String> {
+    Arc::new(written.to_owned())
+}
+
 fn put<K: Ord, V>(table: &mut Table<K, V>, key: K, value: V) {
     table.insert(key, value).expect("memory for an entry");
 }
@@ -259,12 +273,13 @@ fn put<K: Ord, V>(table: &mut Table<K, V>, key: K, value: V) {
 /// those of its outputs last.
 fn ends(graph: &Graph, own: Option<&Definition>, network: &Network) -> Ends {
     let entrance = |entrance: &Entrance| match entrance {
-        Entrance::Audio(_) => Type::Audio,
+        // Of one that is not known, any type will do, as nothing fits there.
+        Entrance::Audio(_) | Entrance::Unknown(_) => Type::Audio,
         Entrance::Notes => Type::Notes,
         Entrance::Control { space, .. } => Type::Control(space.clone()),
     };
     let output = |output: &Output| match output {
-        Output::Audio(_) => Type::Audio,
+        Output::Audio(_) | Output::Unknown(_) => Type::Audio,
         Output::Notes => Type::Notes,
         Output::Control(space) => Type::Control(space.clone()),
     };
@@ -400,6 +415,7 @@ pub fn holds(graph: &Graph) {
         Err(Refusal::Memory(error)) => panic!("{error}"),
     };
     assert!(result.is_ok() || !problems.is_empty(), "refused for nothing: {graph:?}");
+    leaves_the_rest(graph, problems);
     let all = |kind: fn(&What) -> bool| !problems.is_empty() && problems.iter().all(|problem| kind(&problem.what));
     if !is_all_there(graph) {
         let of_structure = all(|what| {
@@ -472,6 +488,189 @@ pub fn holds(graph: &Graph) {
         }
     }
     expands(graph, &checked);
+}
+
+/// Whether what is wrong or unknown in a graph keeps nothing else from being computed: the rest is right, it lacks what the
+/// problems speak of and no more, and nothing of that can be put back. But an edge may fit then whose layouts did not, as what a
+/// definition gives goes by the edges in it, of which one may have been left out.
+fn leaves_the_rest(graph: &Graph, found: &[Problem]) {
+    let is_whole = |problem: &Problem| problem.what.weight() == Weight::Whole;
+    let rest = match graph.rest(&TestKinds) {
+        Ok(rest) => rest,
+        Err(Refusal::Problems(all)) => {
+            assert!(
+                all.iter().any(is_whole),
+                "{all:?} keeps all of {graph:?} from being computed"
+            );
+            return assert!(
+                found.iter().all(|problem| all.contains(problem)),
+                "{found:?}, and then {all:?}"
+            );
+        }
+        Err(Refusal::Memory(error)) => panic!("{error}"),
+    };
+    let aside = &rest.aside;
+    assert!(!aside.iter().any(is_whole), "{aside:?} concerns all of {graph:?}");
+    assert!(
+        found.iter().all(|problem| aside.contains(problem)),
+        "{found:?}, and then {aside:?}"
+    );
+    assert!(aside.is_sorted_by(|a, b| a < b), "{aside:?} is in no order");
+    let mut without = copy_of(graph);
+    for problem in aside {
+        leave_out(&mut without, problem);
+    }
+    assert_eq!(rest.graph(), &without, "without {aside:?}");
+    let left = without.check(&TestKinds).map(|_| ());
+    assert!(left.is_ok(), "{left:?} without {aside:?} of {graph:?}");
+    if aside.is_empty() {
+        return assert!(found.is_empty() && std::ptr::eq(rest.graph(), graph), "{found:?}");
+    }
+    holds(&without);
+    let is_of_layouts = |problem: &Problem| matches!(problem.what, What::Layout { .. });
+    let mut others_gone = copy_of(graph);
+    for problem in aside.iter().filter(|problem| !is_of_layouts(problem)) {
+        leave_out(&mut others_gone, problem);
+    }
+    let left = match others_gone.check(&TestKinds) {
+        Ok(_) => Vec::new(),
+        Err(Refusal::Problems(problems)) => problems,
+        Err(Refusal::Memory(error)) => panic!("{error}"),
+    };
+    for problem in aside {
+        let fits_now = is_of_layouts(problem) && !left.contains(problem);
+        let mut again = copy_of(&without);
+        let what = put_back(&mut again, graph, problem);
+        assert!(
+            !what || fits_now || again.check(&TestKinds).is_err(),
+            "{problem:?} is not in the way of {graph:?}"
+        );
+    }
+}
+
+/// The network in which a problem lies.
+fn network_of<'g>(graph: &'g mut Graph, problem: &Problem) -> &'g mut Network {
+    match problem.within {
+        None => &mut graph.network,
+        Some(id) => &mut graph.definitions.get_mut(&id).expect("the definition").network,
+    }
+}
+
+/// Which edge, which setting or which node a problem speaks of.
+enum About<'p> {
+    Edge(&'p Sink),
+    Setting(Id, &'p Slot),
+    Node(Id),
+}
+
+fn about(problem: &Problem) -> About<'_> {
+    match &problem.what {
+        What::NoDefinition(id) | What::LaneWithin(id) => About::Node(*id),
+        What::NoSource(sink)
+        | What::NoSink(sink)
+        | What::UnknownSource(sink)
+        | What::UnknownSink(sink)
+        | What::Type { sink, .. }
+        | What::Layout { sink, .. } => About::Edge(sink),
+        What::NoParameter(id, slot)
+        | What::Setting(id, slot)
+        | What::UnknownParameter(id, slot)
+        | What::UnknownValue(id, slot) => About::Setting(*id, slot),
+        what => panic!("{what:?} speaks of nothing alone"),
+    }
+}
+
+fn leave_out(graph: &mut Graph, problem: &Problem) {
+    let network = network_of(graph, problem);
+    match about(problem) {
+        About::Edge(sink) => _ = network.edges.remove(sink),
+        About::Setting(id, slot) => {
+            // Its node may have been left out already.
+            if let Some(node) = network.nodes.get_mut(&id) {
+                node.settings.remove(slot);
+            }
+        }
+        About::Node(id) => {
+            network.nodes.remove(&id);
+            let at_it = |(sink, source): &&(Sink, Source)| {
+                matches!(sink, Sink::Node(other, _) if *other == id)
+                    || matches!(source, Source::Node(other, _) if *other == id)
+            };
+            let edges = network.edges.entries().iter().filter(at_it);
+            let edges: Vec<Sink> = edges.map(|(sink, _)| sink.clone()).collect();
+            for sink in edges {
+                network.edges.remove(&sink);
+            }
+        }
+    }
+}
+
+/// Puts what a problem speaks of back as it was, and tells whether it did: an edge to or from a node that has been left out
+/// stays away.
+fn put_back(graph: &mut Graph, whole: &Graph, problem: &Problem) -> bool {
+    let old = match problem.within {
+        None => &whole.network,
+        Some(id) => &whole.definitions.get(&id).expect("the definition").network,
+    };
+    let network = network_of(graph, problem);
+    match about(problem) {
+        About::Edge(sink) => {
+            let source = old.edges.get(sink).expect("the edge").clone();
+            // One that a problem finds nowhere was in no table, and is still wrong; the others are there or gone.
+            let was_left_out = |id: &Id| old.nodes.get(id).is_some() && network.nodes.get(id).is_none();
+            let gone = matches!(sink, Sink::Node(id, _) if was_left_out(id))
+                || matches!(&source, Source::Node(id, _) if was_left_out(id));
+            if !gone {
+                put(&mut network.edges, sink.clone(), source);
+            }
+            !gone
+        }
+        About::Setting(id, slot) => {
+            let setting = old.nodes.get(&id).and_then(|node| node.settings.get(slot));
+            let node = network.nodes.get_mut(&id);
+            let is_there = node.is_some();
+            if let (Some(node), Some(setting)) = (node, setting) {
+                put(&mut node.settings, slot.clone(), setting.clone());
+            }
+            is_there
+        }
+        About::Node(id) => {
+            let node = copy_of_node(old.nodes.get(&id).expect("the node"));
+            put(&mut network.nodes, id, node);
+            true
+        }
+    }
+}
+
+fn copy_of_node(node: &Node) -> Node {
+    Node {
+        kind: node.kind.clone(),
+        rows: node.rows.clone(),
+        settings: node.settings.clone(),
+    }
+}
+
+fn copy_of(graph: &Graph) -> Graph {
+    let network = |network: &Network| Network {
+        nodes: {
+            let nodes = network.nodes.entries().iter();
+            Table::of(nodes.map(|(id, node)| (*id, copy_of_node(node))).collect()).expect("different numbers")
+        },
+        edges: network.edges.clone(),
+    };
+    let definitions = graph.definitions.entries().iter().map(|(id, own)| {
+        let copy = Definition {
+            inputs: own.inputs.clone(),
+            outputs: own.outputs.clone(),
+            parameters: own.parameters.clone(),
+            network: network(&own.network),
+        };
+        (*id, copy)
+    });
+    Graph {
+        network: network(&graph.network),
+        definitions: Table::of(definitions.collect()).expect("different numbers"),
+    }
 }
 
 /// Whether the expansion of a graph has the nodes that going through its instances finds, each with what it is given, its

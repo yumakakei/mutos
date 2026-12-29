@@ -10,11 +10,12 @@
 //! know that use them.
 
 use std::fmt::{self, Write as _};
+use std::sync::Arc;
 
 use mutos_graph::{Constant, Name, Table};
 
 use crate::kept::{Keeper, Kept, Read, Unknown, attributes};
-use crate::reader::{Filling, Reader, Told, Whole, told};
+use crate::reader::{Filling, Reader, Told, Whole, told_by};
 use crate::values::{Below, Fixed, name};
 use crate::words::{Gathered, Page, Stop, Words, Wrong};
 
@@ -61,12 +62,12 @@ impl Reader for Place {
 
     fn known(&mut self, line: usize, _: &str, mut words: Words<'_>) -> Result<(), Stop> {
         let at = (line, words);
-        let (name, constant) = (words.read(name)?, words.read(told)?);
+        let (name, (first, constant)) = (words.read(name)?, told_by(&mut words)?);
         let unknown = attributes(words, |_, _| Ok(false))?;
         match constant {
             Told::Whole(constant) => self.set(at, name, constant, unknown),
             Told::Below(parts) => {
-                self.filling = Some(Filling::new(name, at, parts, unknown)?);
+                self.filling = Some(Filling::new(name, at, (first, parts), unknown)?);
                 Ok(())
             }
         }
@@ -75,6 +76,7 @@ impl Reader for Place {
     fn filled(&mut self, at: (usize, Words<'_>), name: Name, whole: Whole, unknown: Unknown) -> Result<(), Stop> {
         match whole {
             Whole::Constant(constant) => self.set(at, name, constant, unknown),
+            Whole::Unknown(text) => self.set(at, name, Constant::Unknown(Arc::new(text)), unknown),
             Whole::Metre(_) => Ok(()),
         }
     }

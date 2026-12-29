@@ -9,6 +9,7 @@
 //! What all files of text have in common as they are read: lines that are known, in whatever order, others that are kept, and
 //! things that the lines below their own tell: the rows of a list of numbers, the points of a curve, the groups of a metre.
 
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
 use mutos_graph::{Constant, Curve, CurvePoint, Line, Numbers, Real};
@@ -17,19 +18,24 @@ use mutos_timeline::{Group, Metre};
 use crate::kept::{Keeper, Unknown, attributes, once};
 use crate::music::{notes, onwards};
 use crate::values::{Begun, Decimal, constant, real};
-use crate::words::{BLANKS, Fault, Gathered, Stop, Words, Wrong, lines, text, whole, written};
+use crate::words::{BLANKS, Fault, Gathered, Page, Stop, Words, Wrong, lines, text, whole, written};
 
 /// What the lines below that of a thing tell, as far as they have come.
 pub(crate) enum Parts {
     Numbers(NonZeroUsize, Vec<Real>),
     Curve(Gathered<Real, CurvePoint>),
     Groups(Vec<Group>),
+    /// What this version cannot read, for this reason. Whatever stands further in is a part of it.
+    Unknown(Fault),
 }
 
 /// The same, whole.
 pub(crate) enum Whole {
     Constant(Constant),
     Metre(Metre),
+    /// What this version cannot read, as it stands: its words, and then all lines below it, each behind a line end and as many
+    /// blanks as it stands further in.
+    Unknown(String),
 }
 
 /// A thing whose own line does not tell all of it.
@@ -37,6 +43,8 @@ pub(crate) struct Filling<T> {
     /// To what the thing belongs.
     target: T,
     line: usize,
+    /// The words with which it begins, for one that cannot be read.
+    first: String,
     /// The line itself and all that stands below it, each with how far in: where one cannot be read, all of them are kept.
     all: Vec<(usize, String)>,
     /// Those of these that are not known, and comments, by their numbers and their places in the list, and whether one is a part
@@ -49,7 +57,8 @@ pub(crate) struct Filling<T> {
     after: Vec<(usize, Option<(usize, String)>)>,
     /// What of its own attributes is not known, and of those of the lines that tell its parts, each with that part.
     unknown: Unknown,
-    of_parts: Vec<(usize, String, Unknown)>,
+    /// The parts whose lines have such attributes, or are marked, each with its number and its place in the list.
+    of_parts: Vec<(usize, usize, String, Unknown)>,
     parts: Parts,
     fault: Option<Fault>,
 }
@@ -75,18 +84,20 @@ impl<T> Filling<T> {
         self.keep(words)
     }
 
-    /// The beginning of a thing, by its line.
+    /// The beginning of a thing, by its line, and by the words of that which tell it.
     pub(crate) fn new(
         target: T,
         (line, words): (usize, Words<'_>),
-        parts: Parts,
+        (first, parts): (&str, Parts),
         unknown: Unknown,
     ) -> Result<Self, Fault> {
+        let first = written(first)?;
         let (all, strange, inner, after) = (Vec::new(), Vec::new(), None, Vec::new());
         let (of_parts, fault) = (Vec::new(), None);
         let mut filling = Self {
             target,
             line,
+            first,
             all,
             strange,
             inner,
@@ -110,6 +121,12 @@ impl<T> Filling<T> {
             }
             return Ok(true);
         }
+        let is_unread = self.fault.is_some() || matches!(self.parts, Parts::Unknown(_));
+        if is_unread && words.indent() > self.all[0].0 {
+            self.go_on()?;
+            self.keep(words)?;
+            return Ok(true);
+        }
         if self.inner.is_some_and(|inner| words.indent() > inner) {
             self.go_on()?;
             self.keep_strange(line, words, true)?;
@@ -125,8 +142,10 @@ impl<T> Filling<T> {
             Parts::Numbers(..) => "numbers",
             Parts::Curve(_) => "point",
             Parts::Groups(_) => "group",
+            Parts::Unknown(_) => return Ok(false),
         };
-        let is_known = kinds.contains(&kind.strip_prefix('!').unwrap_or(kind));
+        let kind = kind.strip_prefix('!').unwrap_or(kind);
+        let is_known = kinds.contains(&kind);
         if kind != own && (is_known || words.indent() <= self.all[0].0) {
             return Ok(false);
         }
@@ -159,6 +178,7 @@ impl<T> Filling<T> {
     }
 
     fn part(&mut self, line: usize, mut words: Words<'_>) -> Result<(), Fault> {
+        let is_marked = words.is_marked();
         let (part, unknown) = match &mut self.parts {
             Parts::Numbers(columns, all) => {
                 let mut count = 0;
@@ -212,10 +232,11 @@ impl<T> Filling<T> {
                 });
                 (written(format_args!("group {}", groups.len() - 1))?, unknown)
             }
+            Parts::Unknown(fault) => return Err(*fault),
         };
-        if !unknown.is_empty() {
+        if !unknown.is_empty() || is_marked {
             self.of_parts.try_reserve(1)?;
-            self.of_parts.push((line, part, unknown));
+            self.of_parts.push((line, self.all.len(), part, unknown));
         }
         Ok(())
     }
@@ -234,8 +255,21 @@ impl<T> Filling<T> {
             }
             Parts::Groups(groups) if groups.is_empty() => return Err(Fault::Missing),
             Parts::Groups(groups) => Whole::Metre(Metre::new(groups).ok_or(Fault::Number)?),
+            Parts::Unknown(fault) => return Err(fault),
         })
     }
+}
+
+/// These words, and all lines below that in which they stand, which is the first of these, as [`Whole::Unknown`] has them.
+fn unread(first: &str, all: &[(usize, String)]) -> Result<String, Fault> {
+    let mut text = Page::bare();
+    write!(text, "{first}")?;
+    for (indent, line) in &all[1..] {
+        // What does not stand further in is a part of it nonetheless.
+        let further = indent.saturating_sub(all[0].0).max(1);
+        write!(text, "\n{:further$}{line}", "")?;
+    }
+    Ok(text.finish())
 }
 
 /// A constant that a line tells, or the beginning of one that others tell.
@@ -251,6 +285,21 @@ pub(crate) fn told(word: &str) -> Result<Told, Fault> {
         Begun::Numbers(columns) => Told::Below(Parts::Numbers(columns, Vec::new())),
         Begun::Curve => Told::Below(Parts::Curve(Gathered::default())),
     })
+}
+
+/// The constant of the words of a line up to its attributes, and these words. Where they are no constant that this version
+/// can read, a later one may have written them.
+pub(crate) fn told_by<'a>(words: &mut Words<'a>) -> Result<(&'a str, Told), Fault> {
+    let before = *words;
+    let mut told = told(words.next()?);
+    while words.try_next()?.is_some() {
+        told = told.and(Err(Fault::Surplus));
+    }
+    let told = match told {
+        Err(fault) if fault.is_of_words() => Ok(Told::Below(Parts::Unknown(fault))),
+        told => told,
+    };
+    Ok((words.since(before), told?))
 }
 
 /// A file that is being read.
@@ -294,6 +343,7 @@ pub(crate) trait Reader: Sized {
         let Filling {
             target,
             line,
+            first,
             all,
             strange,
             after,
@@ -303,12 +353,14 @@ pub(crate) trait Reader: Sized {
             fault,
             ..
         } = filling;
+        let has_constant = !matches!(parts, Parts::Groups(_));
+        let words = |at: usize| Words::new(&all[at].1).at(all[at].0);
         match fault.map_or_else(|| Filling::<Self::Target>::whole(parts), Err) {
             Ok(whole) => {
-                let (indent, own) = &all[0];
-                self.filled((line, Words::new(own).at(*indent)), target, whole, unknown)?;
-                for (line, part, unknown) in of_parts {
-                    self.keeper().part(line, &part, unknown)?;
+                let indent = &all[0].0;
+                self.filled((line, words(0)), target, whole, unknown)?;
+                for (line, at, part, unknown) in of_parts {
+                    self.keeper().part(line, words(at), &part, unknown)?;
                 }
                 for (line, at, is_part) in strange {
                     let (own, text) = &all[at];
@@ -320,6 +372,12 @@ pub(crate) trait Reader: Sized {
                 self.keeper().close();
             }
             Err(Fault::Memory) => return Err(Fault::Memory.into()),
+            Err(fault) if has_constant => {
+                self.keeper().unread(line, words(0), &first, fault)?;
+                let whole = Whole::Unknown(unread(&first, &all)?);
+                self.filled((line, words(0)), target, whole, unknown)?;
+            }
+            // Of a metre, nothing is told but that there is none.
             Err(fault) => {
                 let kind = all[0].1.split(BLANKS).next().unwrap_or_default();
                 let level = self.level(kind.strip_prefix('!').unwrap_or(kind));

@@ -12,10 +12,10 @@
 use std::collections::TryReserveError;
 use std::fmt;
 
-use mutos_graph::{Constant, Id, Name, Output, Space, Table};
+use mutos_graph::{Constant, Id, Name, Output, Space, Table, Weight};
 use mutos_math::dd::DoubleDouble;
 
-use crate::clips::{Audio, Clip, ClipFault, TakeFault};
+use crate::clips::{Audio, Clip, ClipFault, Position, TakeFault};
 use crate::control::{ControlFault, Points};
 use crate::notes::{ChannelControl, NoteController, NoteFault, Notes};
 use crate::{
@@ -195,6 +195,36 @@ pub enum Problem {
     Mark(Id),
 }
 
+impl Problem {
+    /// How much of the project it keeps from being computed. That a number comes twice concerns all that speaks of it. All else
+    /// concerns some lanes, or none that is heard: [`Timeline::rest`] tells which.
+    #[must_use]
+    pub const fn weight(&self) -> Weight {
+        match self {
+            Self::Number(_) => Weight::Whole,
+            _ => Weight::Part,
+        }
+    }
+
+    /// Whether what has it is heard otherwise than it should be. For which number of a row a note stands is not heard, nor are
+    /// marks, and a clip is heard without the values that it has for a lane that is not there.
+    const fn is_heard(&self) -> bool {
+        !matches!(self, Self::Member(..) | Self::NoControl { .. } | Self::Mark(_))
+    }
+}
+
+/// What can be heard of a timeline.
+#[derive(Clone, Debug)]
+pub struct Heard {
+    /// Its maps, without those of guides in which something is wrong.
+    pub maps: Maps,
+    /// The lanes that cannot be heard as they should be, in the order of their numbers: something in them is wrong, or nothing
+    /// tells when or how high they sound, as the guide is not there or something is wrong with it.
+    pub silent: Vec<Id>,
+    /// What is wrong, each thing once.
+    pub aside: Vec<Problem>,
+}
+
 /// What a point of a control belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Holder {
@@ -234,6 +264,8 @@ pub enum Part {
 #[derive(Default)]
 struct Findings {
     problems: Vec<Problem>,
+    /// The guides of tunings of which one is none.
+    out_of_tune: Vec<Id>,
     /// Every number that something has.
     numbers: Vec<Id>,
 }
@@ -271,11 +303,12 @@ impl Findings {
         )
     }
 
-    /// Refuses, if there is any problem, all of them, each once, those of numbers that come twice among them.
-    fn end(self) -> Result<(), Refusal> {
+    /// All problems, each once, those of numbers that come twice among them.
+    fn all(self) -> Result<Vec<Problem>, TryReserveError> {
         let Self {
             mut problems,
             mut numbers,
+            ..
         } = self;
         numbers.sort_unstable();
         let twice = numbers.windows(2).filter(|pair| pair[0] == pair[1]);
@@ -283,6 +316,12 @@ impl Findings {
         problems.extend(twice.map(|pair| Problem::Number(pair[0])));
         problems.sort_unstable();
         problems.dedup();
+        Ok(problems)
+    }
+
+    /// Refuses, if there is any problem, all of them.
+    fn end(self) -> Result<(), Refusal> {
+        let problems = self.all()?;
         if problems.is_empty() {
             Ok(())
         } else {
@@ -307,17 +346,90 @@ impl Timeline {
     /// Where something is wrong, all of it, each once, but for the points of a tempo or of metres, of which the first fault is
     /// told. Or where there is no memory to look at it.
     pub fn check(&self) -> Result<Maps, Refusal> {
+        let (maps, _, found) = self.look()?;
+        found.end().map(|()| maps)
+    }
+
+    /// What can be heard of the timeline, where something may be wrong with it, or where a later version has written what this
+    /// one does not know. It takes no more time than [`Self::check`], but for the notes of lanes whose tuning is not told.
+    ///
+    /// # Errors
+    ///
+    /// Where a number comes twice: all that is wrong. Or where there is no memory to look at it.
+    pub fn rest(&self) -> Result<Heard, Refusal> {
+        let (maps, silent, found) = self.look()?;
+        let aside = found.all()?;
+        if aside.iter().any(|problem| problem.weight() == Weight::Whole) {
+            return Err(Refusal::Problems(aside));
+        }
+        Ok(Heard { maps, silent, aside })
+    }
+
+    /// The number that nothing here has, though something tells of it, where that is what a problem finds. Whoever knows that
+    /// something else has it, as what a later version has written, knows that nothing is wrong.
+    #[must_use]
+    pub fn missing(&self, problem: &Problem) -> Option<Id> {
+        let scale_at = |guide: &Id, at: &Beats| match &self.guides.get(guide)?.content {
+            GuideContent::Harmony(points) => points.get(at)?.as_ref().map(|rooted| rooted.scale),
+            GuideContent::Tuning(points) => points.get(at)?.as_ref().map(|tuned| tuned.scale),
+            _ => None,
+        };
+        let lanes = || self.lanes.entries().iter().map(|(_, lane)| &lane.content);
+        match problem {
+            Problem::Row(id, RowFault::Unknown) => self.rows.get(id).map(|row| row.of),
+            Problem::NoRow(id) => self.statements.get(id).map(|statement| statement.row),
+            Problem::NoScale(guide, at) => scale_at(guide, at),
+            Problem::Role(lane, role) => {
+                let guide = match lane {
+                    None => self.goes_by.get(role).copied(),
+                    Some(lane) => *self.lanes.get(lane)?.goes_by.get(role)?,
+                };
+                guide.filter(|guide| self.guides.get(guide).is_none())
+            }
+            Problem::Member(note, at) => {
+                let mut layers = lanes().filter_map(|content| match content {
+                    Content::Notes(notes) => Some(notes.layers.entries()),
+                    _ => None,
+                });
+                let note = layers.find_map(|layers| layers.iter().find_map(|(_, layer)| layer.notes.get(note)))?;
+                let told = note.rows.get(*at)?.statement;
+                match self.statements.get(&told) {
+                    None => Some(told),
+                    Some(statement) => self.rows.get(&statement.row).is_none().then_some(statement.row),
+                }
+            }
+            Problem::NoLayer(lane, at) => match &self.lanes.get(lane)?.content {
+                Content::Notes(notes) => notes.chosen.get(at).copied(),
+                _ => None,
+            },
+            Problem::Choice(clip, at) => {
+                let clip = lanes().find_map(|content| match content {
+                    Content::Audio(audio) => audio.clips.get(clip),
+                    _ => None,
+                })?;
+                let take = clip.chosen.get(at)?.take;
+                clip.takes.get(&take).is_none().then_some(take)
+            }
+            Problem::Order(lane) | Problem::NoControl { lane, .. } => self.lanes.get(lane).is_none().then_some(*lane),
+            _ => None,
+        }
+    }
+
+    /// The maps, the lanes that cannot be heard as they should be, and all that is wrong.
+    fn look(&self) -> Result<(Maps, Vec<Id>, Findings), Refusal> {
         let mut found = Findings::default();
         self.check_scales(&mut found)?;
         self.check_rows(&mut found)?;
         let maps = self.check_guides(&mut found)?;
         self.check_order(&mut found)?;
         found.number(&self.lanes)?;
+        let mut silent = Vec::new();
         for (id, lane) in self.lanes.entries() {
             for (role, guide) in lane.goes_by.entries() {
                 let right = guide.map_or_else(|| role.is_one(), |guide| self.serves(role, guide));
                 found.add((!right).then(|| Problem::Role(Some(*id), role.clone())))?;
             }
+            let before = found.problems.len();
             match &lane.content {
                 Content::Notes(notes) => self.check_notes(*id, notes, &mut found)?,
                 Content::Control(control) => found.points(&Holder::Lane(*id), control.points.faults(&control.space))?,
@@ -328,8 +440,38 @@ impl Timeline {
                     found.add(wrong.map(|(id, _)| Problem::Mark(*id)))?;
                 }
             }
+            let is_wrong = found.problems[before..].iter().any(Problem::is_heard);
+            if is_wrong || self.is_untold(lane, &maps, &found.out_of_tune) {
+                silent.try_reserve(1)?;
+                silent.push(*id);
+            }
         }
-        found.end().map(|()| maps)
+        Ok((maps, silent, found))
+    }
+
+    /// Whether nothing tells when or how high something in a lane sounds: it lies at a beat, and there is no map of the tempo by
+    /// which the lane goes, or its pitch is told by a name, and the tuning is not there or is none.
+    fn is_untold(&self, lane: &Lane, maps: &Maps, out_of_tune: &[Id]) -> bool {
+        let is_timed = self.clock(maps, lane).is_some();
+        match &lane.content {
+            Content::Notes(notes) => {
+                let is_tuned = self.guide(Some(lane), &Role::Tuning).is_none_or(|guide| {
+                    self.serves(&Role::Tuning, guide) && out_of_tune.binary_search(&guide).is_err()
+                });
+                let is_named = |(_, note): &(Id, Note)| matches!(note.pitch, Some(Pitch::Named { .. }));
+                let mut layers = notes.layers.entries().iter().map(|(_, layer)| layer);
+                layers.any(|layer| {
+                    let is_empty = layer.notes.is_empty() && layer.controls.is_empty();
+                    (!is_timed && !is_empty) || (!is_tuned && layer.notes.entries().iter().any(is_named))
+                })
+            }
+            Content::Control(control) => !is_timed && !control.points.0.is_empty(),
+            Content::Audio(audio) => {
+                let lies_at_a_beat = |(_, clip): &(Id, Clip)| matches!(clip.at, Position::Beat(_));
+                !is_timed && audio.clips.entries().iter().any(lies_at_a_beat)
+            }
+            Content::Marks(_) => false,
+        }
     }
 
     /// Looks at a part of a lane alone, where the rest has been found to be right before. That no number comes twice, this does
@@ -444,16 +586,25 @@ impl Timeline {
                     found.add(high.map(|(at, _)| Problem::Root(id, at)))?;
                 }
                 GuideContent::Tuning(points) => {
+                    let mut is_wrong = false;
                     for (at, tuned) in points.entries() {
                         let Some(tuned) = tuned else { continue };
                         found.add(match self.scales.get(&tuned.scale) {
-                            None => Some(Problem::NoScale(id, *at)),
+                            None => {
+                                is_wrong = true;
+                                Some(Problem::NoScale(id, *at))
+                            }
                             // Whatever else is wrong with it is told of the scale.
                             Some(scale) => {
                                 let none = Tuning::new(scale, &tuned.root, &tuned.reference).is_none();
+                                is_wrong |= none || scale.fault().is_some();
                                 (none && scale.fault().is_none()).then_some(Problem::Root(id, *at))
                             }
                         })?;
+                    }
+                    if is_wrong {
+                        found.out_of_tune.try_reserve(1)?;
+                        found.out_of_tune.push(id);
                     }
                 }
                 GuideContent::Signs(signs) => {
@@ -569,13 +720,14 @@ impl Timeline {
         Some(&guide.content)
     }
 
-    /// How the beats of a lane fall on the seconds of the timeline.
+    /// How the beats of a lane fall on the seconds of the timeline. None where nothing tells it, as the tempo by which the lane
+    /// goes is not there, or something is wrong with it.
     #[must_use]
-    pub fn clock<'a>(&self, maps: &'a Maps, lane: &Lane) -> &'a Clock {
-        let guide = self.guide(Some(lane), &Role::Tempo);
-        guide
-            .and_then(|guide| maps.clocks.get(&guide))
-            .unwrap_or(&Clock::SECONDS)
+    pub fn clock<'a>(&self, maps: &'a Maps, lane: &Lane) -> Option<&'a Clock> {
+        match self.guide(Some(lane), &Role::Tempo) {
+            None => Some(&Clock::SECONDS),
+            Some(guide) => maps.clocks.get(&guide),
+        }
     }
 
     /// What a lane has for a role at a beat: its key, its scale, its chord; none where it goes by none, or where that has none
@@ -588,33 +740,45 @@ impl Timeline {
         }
     }
 
-    /// The tuning of a lane at a beat.
+    /// The tuning of a lane at a beat: twelve equal steps where it goes by none. None where nothing tells it, as the tuning is
+    /// not there, or something is wrong with it.
     #[must_use]
-    pub fn tuning(&self, lane: &Lane, beat: Beats) -> Tuning<'_> {
-        let tuned = match self.content(lane, &Role::Tuning) {
-            Some(GuideContent::Tuning(points)) => points.holding(&beat).and_then(|(_, tuned)| tuned.as_ref()),
-            _ => None,
+    pub fn tuning(&self, lane: &Lane, beat: Beats) -> Option<Tuning<'_>> {
+        let Some(guide) = self.guide(Some(lane), &Role::Tuning) else {
+            return Some(Tuning::EQUAL);
         };
-        let tuning = tuned.and_then(|tuned| Tuning::new(self.scales.get(&tuned.scale)?, &tuned.root, &tuned.reference));
-        tuning.unwrap_or(Tuning::EQUAL)
+        let GuideContent::Tuning(points) = &self.guides.get(&guide)?.content else {
+            return None;
+        };
+        match points.holding(&beat).and_then(|(_, tuned)| tuned.as_ref()) {
+            None => Some(Tuning::EQUAL),
+            Some(tuned) => Tuning::new(self.scales.get(&tuned.scale)?, &tuned.root, &tuned.reference),
+        }
     }
 
     /// How high a note of a lane sounds as it begins, in semitones, 69 being 440 Hz: by the tuning that holds where a score
-    /// has it. None of one without a pitch.
+    /// has it. None of one without a pitch, or whose pitch is told by a name where nothing tells the tuning.
     #[must_use]
     pub fn height(&self, lane: &Lane, note: &Note) -> Option<DoubleDouble> {
-        Some(height(note.pitch.as_ref()?, &self.tuning(lane, note.at)))
+        let pitch = note.pitch.as_ref()?;
+        let tuning = match pitch {
+            Pitch::Named { .. } => self.tuning(lane, note.at)?,
+            // It sounds just as high whatever the tuning is.
+            Pitch::Height { .. } => Tuning::EQUAL,
+        };
+        Some(height(pitch, &tuning))
     }
 
     /// How a note of a lane is written: as it tells itself, or else as the key has it in which it begins. Where there is no key,
-    /// it is written as in C major, though it is in none. None of a note without a pitch.
+    /// it is written as in C major, though it is in none, and where nothing tells the tuning, as in twelve equal steps. None of
+    /// a note without a pitch.
     #[must_use]
     pub fn spelling(&self, lane: &Lane, note: &Note) -> Option<Spelling> {
         let pitch = note.pitch.as_ref()?;
         if let Some(spelling) = pitch.spelling() {
             return Some(spelling.clone());
         }
-        let tuning = self.tuning(lane, note.at);
+        let tuning = self.tuning(lane, note.at).unwrap_or(Tuning::EQUAL);
         let sounds = height(pitch, &tuning);
         let key = self.harmony(lane, &Role::Key, note.at);
         let key = key.and_then(|key| Some((&key.root, self.scales.get(&key.scale)?)));

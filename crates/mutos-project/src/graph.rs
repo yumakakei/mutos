@@ -11,6 +11,7 @@
 
 use std::fmt::{self, Write as _};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use mutos_graph::{
     Constant, Definition, Domain, Entrance, Graph, Id, Kind, Name, Network, Node, Output, Parameter, Setting, Sink,
@@ -18,9 +19,11 @@ use mutos_graph::{
 };
 
 use crate::kept::{Keeper, Kept, Read, Unknown, attributes, once};
-use crate::reader::{self, Filling, Parts, Reader, Whole};
+use crate::reader::{Filling, Parts, Reader, Told, Whole, told, told_by};
 use crate::scales::named;
-use crate::values::{Below, Channels, Fixed, Kind as Told, layout, name, slot, space, value};
+use crate::values::{
+    Below, Channels, Fixed, Kind as OfSpace, first_line, layout, name, other_lines, slot, space, value,
+};
 use crate::words::{Fault, Gathered, Numbering, Page, Stop, Words, Wrong, id, text, whole};
 
 /// What the file of the graph holds.
@@ -60,10 +63,13 @@ struct DefinitionParts {
     parameters: Gathered<Name, Parameter>,
 }
 
-/// To what a constant belongs that has lines of its own: a setting of the node, or a parameter of the definition.
+/// To what something belongs that has lines of its own, or that this version cannot read: a setting of the node, or a parameter
+/// or a port of the definition.
 enum Target {
     Setting(Slot),
     Parameter(Name, Domain),
+    Input(Name),
+    Output(Name),
 }
 
 /// The place at which the file is being read.
@@ -133,7 +139,7 @@ struct Among<'a>(&'a Domain);
 impl fmt::Display for Among<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.0 {
-            Domain::Values(space) => return Told(space).fmt(f),
+            Domain::Values(space) => return OfSpace(space).fmt(f),
             Domain::Numbers(Some(columns)) => return write!(f, "numbers/{columns}"),
             Domain::Numbers(None) => "numbers",
             Domain::Layouts => "layouts",
@@ -142,8 +148,55 @@ impl fmt::Display for Among<'_> {
             Domain::Media => "media",
             Domain::Things => "things",
             Domain::Texts => "texts",
+            Domain::Unknown(text) => first_line(text),
         })
     }
+}
+
+/// What an input port of a definition takes, by the words behind its name, and what is not known of it.
+fn entrance(mut words: Words<'_>) -> Result<(Entrance, Unknown), Fault> {
+    let output = output(&mut words)?;
+    let mut default = None;
+    let unknown = attributes(words, |attribute, word| match attribute {
+        "default" => once(&mut default, word),
+        _ => Ok(false),
+    })?;
+    let entrance = match (output, default) {
+        (Output::Audio(layout), None) => Entrance::Audio(layout),
+        (Output::Notes, None) => Entrance::Notes,
+        (Output::Control(space), Some(default)) => {
+            let default = value(default)?;
+            Entrance::Control { space, default }
+        }
+        (Output::Control(_), None) => return Err(Fault::Missing),
+        _ => return Err(Fault::Surplus),
+    };
+    Ok((entrance, unknown))
+}
+
+/// The same of what an output port gives.
+fn exit(mut words: Words<'_>) -> Result<(Output, Unknown), Fault> {
+    let output = output(&mut words)?;
+    Ok((output, attributes(words, |_, _| Ok(false))?))
+}
+
+fn output(words: &mut Words<'_>) -> Result<Output, Fault> {
+    Ok(match words.next()? {
+        "audio" => Output::Audio(words.try_next()?.map(layout).transpose()?),
+        "notes" => Output::Notes,
+        sort => Output::Control(space(sort)?),
+    })
+}
+
+/// The same of what a parameter can be set to, and of what it is set to where nothing sets it.
+fn a_domain(mut words: Words<'_>) -> Result<(Domain, Told, Unknown), Fault> {
+    let domain = words.read(domain)?;
+    let mut default = None;
+    let unknown = attributes(words, |attribute, word| match attribute {
+        "default" => once(&mut default, word),
+        _ => Ok(false),
+    })?;
+    Ok((domain, told(default.ok_or(Fault::Missing)?)?, unknown))
 }
 
 impl Place {
@@ -248,21 +301,30 @@ impl Place {
         if self.node.is_none() {
             return Err(Fault::Place.into());
         }
-        let (slot, word) = (words.read(slot)?, words.next()?);
+        let slot = words.read(slot)?;
+        let (first, constant) = told_by(&mut words)?;
         let unknown = attributes(words, |_, _| Ok(false))?;
-        let setting = match word.strip_prefix('@') {
-            Some(outward) => Setting::Outward(name(outward)?),
-            None => match reader::told(word)? {
-                reader::Told::Whole(constant) => Setting::Constant(constant),
-                reader::Told::Below(parts) => return self.begin(at, Target::Setting(slot), parts, unknown),
-            },
+        let setting = match (first.strip_prefix('@').map(name), constant) {
+            (Some(Ok(outward)), _) => Setting::Outward(outward),
+            (Some(Err(Fault::Memory)), _) => return Err(Fault::Memory.into()),
+            (_, Told::Whole(constant)) => Setting::Constant(constant),
+            (_, Told::Below(parts)) => return self.begin(at, Target::Setting(slot), (first, parts), unknown),
         };
         self.setting(at, slot, setting, unknown)
     }
 
-    fn begin(&mut self, at: At<'_>, target: Target, parts: Parts, unknown: Unknown) -> Result<(), Stop> {
-        self.filling = Some(Filling::new(target, at, parts, unknown)?);
+    fn begin(&mut self, at: At<'_>, target: Target, begun: (&str, Parts), unknown: Unknown) -> Result<(), Stop> {
+        self.filling = Some(Filling::new(target, at, begun, unknown)?);
         Ok(())
+    }
+
+    /// Something of the definition that this version cannot read behind its name: all of that, as it stands.
+    fn unread(&mut self, at: At<'_>, target: Target, rest: &str, why: Fault) -> Result<(), Stop> {
+        if why.is_of_words() {
+            self.begin(at, target, (rest, Parts::Unknown(why)), Unknown::default())
+        } else {
+            Err(why.into())
+        }
     }
 
     fn setting(&mut self, at: At<'_>, slot: Slot, setting: Setting, unknown: Unknown) -> Result<(), Stop> {
@@ -290,41 +352,36 @@ impl Place {
     /// A port of the definition.
     fn port(&mut self, kind: &str, at: At<'_>, mut words: Words<'_>) -> Result<(), Stop> {
         self.end_node()?;
-        let own = self.around().ok_or(Fault::Place)?;
-        let (name, sort) = (words.read(name)?, words.next()?);
-        let layout = if sort == "audio" {
-            words.try_next()?.map(layout).transpose()?
-        } else {
-            None
-        };
-        let mut default = None;
-        let unknown = attributes(words, |attribute, word| match attribute {
-            "default" if kind == "input" => once(&mut default, word),
-            _ => Ok(false),
-        })?;
-        let output = match sort {
-            "audio" => Output::Audio(layout),
-            "notes" => Output::Notes,
-            sort => Output::Control(space(sort)?),
-        };
-        let input = match (&output, default) {
-            _ if kind == "output" => None,
-            (Output::Audio(layout), None) => Some(Entrance::Audio(layout.clone())),
-            (Output::Notes, None) => Some(Entrance::Notes),
-            (Output::Audio(_) | Output::Notes, Some(_)) => return Err(Fault::Surplus.into()),
-            (Output::Control(space), default) => Some(Entrance::Control {
-                space: space.clone(),
-                default: value(default.ok_or(Fault::Missing)?)?,
-            }),
-        };
-        let told = format_args!("{kind} {name}");
-        self.keeper.told(1, at, (Some(own), told), unknown)?;
-        let parts = &mut self.definition.as_mut().ok_or(Fault::Place)?.parts;
-        match input {
-            Some(input) => parts.inputs.push(name, at.0, input)?,
-            None => parts.outputs.push(name, at.0, output)?,
+        if self.definition.is_none() {
+            return Err(Fault::Place.into());
         }
-        Ok(())
+        let name = words.read(name)?;
+        let rest = words.rest();
+        if kind == "input" {
+            match entrance(words) {
+                Ok((entrance, unknown)) => self.input(at, name, entrance, unknown),
+                Err(why) => self.unread(at, Target::Input(name), rest, why),
+            }
+        } else {
+            match exit(words) {
+                Ok((output, unknown)) => self.output(at, name, output, unknown),
+                Err(why) => self.unread(at, Target::Output(name), rest, why),
+            }
+        }
+    }
+
+    fn input(&mut self, at: At<'_>, name: Name, input: Entrance, unknown: Unknown) -> Result<(), Stop> {
+        let definition = self.definition.as_mut().ok_or(Fault::Place)?;
+        let told = format_args!("input {name}");
+        self.keeper.told(1, at, (Some(definition.id), told), unknown)?;
+        Ok(definition.parts.inputs.push(name, at.0, input)?)
+    }
+
+    fn output(&mut self, at: At<'_>, name: Name, output: Output, unknown: Unknown) -> Result<(), Stop> {
+        let definition = self.definition.as_mut().ok_or(Fault::Place)?;
+        let told = format_args!("output {name}");
+        self.keeper.told(1, at, (Some(definition.id), told), unknown)?;
+        Ok(definition.parts.outputs.push(name, at.0, output)?)
     }
 
     fn a_parameter(&mut self, at: At<'_>, mut words: Words<'_>) -> Result<(), Stop> {
@@ -332,30 +389,23 @@ impl Place {
         if self.definition.is_none() {
             return Err(Fault::Place.into());
         }
-        let (name, domain) = (words.read(name)?, words.read(domain)?);
-        let mut default = None;
-        let unknown = attributes(words, |attribute, word| match attribute {
-            "default" => once(&mut default, word),
-            _ => Ok(false),
-        })?;
-        match reader::told(default.ok_or(Fault::Missing)?)? {
-            reader::Told::Whole(constant) => self.parameter(at, name, domain, constant, unknown),
-            reader::Told::Below(parts) => self.begin(at, Target::Parameter(name, domain), parts, unknown),
+        let name = words.read(name)?;
+        let rest = words.rest();
+        match a_domain(words) {
+            Ok((domain, Told::Whole(default), unknown)) => {
+                self.parameter(at, name, Parameter { domain, default }, unknown)
+            }
+            Ok((domain, Told::Below(parts), unknown)) => {
+                self.begin(at, Target::Parameter(name, domain), (rest, parts), unknown)
+            }
+            Err(why) => self.unread(at, Target::Parameter(name, Domain::Texts), rest, why),
         }
     }
 
-    fn parameter(
-        &mut self,
-        at: At<'_>,
-        name: Name,
-        domain: Domain,
-        default: Constant,
-        unknown: Unknown,
-    ) -> Result<(), Stop> {
+    fn parameter(&mut self, at: At<'_>, name: Name, parameter: Parameter, unknown: Unknown) -> Result<(), Stop> {
         let definition = self.definition.as_mut().ok_or(Fault::Place)?;
         let told = format_args!("parameter {name}");
         self.keeper.told(1, at, (Some(definition.id), told), unknown)?;
-        let parameter = Parameter { domain, default };
         Ok(definition.parts.parameters.push(name, at.0, parameter)?)
     }
 }
@@ -416,10 +466,25 @@ impl Reader for Place {
             (Target::Setting(slot), Whole::Constant(constant)) => {
                 self.setting(at, slot, Setting::Constant(constant), unknown)
             }
-            (Target::Parameter(name, domain), Whole::Constant(constant)) => {
-                self.parameter(at, name, domain, constant, unknown)
+            (Target::Setting(slot), Whole::Unknown(text)) => {
+                let constant = Constant::Unknown(Arc::new(text));
+                self.setting(at, slot, Setting::Constant(constant), unknown)
             }
-            (_, Whole::Metre(_)) => Ok(()),
+            (Target::Parameter(name, domain), Whole::Constant(default)) => {
+                self.parameter(at, name, Parameter { domain, default }, unknown)
+            }
+            // All that stands behind its name is told by it, the attributes too.
+            (Target::Parameter(name, _), Whole::Unknown(text)) => {
+                let (domain, default) = (Domain::Unknown(Arc::new(text)), Constant::Unknown(Arc::default()));
+                self.parameter(at, name, Parameter { domain, default }, Unknown::default())
+            }
+            (Target::Input(name), Whole::Unknown(text)) => {
+                self.input(at, name, Entrance::Unknown(Arc::new(text)), Unknown::default())
+            }
+            (Target::Output(name), Whole::Unknown(text)) => {
+                self.output(at, name, Output::Unknown(Arc::new(text)), Unknown::default())
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -520,33 +585,49 @@ impl Writer<'_> {
 
     /// An input port of a definition.
     pub(crate) fn input(&self, page: &mut Page, own: Id, name: &Name, input: &Entrance) -> fmt::Result {
-        write!(page, "  input {name} ")?;
+        let told = format_args!("input {name}");
+        write!(page, "  input {name}")?;
         match input {
-            Entrance::Audio(None) => page.write_str("audio"),
-            Entrance::Audio(Some(layout)) => write!(page, "audio {}", Channels(layout)),
-            Entrance::Notes => page.write_str("notes"),
+            Entrance::Audio(None) => page.write_str(" audio"),
+            Entrance::Audio(Some(layout)) => write!(page, " audio {}", Channels(layout)),
+            Entrance::Notes => page.write_str(" notes"),
             Entrance::Control { space, default } => {
                 let default = Constant::Value(default.clone());
-                write!(page, "{} default={}", Told(space), Fixed(&default))
+                write!(page, " {} default={}", OfSpace(space), Fixed(&default))
             }
+            Entrance::Unknown(text) => return self.unread(page, own, told, text),
         }?;
-        self.kept.whole(page, 1, Some(own), format_args!("input {name}"))
+        self.kept.whole(page, 1, Some(own), told)
+    }
+
+    /// The end of the line of something in a definition that this version cannot read behind its name, and all below it.
+    fn unread(&self, page: &mut Page, own: Id, told: fmt::Arguments<'_>, text: &str) -> fmt::Result {
+        let first = first_line(text);
+        write!(page, "{}{first}", if first.is_empty() { "" } else { " " })?;
+        self.kept.end(page, Some(own), told)?;
+        other_lines(page, 1, text)
     }
 
     pub(crate) fn output(&self, page: &mut Page, own: Id, name: &Name, output: &Output) -> fmt::Result {
-        write!(page, "  output {name} ")?;
+        let told = format_args!("output {name}");
+        write!(page, "  output {name}")?;
         match output {
-            Output::Audio(None) => page.write_str("audio"),
-            Output::Audio(Some(layout)) => write!(page, "audio {}", Channels(layout)),
-            Output::Notes => page.write_str("notes"),
-            Output::Control(space) => write!(page, "{}", Told(space)),
+            Output::Audio(None) => page.write_str(" audio"),
+            Output::Audio(Some(layout)) => write!(page, " audio {}", Channels(layout)),
+            Output::Notes => page.write_str(" notes"),
+            Output::Control(space) => write!(page, " {}", OfSpace(space)),
+            Output::Unknown(text) => return self.unread(page, own, told, text),
         }?;
-        self.kept.whole(page, 1, Some(own), format_args!("output {name}"))
+        self.kept.whole(page, 1, Some(own), told)
     }
 
     pub(crate) fn parameter(&self, page: &mut Page, own: Id, name: &Name, parameter: &Parameter) -> fmt::Result {
         let Parameter { domain, default } = parameter;
         let (within, told) = (Some(own), format_args!("parameter {name}"));
+        if let Domain::Unknown(text) = domain {
+            write!(page, "  parameter {name}")?;
+            return self.unread(page, own, told, text);
+        }
         write!(page, "  parameter {name} {} default={}", Among(domain), Fixed(default))?;
         self.kept.end(page, within, told)?;
         Below(default, self.kept, within, told).write(page, 2)?;

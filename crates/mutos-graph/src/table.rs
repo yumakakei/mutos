@@ -188,6 +188,24 @@ impl<K: Ord, V> Table<K, V> {
         self.position(key).map(|at| self.entries.remove(at).1)
     }
 
+    /// The table of those entries of which `copy` makes a copy.
+    pub(crate) fn copied(
+        &self,
+        mut copy: impl FnMut(&K, &V) -> Result<Option<V>, TryReserveError>,
+    ) -> Result<Self, TryReserveError>
+    where
+        K: Clone,
+    {
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(self.entries.len())?;
+        for (key, value) in &self.entries {
+            if let Some(value) = copy(key, value)? {
+                entries.push((key.clone(), value));
+            }
+        }
+        Ok(Self { entries })
+    }
+
     /// The entries whose keys lie where `after` no longer holds and `within` still does, each of which holds of the first
     /// ones up to some place.
     pub(crate) fn part(&self, before: impl Fn(&K) -> bool, within: impl Fn(&K) -> bool) -> &[(K, V)] {

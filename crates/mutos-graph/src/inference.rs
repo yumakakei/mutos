@@ -23,7 +23,7 @@ use crate::table::{filled, push};
 use crate::wiring::{Wired, Wiring};
 use crate::{
     Constant, Constants, Definition, Domain, Entrance, Graph, Id, Input, Interface, Kind, Kinds, Layout, Name, Network,
-    Node, Output, Parameter, Setting, Sink, Source, Table, Takes,
+    Node, Output, Parameter, Setting, Sink, Slot, Source, Space, Table, Takes,
 };
 
 /// The network of a definition whose structural parameters are set in one way, or the uppermost network.
@@ -262,6 +262,17 @@ impl<'a, 'w> Inference<'a, 'w> {
         }
     }
 
+    /// Whether a parameter that cannot be set so may be in a later version.
+    fn may_fit(&self, definition: Option<usize>, setting: &Setting, domain: &Domain) -> bool {
+        match setting {
+            Setting::Constant(constant) => domain.may_admit(constant),
+            Setting::Outward(name) => {
+                let parameter = self.parameters(definition).get(name);
+                parameter.is_some_and(|parameter| domain.may_take(&parameter.domain))
+            }
+        }
+    }
+
     /// What an instance sets for the structural parameters of its definition.
     fn set_at(&mut self, frame: &Frame, id: Id, node: &Node, inner: usize) -> Result<Vec<Constant>, TryReserveError> {
         let definition = self.definition(inner);
@@ -272,13 +283,22 @@ impl<'a, 'w> Inference<'a, 'w> {
                     matches!(setting, Setting::Constant(Constant::Value(value)) if space.admits(value))
                 }
                 (_, Some(parameter)) if plain => self.fits(frame.definition, setting, &parameter.domain),
+                (Some(Entrance::Unknown(_)), _) if plain => {
+                    self.add(frame.definition, What::UnknownParameter(id, slot.clone()))?;
+                    continue;
+                }
                 _ => {
                     self.add(frame.definition, What::NoParameter(id, slot.clone()))?;
                     continue;
                 }
             };
             if !right {
-                self.add(frame.definition, What::Setting(id, slot.clone()))?;
+                let may_be = match (definition.inputs.get(&slot.name), definition.parameters.get(&slot.name)) {
+                    (Some(Entrance::Control { space, .. }), _) => may_be(space, setting),
+                    (_, Some(parameter)) => self.may_fit(frame.definition, setting, &parameter.domain),
+                    _ => false,
+                };
+                self.add(frame.definition, misfit(id, slot, may_be))?;
             }
         }
         let mut set = Vec::new();
@@ -351,12 +371,17 @@ impl<'a, 'w> Inference<'a, 'w> {
                 }
                 (_, Some(parameter)) => self.fits(definition, setting, &parameter.domain),
                 _ => {
-                    self.add(definition, What::NoParameter(id, slot.clone()))?;
+                    self.add(definition, What::UnknownParameter(id, slot.clone()))?;
                     continue;
                 }
             };
             if !right {
-                self.add(definition, What::Setting(id, slot.clone()))?;
+                let may_be = match (interface.inputs.get(slot), interface.parameters.get(slot)) {
+                    (Some(Input::Control { space, .. }), _) => may_be(space, setting),
+                    (_, Some(parameter)) => self.may_fit(definition, setting, &parameter.domain),
+                    _ => false,
+                };
+                self.add(definition, misfit(id, slot, may_be))?;
             }
         }
         Ok(())
@@ -441,11 +466,12 @@ impl<'a, 'w> Inference<'a, 'w> {
     fn edge(&mut self, ports: &mut Ports<'a, '_>, (sink, source): &(Sink, Source)) -> Result<(), TryReserveError> {
         let definition = ports.context.definition;
         let (from, to) = (ports.given(self, source)?, ports.taken(self, sink)?);
-        if matches!(from, Told::Nothing) {
-            self.add(definition, What::NoSource(sink.clone()))?;
+        // That the nodes are there, and the ports of definitions, has been looked at before.
+        if matches!(from, Told::Strange) {
+            self.add(definition, What::UnknownSource(sink.clone()))?;
         }
-        if matches!(to, Told::Nothing) {
-            self.add(definition, What::NoSink(sink.clone()))?;
+        if matches!(to, Told::Strange) {
+            self.add(definition, What::UnknownSink(sink.clone()))?;
         }
         let (Told::Port(from), Told::Port(to)) = (from, to) else {
             return Ok(());
@@ -467,8 +493,8 @@ impl<'a, 'w> Inference<'a, 'w> {
 
 /// What is known of a port to which an edge refers.
 enum Told {
-    /// There is none.
-    Nothing,
+    /// This version does not know it: the kind of its node has none of that name, or what it takes or gives is unknown.
+    Strange,
     /// The node is of an unknown kind, so that it may be any.
     Unknown,
     /// This one.
@@ -492,21 +518,21 @@ impl Ports<'_, '_> {
         let (id, slot) = match source {
             Source::Input(name) => {
                 let input = self.own.and_then(|own| own.inputs.position(name));
-                return Ok(self.own.zip(input).map_or(Told::Nothing, |(own, input)| {
+                return Ok(self.own.zip(input).map_or(Told::Strange, |(own, input)| {
                     entrance(&own.inputs.entries()[input].1, self.signature.inputs[input])
                 }));
             }
             Source::Node(id, slot) => (id, slot),
         };
         let Some(node) = self.network.nodes.position(id) else {
-            return Ok(Told::Nothing);
+            return Ok(Told::Strange);
         };
         let first = self.firsts[node];
         if let Some(instance) = self.context.instances[node] {
             let instance = &inference.contexts[instance];
             let definition = instance.definition.map(|at| inference.definition(at));
             let output = definition.and_then(|definition| definition.outputs.position(&slot.name));
-            return Ok(definition.zip(output).map_or(Told::Nothing, |(definition, output)| {
+            return Ok(definition.zip(output).map_or(Told::Strange, |(definition, output)| {
                 let class = instance.signature.outputs[output].map(|class| first + class);
                 self::output(&definition.outputs.entries()[output].1, class)
             }));
@@ -515,7 +541,7 @@ impl Ports<'_, '_> {
             return Ok(Told::Unknown);
         };
         let Some(given) = interface.outputs.get(slot) else {
-            return Ok(Told::Nothing);
+            return Ok(Told::Strange);
         };
         let layout = match given {
             Output::Audio(Some(layout)) => Some(self.unknowns.add(one(Some(layout))?)?),
@@ -529,21 +555,21 @@ impl Ports<'_, '_> {
         let (id, slot) = match sink {
             Sink::Output(name) => {
                 let output = self.own.and_then(|own| own.outputs.position(name));
-                return Ok(self.own.zip(output).map_or(Told::Nothing, |(own, output)| {
+                return Ok(self.own.zip(output).map_or(Told::Strange, |(own, output)| {
                     self::output(&own.outputs.entries()[output].1, self.signature.outputs[output])
                 }));
             }
             Sink::Node(id, slot) => (id, slot),
         };
         let Some(node) = self.network.nodes.position(id) else {
-            return Ok(Told::Nothing);
+            return Ok(Told::Strange);
         };
         let first = self.firsts[node];
         if let Some(instance) = self.context.instances[node] {
             let instance = &inference.contexts[instance];
             let definition = instance.definition.map(|at| inference.definition(at));
             let input = definition.and_then(|definition| definition.inputs.position(&slot.name));
-            return Ok(definition.zip(input).map_or(Told::Nothing, |(definition, input)| {
+            return Ok(definition.zip(input).map_or(Told::Strange, |(definition, input)| {
                 let class = instance.signature.inputs[input].map(|class| first + class);
                 entrance(&definition.inputs.entries()[input].1, class)
             }));
@@ -553,7 +579,7 @@ impl Ports<'_, '_> {
         };
         let port = |kind, layout| Told::Port(Port { kind, layout });
         Ok(match interface.inputs.get(slot) {
-            None => Told::Nothing,
+            None => Told::Strange,
             Some(Input::Audio(Takes::Own)) => port(Type::Audio, Some(first)),
             Some(Input::Audio(Takes::Key)) => port(Type::Audio, None),
             Some(Input::Audio(Takes::OneOf(layouts))) => {
@@ -592,6 +618,7 @@ fn entrance(entrance: &Entrance, layout: Option<usize>) -> Told {
         Entrance::Audio(_) => (Type::Audio, layout),
         Entrance::Notes => (Type::Notes, None),
         Entrance::Control { space, .. } => (Type::Control(space.clone()), None),
+        Entrance::Unknown(_) => return Told::Strange,
     };
     Told::Port(Port { kind, layout })
 }
@@ -602,8 +629,26 @@ fn output(output: &Output, layout: Option<usize>) -> Told {
         Output::Audio(_) => (Type::Audio, layout),
         Output::Notes => (Type::Notes, None),
         Output::Control(space) => (Type::Control(space.clone()), None),
+        Output::Unknown(_) => return Told::Strange,
     };
     Told::Port(Port { kind, layout })
+}
+
+/// Whether an input of a control that cannot have what is set may have it in a later version.
+fn may_be(space: &Space, setting: &Setting) -> bool {
+    match setting {
+        Setting::Constant(constant) => space.may_admit(constant),
+        Setting::Outward(_) => false,
+    }
+}
+
+/// What is wrong with a parameter that cannot be set as it is, by whether it may be in a later version.
+fn misfit(id: Id, slot: &Slot, may_be: bool) -> What {
+    if may_be {
+        What::UnknownValue(id, slot.clone())
+    } else {
+        What::Setting(id, slot.clone())
+    }
 }
 
 /// The set of one layout, or that of any.

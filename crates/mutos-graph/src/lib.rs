@@ -13,6 +13,7 @@
 //!   (§2.4); notes; or controls of a [`Space`], which tells what lies between two values (§3.1).
 //! - [`Graph::check`] looks whether all is there, no signal goes round for ever and every port gets what it takes, without
 //!   expanding a subgraph (§3.4). What the kinds of nodes take and give, it asks of [`Kinds`].
+//! - [`Graph::rest`] is what can be computed of a graph in which something is wrong, or that a later version has written.
 //! - [`Checked::expand`] gives the nodes that are to be computed, with every subgraph expanded.
 //!
 //! Delay compensation is to follow (§3.5). Nothing here recurses with the depth of a graph, and nothing whose size a
@@ -31,6 +32,7 @@ mod problem;
 #[cfg(kani)]
 mod proofs;
 mod real;
+mod rest;
 mod space;
 mod structure;
 mod table;
@@ -43,7 +45,8 @@ pub use interface::{Constants, Input, Interface, Kinds, Takes};
 pub use layout::{Channel, Digest, Ear, Layout, Normalization, Place};
 pub use model::{Definition, Entrance, Graph, Kind, Network, Node, Output, Parameter, Setting, Sink, Source};
 pub use name::{Id, Name, NameError, Slot};
-pub use problem::{Problem, Refusal, Type, What};
+pub use problem::{Problem, Refusal, Type, Weight, What};
 pub use real::Real;
+pub use rest::Rest;
 pub use space::{Constant, Domain, Space, Unit, Value};
 pub use table::Table;

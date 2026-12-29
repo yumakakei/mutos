@@ -28,6 +28,9 @@ fn steps_are_made_as_a_whole_or_not_at_all() {
         let more = properties::edits(&bytes);
         counts.by_hand += more.by_hand;
         counts.wrong += more.wrong;
+        for (count, more) in counts.weights.iter_mut().zip(more.weights) {
+            *count += more;
+        }
         counts.made += more.made;
         counts.refused += more.refused;
         counts.undone += more.undone;
@@ -41,4 +44,6 @@ fn steps_are_made_as_a_whole_or_not_at_all() {
         counts.made > 1_000 && counts.refused > 1_000 && counts.undone > 200 && counts.wrong > 100,
         "{counts:?}"
     );
+    // What is wrong after a change by hand weighs anything that it can.
+    assert!(counts.weights.iter().all(|count| *count > 10), "{counts:?}");
 }

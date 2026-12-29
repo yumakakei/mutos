@@ -215,6 +215,21 @@ impl<'a> Words<'a> {
         self.line
     }
 
+    /// Whether the kind of the line has `!` before it: without the line, something would not sound right.
+    pub(crate) fn is_marked(self) -> bool {
+        self.line.starts_with('!')
+    }
+
+    /// What has not been read yet.
+    pub(crate) const fn rest(self) -> &'a str {
+        self.rest
+    }
+
+    /// What has been read since some of the same line was left.
+    pub(crate) fn since(self, before: Self) -> &'a str {
+        before.rest[..before.rest.len() - self.rest.len()].trim_end_matches(BLANKS)
+    }
+
     /// Takes the next word or attribute off.
     fn take(&mut self) -> Result<Option<&'a str>, Fault> {
         if self.rest.is_empty() {
@@ -398,6 +413,15 @@ impl Page {
     /// One of a few lines, which has none.
     pub(crate) const fn bare() -> Self {
         Self(String::new())
+    }
+
+    /// Puts `!` before the last line, behind the blanks with which it begins.
+    pub(crate) fn mark(&mut self) -> fmt::Result {
+        let begins = self.0.rfind('\n').map_or(0, |end| end + 1);
+        let blanks = self.0[begins..].bytes().take_while(|byte| *byte == b' ').count();
+        self.0.try_reserve(1).map_err(|_| fmt::Error)?;
+        self.0.insert(begins + blanks, '!');
+        Ok(())
     }
 
     /// Begins another part of the file, behind one empty line.

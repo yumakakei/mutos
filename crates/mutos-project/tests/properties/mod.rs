@@ -13,7 +13,7 @@
 
 #![allow(dead_code, reason = "the fuzz target and each file of tests take what they need")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 
 use mutos_graph::{Graph, Id, Table};
@@ -110,6 +110,16 @@ fn settles<T: PartialEq + Debug>(
         return false;
     };
     let written = write(&file).expect("memory for a small file");
+    // What cannot be read stands there still, but for how many blanks are between its words.
+    let without_blanks = |line: &str| line.split(BLANKS).collect::<String>();
+    let lines: HashSet<String> = written.lines().map(without_blanks).collect();
+    for notice in notices.iter().filter(|notice| notice.why.is_some()) {
+        let line = text.lines().nth(notice.line - 1).expect("a line of the file");
+        assert!(
+            lines.contains(&without_blanks(line)),
+            "{line}\nis lost of\n{text}\nin\n{written}"
+        );
+    }
     let again = read(&written).unwrap_or_else(|wrong| panic!("{wrong} of\n{written}\nfrom\n{text}"));
     let twice = write(&again.file).expect("memory for a small file");
     assert_eq!(twice, written, "from\n{text}");
@@ -178,6 +188,12 @@ fn names(graph: &Graph, bytes: &[u8]) -> Table<Id, String> {
     names
 }
 
+/// How many ports, parameters and constants there are that this version cannot read. Of each, a file tells in a line of its own.
+pub fn unknowns<T: Debug>(all: &T) -> usize {
+    let told = format!("{all:?}").replace(", default: Unknown(\"\")", "");
+    told.matches("Unknown(").count()
+}
+
 pub fn any_graph(bytes: &[u8]) {
     let graph = graphs::made_of(bytes);
     let is_right = graph.check(&graphs::kinds::TestKinds).is_ok();
@@ -191,7 +207,7 @@ pub fn any_graph(bytes: &[u8]) {
     if is_right {
         let read = read.as_ref().unwrap_or_else(|wrong| panic!("{wrong} of\n{written}"));
         assert!(
-            is_same(&read.file, &file) && read.notices.is_empty(),
+            is_same(&read.file, &file) && read.notices.len() == unknowns(&file),
             "{read:?}\nis not\n{file:?}\n{written}"
         );
         // Whole numbers, as people write them, stand for the others.
@@ -387,6 +403,11 @@ pub fn with_later_things(text: &str, below: &mut impl FnMut(usize) -> usize) -> 
             line = format!("{line} {attribute}");
             (told, vital) = (told + usize::from(sort < 2), vital + usize::from(sort == 1));
             put.push(attribute);
+        }
+        // Whatever stands in a line, a later version may tell that nothing sounds right without it.
+        if at > 1 && !line.is_empty() && !line.contains("//") && below(8) == 0 {
+            line.insert(indent(&line), '!');
+            put.push(line.split_whitespace().take(2).collect::<Vec<_>>().join(" "));
         }
         all.push(line);
         // What stands further in than a line of its own belongs to it: so it stands no further out than the next one.

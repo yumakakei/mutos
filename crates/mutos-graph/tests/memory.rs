@@ -30,7 +30,7 @@ impl Kinds for Rich {
 #[test]
 fn graphs_are_checked_and_expanded_with_any_memory() {
     let mut state = 7;
-    let mut right = 0;
+    let (mut right, mut left) = (0, 0);
     for _ in 0..600 {
         let bytes = scarce::drawn(&mut state, 40);
         let graph = properties::made_of(&bytes);
@@ -40,6 +40,12 @@ fn graphs_are_checked_and_expanded_with_any_memory() {
             Err(Refusal::Problems(problems)) => Some(Err(problems)),
             Err(Refusal::Memory(_)) => None,
         });
+        let rest = whatever_is_refused(&what, || match graph.rest(&Rich) {
+            Ok(rest) => Some(Ok(with_all(|| format!("{:?} {:?}", rest.graph(), rest.aside)))),
+            Err(Refusal::Problems(problems)) => Some(Err(problems)),
+            Err(Refusal::Memory(_)) => None,
+        });
+        left += usize::from(rest.is_ok() && found.is_err());
         if found.is_ok() {
             right += 1;
             let checked = graph.check(&Rich).expect("no problem");
@@ -49,7 +55,7 @@ fn graphs_are_checked_and_expanded_with_any_memory() {
             });
         }
     }
-    assert!(right > 100, "{right}");
+    assert!(right > 100 && left > 100, "{right}, {left}");
 }
 
 #[test]

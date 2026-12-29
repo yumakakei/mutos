@@ -11,9 +11,11 @@
 
 mod properties;
 
+use std::sync::Arc;
+
 use mutos_graph::{
     Checked, Constant, Definition, Domain, Entrance, Feed, Graph, Id, Kind, Layout, Network, Node, Output, Parameter,
-    Problem, Refusal, Setting, Sink, Slot, Source, Table, Type, Value, What,
+    Problem, Refusal, Setting, Sink, Slot, Source, Table, Type, Value, Weight, What,
 };
 use properties::kinds::{TestKinds, layout, more_choices, name, number, row, slot, spaces};
 
@@ -437,7 +439,7 @@ fn an_instance_sets_what_its_definition_leaves_open() {
     node(&mut graph.network, 2, Kind::Subgraph(id(10)));
     let missing = Problem {
         within: Some(id(10)),
-        what: What::NoSource(Sink::Output(name("third"))),
+        what: What::UnknownSource(Sink::Output(name("third"))),
     };
     assert_eq!(problems(&graph), [missing]);
 }
@@ -556,6 +558,131 @@ fn a_key_of_another_layout_is_told() {
     assert!(matches!(problems(&graph)[0].what, What::Layout { .. }));
 }
 
+/// What is left of a graph lacks what the problems speak of, and nothing else.
+#[test]
+fn what_is_wrong_or_unknown_keeps_nothing_else_from_being_computed() {
+    let mut graph = Graph::default();
+    let network = &mut graph.network;
+    let kinds = [(1, "source"), (2, "gain"), (3, "gain"), (4, "lfo"), (5, "synth")];
+    for (number, kind) in kinds {
+        built_in(network, number, kind);
+    }
+    // More choices come out of one node than another one takes. A later version of that may take them all.
+    let choices = Constant::Space(more_choices());
+    set(network.nodes.get_mut(&id(4)).expect("the node"), "space", choices);
+    built_in(network, 6, "add");
+    let fewer = Constant::Space(spaces()[4].clone());
+    set(network.nodes.get_mut(&id(6)).expect("the node"), "space", fewer);
+    for (from, to) in [
+        ("1.out", "2.in"),
+        ("4.out", "6.a"),
+        ("2.side", "3.in"),
+        ("1.out", "3.side"),
+    ] {
+        edge(network, from, to);
+    }
+    // Audio goes into notes, and a level is on.
+    edge(network, "3.out", "5.in");
+    let on = Constant::Value(Value::Switch(true));
+    set(network.nodes.get_mut(&id(2)).expect("the node"), "level", on);
+    let what_cannot_be_read = Constant::Unknown(Arc::new("5:4".to_owned()));
+    set(
+        network.nodes.get_mut(&id(3)).expect("the node"),
+        "level",
+        what_cannot_be_read,
+    );
+    // A node of a kind that is not known may have any ports, and one without its definition is none.
+    built_in(network, 7, "of-a-later-version");
+    edge(network, "7.out", "2.level");
+    node(network, 8, Kind::Subgraph(id(9)));
+    edge(network, "8.out", "6.b");
+    let rest = graph.rest(&TestKinds).expect("a part of it");
+    let told = |problem: &Problem| (problem.what.weight(), graph.missing(problem).map(Id::get));
+    let mut told: Vec<_> = rest.aside.iter().map(told).collect();
+    told.sort_unstable();
+    let (unknown, part) = (Weight::Unknown, Weight::Part);
+    let of_choices_ports_and_a_value = [(unknown, None); 4];
+    let of_a_type_and_a_level = [(part, None); 2];
+    assert_eq!(
+        told,
+        [
+            &of_choices_ports_and_a_value[..],
+            &of_a_type_and_a_level[..],
+            &[(part, Some(9))]
+        ]
+        .concat()
+    );
+    let left = &rest.graph().network;
+    assert_eq!(left.nodes.len(), 7);
+    let edges: Vec<String> = left
+        .edges
+        .entries()
+        .iter()
+        .map(|(sink, _)| format!("{sink:?}"))
+        .collect();
+    assert_eq!(edges, ["Node(2, in)", "Node(2, level)"]);
+    let settings = left.nodes.entries().iter().map(|(_, node)| node.settings.len());
+    assert_eq!(settings.sum::<usize>(), 2);
+    // A signal that goes round concerns all of it.
+    edge(&mut graph.network, "2.out", "2.in");
+    let Err(Refusal::Problems(all)) = graph.rest(&TestKinds) else {
+        panic!("a circle")
+    };
+    let whole = all.iter().filter(|problem| problem.what.weight() == Weight::Whole);
+    assert_eq!(
+        whole.map(|problem| &problem.what).collect::<Vec<_>>(),
+        [&What::Circle(vec![id(2)])]
+    );
+    // Beside it, only that is told which can be before anything is known of the ports.
+    assert_eq!(all.len(), 2);
+}
+
+/// What a definition gives goes by the edges in it. Where one of them is left out, which leads nowhere at one of the instances, an
+/// edge fits at another one that did not. It is left out as well, as both are found at once.
+#[test]
+fn an_edge_may_fit_without_another_that_is_left_out() {
+    let mut inside = Network::default();
+    let splitter = node(&mut inside, 11, Kind::BuiltIn(name("split")));
+    let of = Setting::Outward(name("of"));
+    splitter
+        .settings
+        .insert(slot("layout"), of)
+        .expect("memory for a setting");
+    edge(&mut inside, "in", "11.in");
+    edge(&mut inside, "11.out1", "second");
+    let mut graph = Graph::default();
+    let any = [("in", Entrance::Audio(None))];
+    define(&mut graph, 10, &any, &[("second", Output::Audio(None))], inside);
+    let parameter = Parameter {
+        domain: Domain::Layouts,
+        default: Constant::Layout(layout("stereo")),
+    };
+    let definition = graph.definitions.get_mut(&id(10)).expect("the definition");
+    definition
+        .parameters
+        .insert(name("of"), parameter)
+        .expect("memory for a parameter");
+    let network = &mut graph.network;
+    node(network, 1, Kind::Subgraph(id(10)));
+    of_layout(network, 2, "source", layout("stereo"));
+    built_in(network, 3, "sum");
+    edge(network, "1.second", "3.a");
+    edge(network, "2.out", "3.b");
+    let of_layouts = |what: &What| matches!(what, What::Layout { .. });
+    let found = problems(&graph);
+    assert!(found.len() == 1 && of_layouts(&found[0].what), "{found:?}");
+    properties::holds(&graph);
+    // Of mono, there is no second channel.
+    let mono = node(&mut graph.network, 4, Kind::Subgraph(id(10)));
+    set(mono, "of", Constant::Layout(layout("mono")));
+    let found = problems(&graph);
+    assert!(
+        found.len() == 2 && found.iter().filter(|own| of_layouts(&own.what)).count() == 1,
+        "{found:?}"
+    );
+    properties::holds(&graph);
+}
+
 #[test]
 fn what_is_not_there_is_named() {
     let mut graph = Graph::default();
@@ -612,5 +739,5 @@ fn what_is_not_there_is_named() {
     set(gain, "size", Constant::Value(Value::Switch(true)));
     let what: Vec<What> = problems(&graph).into_iter().map(|problem| problem.what).collect();
     let [size, level]: [Slot; 2] = ["size", "level"].map(slot);
-    assert_eq!(what, [What::NoParameter(id(1), size), What::Setting(id(1), level)]);
+    assert_eq!(what, [What::Setting(id(1), level), What::UnknownParameter(id(1), size)]);
 }

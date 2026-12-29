@@ -37,6 +37,9 @@ pub struct Kept {
     blocks: HashMap<Place, Vec<Block>>,
     /// Attributes, by the line that they end.
     attributes: HashMap<Place, String>,
+    /// The lines of known kinds that have `!` before them, as a later version writes what it puts into one of these: without
+    /// it, something would not sound right.
+    marked: HashSet<Place>,
 }
 
 /// Something in a file that this version of MUTOS does not understand. It is kept, and not used.
@@ -139,6 +142,13 @@ pub(crate) fn attributes<'a>(
     Ok(unknown)
 }
 
+/// Whether one of the attributes that end some words has `!` before it.
+pub(crate) fn has_mark(told: &str) -> bool {
+    let mut words = Words::new(told);
+    while let Ok(Some(_)) = words.try_next() {}
+    std::iter::from_fn(|| words.attribute().ok().flatten()).any(|(name, ..)| name.starts_with('!'))
+}
+
 /// Sets what an attribute tells, which it can do once.
 pub(crate) fn once<T>(place: &mut Option<T>, value: T) -> Result<bool, Fault> {
     if place.replace(value).is_some() {
@@ -219,6 +229,22 @@ impl Keeper {
         block.extend(comments.map(|(own, _, text)| (own.saturating_sub(indent).max(1), text)));
         block.push((words.indent() - indent, owned(words.line())?));
         Ok(true)
+    }
+
+    /// Tells of a line that this version reads as something unknown with these words, and why it does.
+    pub(crate) fn unread(&mut self, line: usize, words: Words<'_>, told: &str, why: Fault) -> Result<(), Fault> {
+        let (why, is_vital) = (Some(why), words.is_marked() || has_mark(told));
+        self.notices.try_reserve(1)?;
+        self.notices.push(Notice { line, why, is_vital });
+        Ok(())
+    }
+
+    fn mark(&mut self, words: Words<'_>, place: &Place) -> Result<(), Fault> {
+        if words.is_marked() {
+            self.kept.marked.try_reserve(1)?;
+            self.kept.marked.insert(copied(place)?);
+        }
+        Ok(())
     }
 
     /// Ends the line that is not known whose parts may still come: what comes next is none, however far in it stands.
@@ -308,8 +334,10 @@ impl Keeper {
                 add(&mut self.kept.blocks, place, alone(text)?)?;
             }
         }
-        self.enter(level, indent, (Some(id), Cow::Borrowed(kind)))?;
-        self.attributes(line, (Some(id), Cow::Borrowed(kind)), unknown)
+        let place = (Some(id), Cow::Borrowed(kind));
+        self.mark(words, &place)?;
+        self.enter(level, indent, copied(&place)?)?;
+        self.attributes(line, place, unknown)
     }
 
     /// The same of a line without a number, in the thing of one or in the file itself.
@@ -320,19 +348,25 @@ impl Keeper {
         (within, told): (Option<Id>, impl fmt::Display),
         unknown: Unknown,
     ) -> Result<(), Fault> {
-        self.settle()?;
         let place = place(within, told)?;
-        self.enter(level, words.indent(), copied(&place)?)?;
+        self.mark(words, &place)?;
+        self.open(level, words, copied(&place)?)?;
         self.attributes(line, place, unknown)
     }
 
-    /// Keeps the attributes of a line that tells a part of the one that was opened last.
-    pub(crate) fn part(&mut self, line: usize, part: &str, unknown: Unknown) -> Result<(), Fault> {
+    fn open(&mut self, level: usize, words: Words<'_>, place: Place) -> Result<(), Fault> {
+        self.settle()?;
+        self.enter(level, words.indent(), place)
+    }
+
+    /// Keeps the attributes of a line that tells a part of the one that was opened last, and whether it is marked.
+    pub(crate) fn part(&mut self, line: usize, words: Words<'_>, part: &str, unknown: Unknown) -> Result<(), Fault> {
         let (within, told) = self
             .open
             .last()
             .map_or((None, ""), |(_, (within, told))| (*within, &**told));
         let place = place(within, format_args!("{told} {part}"))?;
+        self.mark(words, &place)?;
         self.attributes(line, place, unknown)
     }
 
@@ -344,7 +378,7 @@ impl Keeper {
         told: impl fmt::Display,
         unknown: Unknown,
     ) -> Result<String, Fault> {
-        self.told(level, (line, words), (None, told), Unknown::default())?;
+        self.open(level, words, place(None, told)?)?;
         self.tell(line, &unknown)?;
         Ok(unknown.text)
     }
@@ -422,11 +456,30 @@ impl Kept {
         lines.filter_map(|(_, line)| id(line.split_whitespace().nth(1)?).ok())
     }
 
+    /// Where something is kept without which that would not sound right in which it stands, in any order: a line or an attribute
+    /// that is not known and has `!` before it.
+    pub(crate) fn vital(&self) -> impl Iterator<Item = (Option<Id>, &str)> {
+        let is_marked = |block: &Block| block.first().is_some_and(|(_, line)| line.starts_with('!'));
+        let blocks = self
+            .blocks
+            .iter()
+            .filter(move |(_, blocks)| blocks.iter().any(is_marked));
+        let attributes = self.attributes.iter().filter(|(_, text)| has_mark(text));
+        let places = blocks.map(|(place, _)| place).chain(attributes.map(|(place, _)| place));
+        places.map(|(within, told)| (*within, &**told))
+    }
+
+    /// Whether a line of a known kind has `!` before it.
+    pub(crate) fn is_marked(&self, within: Option<Id>, told: impl fmt::Display) -> Result<bool, fmt::Error> {
+        Ok(!self.marked.is_empty() && self.marked.contains(&place(within, told)?))
+    }
+
     /// Makes room for all that [`Self::join`] takes in, which needs no more of it then.
     pub(crate) fn make_room(&mut self, other: &Self) -> Result<(), TryReserveError> {
         self.before.try_reserve(other.before.len())?;
         self.blocks.try_reserve(other.blocks.len())?;
-        self.attributes.try_reserve(other.attributes.len())
+        self.attributes.try_reserve(other.attributes.len())?;
+        self.marked.try_reserve(other.marked.len())
     }
 
     /// Takes what is kept of other lines in, in the place of what was kept of the same ones. There is room for it already.
@@ -436,20 +489,23 @@ impl Kept {
             before,
             blocks,
             attributes,
+            marked,
             ..
         } = other;
         self.before.extend(before);
         self.blocks.extend(blocks);
         self.attributes.extend(attributes);
+        self.marked.extend(marked);
     }
 
     /// Whether anything is kept of a line.
     pub(crate) fn has(&self, within: Option<Id>, told: impl fmt::Display) -> Result<bool, fmt::Error> {
-        if self.blocks.is_empty() && self.attributes.is_empty() {
+        if self.blocks.is_empty() && self.attributes.is_empty() && self.marked.is_empty() {
             return Ok(false);
         }
         let place = place(within, told)?;
-        Ok(self.blocks.contains_key(&place) || self.attributes.contains_key(&place))
+        let has_more = self.blocks.contains_key(&place) || self.attributes.contains_key(&place);
+        Ok(has_more || self.marked.contains(&place))
     }
 
     /// Takes the lines out that are not known in a line of the file itself, each with its end.
@@ -499,12 +555,16 @@ impl Kept {
         Ok(())
     }
 
-    /// Writes the attributes that end a line, and ends it.
+    /// Writes the attributes that end a line, and ends it, with `!` before it if it had that.
     pub(crate) fn end(&self, page: &mut Page, within: Option<Id>, told: impl fmt::Display) -> fmt::Result {
-        if !self.attributes.is_empty()
-            && let Some(attributes) = self.attributes.get(&place(within, told)?)
-        {
-            write!(page, " {attributes}")?;
+        if !self.attributes.is_empty() || !self.marked.is_empty() {
+            let place = place(within, told)?;
+            if let Some(attributes) = self.attributes.get(&place) {
+                write!(page, " {attributes}")?;
+            }
+            if self.marked.contains(&place) {
+                page.mark()?;
+            }
         }
         page.write_str("\n")
     }

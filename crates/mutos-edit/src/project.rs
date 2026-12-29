@@ -13,6 +13,7 @@ use std::fmt;
 
 use mutos_graph::{
     Constant, Constants, Digest, Graph, Id, Interface, Kind, Kinds, Name, Network, Node, Real, Sink, Source, Table,
+    Weight,
 };
 use mutos_timeline::{Lane, Medium, Part, Timeline};
 
@@ -42,6 +43,9 @@ pub struct Project {
     pub work: Work,
     /// The number that the next thing gets. None that has been given is given again, whatever is undone or deleted.
     pub next: Id,
+    /// The numbers of things of which the files tell and that this version does not know, or whose files are missing. What
+    /// refers to one of them is unknown, and not wrong.
+    pub beyond: Table<Id, ()>,
 }
 
 impl Default for Project {
@@ -56,6 +60,7 @@ impl Default for Project {
             states: Table::EMPTY,
             work: Work::default(),
             next: Id::FIRST,
+            beyond: Table::EMPTY,
         }
     }
 }
@@ -85,7 +90,7 @@ pub enum Refused {
     Memory,
 }
 
-/// Something that a step would leave wrong.
+/// Something that is wrong or unknown, or that a step would leave so. [`Project::weight`] tells which.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     /// In the graph.
@@ -124,19 +129,22 @@ impl From<TryReserveError> for Refused {
 }
 
 /// The kinds of nodes, those of lanes by what the lanes give.
-struct WithLanes<'a> {
-    lanes: &'a Table<Id, Lane>,
-    others: &'a dyn Kinds,
+pub(crate) struct WithLanes<'a> {
+    pub(crate) lanes: &'a Table<Id, Lane>,
+    pub(crate) others: &'a dyn Kinds,
 }
 
 impl Kinds for WithLanes<'_> {
     fn interface(&self, id: Id, node: &Node, set: Constants<'_>) -> Result<Option<Interface>, TryReserveError> {
-        let output = match node.kind {
-            Kind::Lane => self.lanes.get(&id).and_then(Lane::output),
-            _ => return self.others.interface(id, node, set),
+        if node.kind != Kind::Lane {
+            return self.others.interface(id, node, set);
+        }
+        // What a lane gives that is not there, nobody knows. That it is not, is told of the lane and not of each edge.
+        let Some(output) = self.lanes.get(&id).and_then(Lane::output) else {
+            return Ok(None);
         };
         let mut outputs = Table::EMPTY;
-        if let (Some(output), Ok(name)) = (output, Name::new("out")) {
+        if let Ok(name) = Name::new("out") {
             outputs.insert(name.into(), output)?;
         }
         Ok(Some(Interface {
@@ -148,35 +156,17 @@ impl Kinds for WithLanes<'_> {
 }
 
 impl Project {
-    /// Looks whether all of the project is right.
+    /// Looks whether all of the project is right and known. [`Self::rest`] tells what can be computed where it is not.
     ///
     /// # Errors
     ///
-    /// Where something is wrong, all of it that can be told at once, or where there is no memory to look at it.
+    /// Where something is wrong or unknown, all of it that can be told at once, or where there is no memory to look at it.
     pub fn check(&self, kinds: &dyn Kinds) -> Result<(), Refused> {
-        let mut problems = Vec::new();
-        let mut gather = |looked| match looked {
-            Err(Refused::Problems(more)) => {
-                problems.try_reserve(more.len())?;
-                problems.extend(more);
-                Ok(())
-            }
-            looked => looked,
-        };
-        gather(self.check_graph(kinds))?;
-        gather(self.check_timeline())?;
-        let lanes = self.timeline.lanes.entries().iter().map(|(id, _)| *id);
-        let nodes = self.graph.network.nodes.entries().iter();
-        let nodes = nodes.filter(|(_, node)| node.kind == Kind::Lane).map(|(id, _)| *id);
-        gather(self.check_pairs(lanes.chain(nodes)))?;
-        for id in Numbers::of(self)?.shared() {
-            problems.try_reserve(1)?;
-            problems.push(Problem::Number(id));
-        }
-        if problems.is_empty() {
+        let wrong = self.wrong(kinds)?;
+        if wrong.is_empty() {
             Ok(())
         } else {
-            Err(Refused::Problems(problems))
+            Err(refused_by(wrong))
         }
     }
 
@@ -208,8 +198,16 @@ impl Project {
         self.timeline.check().map(|_| ()).map_err(of_timeline)
     }
 
-    /// Whether each lane that is heard has its node, and each node of a lane its lane.
-    fn check_pairs(&self, ids: impl Iterator<Item = Id>) -> Result<(), Refused> {
+    /// The lanes that are heard and have no node, and the nodes of lanes that have none which is heard, by their numbers.
+    pub(crate) fn unpaired(&self) -> Result<Vec<Id>, TryReserveError> {
+        let lanes = self.timeline.lanes.entries().iter().map(|(id, _)| *id);
+        let nodes = self.graph.network.nodes.entries().iter();
+        let nodes = nodes.filter(|(_, node)| node.kind == Kind::Lane).map(|(id, _)| *id);
+        self.unpaired_among(lanes.chain(nodes))
+    }
+
+    /// Those among these numbers.
+    fn unpaired_among(&self, ids: impl Iterator<Item = Id>) -> Result<Vec<Id>, TryReserveError> {
         let mut wrong = Vec::new();
         for id in ids {
             let is_heard = self.timeline.lanes.get(&id).is_some_and(|lane| lane.output().is_some());
@@ -222,6 +220,12 @@ impl Project {
         // The lane and the node may both be among those that are looked at.
         wrong.sort_unstable();
         wrong.dedup();
+        Ok(wrong)
+    }
+
+    /// Whether each lane that is heard has its node, and each node of a lane its lane.
+    fn check_pairs(&self, ids: impl Iterator<Item = Id>) -> Result<(), Refused> {
+        let wrong = self.unpaired_among(ids)?;
         if wrong.is_empty() {
             Ok(())
         } else {
@@ -250,10 +254,13 @@ impl Project {
     ///
     /// Where something is wrong with the project already, as it may be with one whose files someone has edited by hand, a step
     /// may leave something wrong too: what is wrong is put right one after the other, and that may bring to light more of it.
+    /// But it leaves nothing that weighs more than all that was there before. So where a later version has written something
+    /// that this one does not know, a step can leave that, but nothing wrong; and no step makes signals go round for ever, or
+    /// gives a number twice, where none did.
     ///
     /// # Errors
     ///
-    /// Where an edit cannot be made, or something would be wrong where all is right. Then none is made.
+    /// Where an edit cannot be made, or something would be wrong that weighs more. Then none is made.
     pub fn apply(&mut self, edits: &mut [Edit], kinds: &dyn Kinds) -> Result<Scope, Refused> {
         let mut scope = Scope::default();
         let next = match self.make(edits, &mut scope) {
@@ -264,12 +271,19 @@ impl Project {
             }
         };
         if let Err(refused) = self.check_after(edits, kinds) {
+            let after = self.wrong(kinds);
             self.take_back(edits);
-            match (&refused, self.check(kinds)) {
-                (Refused::Problems(_), Err(Refused::Problems(_))) => self.make_again(edits),
-                (Refused::Problems(_), Err(other)) => return Err(other),
-                _ => return Err(refused),
+            let (Refused::Problems(_), after, before) = (&refused, after?, self.wrong(kinds)?) else {
+                return Err(refused);
+            };
+            let weighs = |problems: &[(Weight, Problem)]| problems.iter().map(|(weight, _)| *weight).max();
+            let before = weighs(&before);
+            if weighs(&after) > before {
+                let mut heavy = after;
+                heavy.retain(|(weight, _)| Some(*weight) > before);
+                return Err(refused_by(heavy));
             }
+            self.make_again(edits);
         }
         self.next = next;
         Ok(scope)
@@ -468,6 +482,16 @@ impl Project {
 /// Whether the kind of a node has a name that stands for something else in a file.
 fn is_misnamed(node: &Node) -> bool {
     matches!(&node.kind, Kind::BuiltIn(name) if ["lane", "subgraph"].contains(&name.as_str()))
+}
+
+/// The same of these, whatever they weigh.
+pub(crate) fn refused_by(problems: Vec<(Weight, Problem)>) -> Refused {
+    let mut all = Vec::new();
+    if all.try_reserve_exact(problems.len()).is_err() {
+        return Refused::Memory;
+    }
+    all.extend(problems.into_iter().map(|(_, problem)| problem));
+    Refused::Problems(all)
 }
 
 fn refused<T>(problems: Vec<T>, each: fn(T) -> Problem) -> Refused {

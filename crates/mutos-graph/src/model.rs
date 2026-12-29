@@ -9,6 +9,8 @@
 //! The graph as a project holds it (docs/DESIGN.md §3): nodes, the edges between their ports, and the definitions of
 //! subgraphs, which have nodes and edges of their own.
 
+use std::sync::Arc;
+
 use crate::{Constant, Domain, Id, Layout, Name, Slot, Space, Table, Value};
 
 /// The whole graph.
@@ -107,6 +109,8 @@ pub enum Entrance {
         /// The value where neither an edge nor a setting of the instance gives one.
         default: Value,
     },
+    /// What this version does not know, as it is written: a later one may. Nothing gets through the port.
+    Unknown(Arc<String>),
 }
 
 /// What an output port gives, of a node or of a definition.
@@ -118,6 +122,8 @@ pub enum Output {
     Notes,
     /// Values of a space.
     Control(Space),
+    /// What this version does not know, as it is written: a later one may. Nothing gets through the port.
+    Unknown(Arc<String>),
 }
 
 /// A structural parameter.

@@ -573,6 +573,36 @@ fn what_is_not_known_goes_to_nothing_else_of_its_number() {
     assert_eq!(document.write(), Ok(before));
 }
 
+/// What cannot be read, and what is needed for the sound, goes with what is told of a deed.
+#[test]
+fn what_cannot_be_read_and_what_is_marked_is_heard_as_it_is_told() {
+    let told = "made \"a\"\nsettings #7\n+  !set later 5:5 x-a=1\n+  set level#8 table:1\n+    cells 1\ndefinitions\n\
+                +!definition #900\n+  !input a scene\n+    cells 2\n+  parameter a tables default=1\n";
+    let mut song = the_song();
+    let mut history = History::default();
+    let heard = Heard::read(told).unwrap_or_else(|wrong| panic!("{wrong} of\n{told}"));
+    heard.follow(&mut song, &mut history).expect("two edits");
+    let texts = song.write().expect("memory").texts;
+    let graph = texts.entries().iter().find(|(file, _)| file.to_string() == "graph.txt");
+    let graph = String::from_utf8_lossy(&graph.expect("the graph").1).into_owned();
+    for piece in [
+        "\n  !set later 5:5 x-a=1\n",
+        "\n  set level#8 table:1\n    cells 1\n",
+        "\n!definition #900\n  !input a scene\n    cells 2\n  parameter a tables default=1\n",
+    ] {
+        assert!(graph.contains(piece), "{piece} in\n{graph}");
+    }
+    assert_eq!(copy_of(&song).write(), song.write());
+    // It goes and comes back as a whole.
+    let undone = song.told_undone(&history).expect("memory").expect("a step");
+    history.undo(&mut song.project).expect("a step");
+    let redone = song.told_redone(&history).expect("memory").expect("a step");
+    assert!(
+        undone.contains("-set later\n") && redone.contains("+  !set later 5:5 x-a=1\n"),
+        "{undone}{redone}"
+    );
+}
+
 /// A number that stands for one with a point is told as it is, and a copy has it so.
 #[test]
 fn a_value_is_heard_as_it_is_told() {

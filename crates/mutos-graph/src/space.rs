@@ -153,6 +153,16 @@ impl Space {
         self.holds(value) || self.holds(&self.settle(value.clone()))
     }
 
+    /// Whether what a control cannot be set to may be a value of the space in a later version: what cannot be read, or a choice
+    /// of a name that is not among those of now. Some names are read as something else, as `on` is.
+    pub(crate) fn may_admit(&self, constant: &Constant) -> bool {
+        match (self, constant) {
+            (_, Constant::Unknown(_)) | (Self::Choice(_), Constant::Value(Value::Choice(_) | Value::Switch(_))) => true,
+            (Self::Choice(_), Constant::Value(Value::Number(number))) => number.get() == f64::INFINITY,
+            _ => false,
+        }
+    }
+
     /// Whether a value is one of the space.
     #[must_use]
     pub fn holds(&self, value: &Value) -> bool {
@@ -202,6 +212,9 @@ pub enum Constant {
     Thing(Id),
     /// Words, which are shown and mean nothing else.
     Text(Arc<String>),
+    /// What this version cannot read, as it is written: a later one may know it. It is a constant of no domain that this
+    /// version knows.
+    Unknown(Arc<String>),
 }
 
 /// What a structural parameter can be set to.
@@ -223,6 +236,8 @@ pub enum Domain {
     Things,
     /// Any words.
     Texts,
+    /// What this version does not know, as it is written: a later one may. Any constant may be one of it.
+    Unknown(Arc<String>),
 }
 
 impl Domain {
@@ -239,7 +254,8 @@ impl Domain {
             | (Self::Curves, Constant::Curve(_))
             | (Self::Media, Constant::Medium(_))
             | (Self::Things, Constant::Thing(_))
-            | (Self::Texts, Constant::Text(_)) => true,
+            | (Self::Texts, Constant::Text(_))
+            | (Self::Unknown(_), _) => true,
             _ => false,
         }
     }
@@ -258,9 +274,25 @@ impl Domain {
     pub fn takes(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Values(own), Self::Values(other)) => own.takes(other),
-            (Self::Numbers(None), Self::Numbers(_)) => true,
+            (Self::Numbers(None), Self::Numbers(_)) | (Self::Unknown(_), _) => true,
             _ => self == other,
         }
+    }
+
+    /// Whether a constant that this version does not take may be one of the domain in a later one.
+    pub(crate) fn may_admit(&self, constant: &Constant) -> bool {
+        match self {
+            Self::Values(space) => space.may_admit(constant),
+            _ => matches!(constant, Constant::Unknown(_)),
+        }
+    }
+
+    /// The same of all constants of another domain.
+    pub(crate) const fn may_take(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (_, Self::Unknown(_)) | (Self::Values(Space::Choice(_)), Self::Values(Space::Choice(_)))
+        )
     }
 }
 

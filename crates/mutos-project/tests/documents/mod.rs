@@ -132,6 +132,20 @@ pub fn comes_back(document: &Document, notices: usize) -> Written {
         again.notices,
         told(&written)
     );
+    // What stands beside the known things keeps some of them from sounding as they are meant, and more is not lost by it.
+    let (all, plain) = (document.rest(&TestKinds), document.project.rest(&TestKinds));
+    match (all, plain) {
+        (Ok(all), Ok(plain)) => {
+            assert!(plain.silent.iter().all(|id| all.silent.contains(id)));
+            assert!(all.silent.is_sorted_by(|a, b| a < b) && all.aside == plain.aside);
+        }
+        (all, plain) => assert_eq!(all.err(), plain.err()),
+    }
+    // The numbers of what has gone are still kept here, and no file tells of them any more.
+    let (mut again, beyond) = (again, &document.project.beyond);
+    let of_files = std::mem::replace(&mut again.document.project.beyond, beyond.clone());
+    let mut of_files = of_files.entries().iter();
+    assert!(of_files.all(|(id, ())| beyond.get(id).is_some()));
     if document.project.check(&TestKinds).is_ok() {
         assert!(
             is_same(&again.document.project, &document.project),
@@ -158,6 +172,8 @@ pub struct Counts {
 pub fn work(document: &mut Document, notices: usize, hand: &mut Hand<'_>) -> Counts {
     let begun = document.write().expect("memory for small files");
     let (mut history, mut counts) = (History::default(), Counts::default());
+    // Of these, what stands beside that which is known.
+    let beside = notices - files::unknowns(&document.project);
     while let Some(which) = hand.next(8) {
         let is_done = match which {
             6 => history
@@ -178,7 +194,7 @@ pub fn work(document: &mut Document, notices: usize, hand: &mut Hand<'_>) -> Cou
             let told = document.write().expect("memory for small files");
             let again = Document::read(told.manifest, told.texts).expect("a project");
             // What is not known of a thing that is gone, is gone with it.
-            assert!(again.notices.len() <= notices);
+            assert!(again.notices.len() - files::unknowns(&document.project) <= beside);
             comes_back(document, again.notices.len());
         }
     }

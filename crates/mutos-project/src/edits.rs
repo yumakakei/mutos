@@ -140,6 +140,7 @@ impl Heard {
     pub fn follow(self, document: &mut Document, history: &mut History) -> Result<Scope, Refused> {
         let Self { deed, beside, whole } = self;
         document.kept.make_room(&beside)?;
+        let beyond = document.beyond_with(beside.numbers())?;
         let project = &mut document.project;
         let scope = match deed {
             Deed::Made(step) => history.follow(project, step),
@@ -148,6 +149,7 @@ impl Heard {
         }?;
         // Nothing else is to get a number that a thing may have which this version does not know. There is one behind each.
         _ = document.pass(beside.numbers().max());
+        document.project.beyond = beyond;
         document.kept.join(beside, &whole);
         Ok(scope)
     }

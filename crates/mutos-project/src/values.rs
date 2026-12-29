@@ -425,8 +425,20 @@ impl fmt::Display for Fixed<'_> {
             Constant::Medium(digest) => Named(*digest).fmt(f),
             Constant::Thing(id) => write!(f, "#{id}"),
             Constant::Text(text) => Quoted(text).fmt(f),
+            Constant::Unknown(text) => f.write_str(first_line(text)),
         }
     }
+}
+
+/// The first line of something that this version cannot read.
+pub(crate) fn first_line(text: &str) -> &str {
+    text.split('\n').next().unwrap_or_default()
+}
+
+/// Writes the lines below the first one of something that this version cannot read, which stands so many steps in.
+pub(crate) fn other_lines(page: &mut Page, depth: usize, text: &str) -> fmt::Result {
+    let mut lines = text.split('\n').skip(1);
+    lines.try_for_each(|line| writeln!(page, "{:1$}{line}", "", 2 * depth))
 }
 
 /// What the lines below that of a constant tell of it: the rows of a list, or the points of a curve. Beside it stands what is
@@ -469,6 +481,7 @@ impl Below<'_> {
                     kept.end(page, within, format_args!("{told} point {at}"))?;
                 }
             }
+            Constant::Unknown(text) => other_lines(page, depth - 1, text)?,
             _ => {}
         }
         Ok(())

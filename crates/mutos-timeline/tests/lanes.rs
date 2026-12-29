@@ -408,7 +408,10 @@ fn each_lane_goes_by_its_own_tempo() {
     };
     own(&mut timeline, Role::Tempo, 53, GuideContent::Tempo(twice));
     let maps = timeline.check().expect("no problem");
-    let of = |lane: u64| timeline.clock(&maps, timeline.lanes.get(&id(lane)).expect("a lane"));
+    let of = |lane: u64| {
+        let lane = timeline.lanes.get(&id(lane)).expect("a lane");
+        timeline.clock(&maps, lane).expect("a tempo")
+    };
     let falls = |clock: &Clock, at, second| is_on(clock.second_of(beat(at)), second);
     // The lane of notes twice as fast from 2½ seconds on, and the others by the tempo of the whole.
     assert!(falls(of(1), 0, 2.5) && falls(of(1), 4, 3.5));
@@ -425,7 +428,7 @@ fn each_lane_goes_by_its_own_tempo() {
         Role::Tempo,
         None,
     );
-    let clock = timeline.clock(&maps, lane(&timeline));
+    let clock = timeline.clock(&maps, lane(&timeline)).expect("seconds");
     assert!(falls(clock, 7, 7.0));
     assert_eq!(real(clock.tempo_at(beat(7))), real(60.0));
     assert_eq!(clock.beat_at(Seconds(r(7, 3)).into()).nearest(), Some(Beats(r(7, 3))));
@@ -682,6 +685,100 @@ fn a_timeline_that_is_right_gives_its_maps() {
 }
 
 /// The problems of the timeline after something has been done to it.
+/// What is wrong with a lane, or with what it goes by, keeps none of the others from being heard. Nothing is heard at a time or
+/// as high as nobody has told.
+#[test]
+fn what_is_wrong_keeps_nothing_else_from_being_heard() {
+    let silent = |change: &dyn Fn(&mut Timeline)| {
+        let mut timeline = timeline();
+        change(&mut timeline);
+        let heard = timeline.rest().expect("no number twice");
+        assert_eq!(timeline.check().is_ok(), heard.aside.is_empty());
+        let silent: Vec<u64> = heard.silent.iter().map(|id| id.get()).collect();
+        (silent, heard.aside.len(), heard.maps.clocks.len())
+    };
+    assert_eq!(silent(&|_| ()), (vec![], 0, 1));
+    // A note that ends before it begins, a point that is none of the lane's values, a clip that ends before it begins.
+    let long = |t: &mut Timeline| first_note(t).length = beat(-1);
+    assert_eq!(silent(&long), (vec![1], 1, 1));
+    let point = |t: &mut Timeline| {
+        let Content::Control(control) = &mut t.lanes.get_mut(&id(2)).expect("a lane").content else {
+            panic!("a lane of a control")
+        };
+        let (value, way) = (Value::Switch(true), Way::Hold);
+        put(&mut control.points.0, beat(9), ControlPoint { value, way });
+    };
+    assert_eq!(silent(&point), (vec![2], 1, 1));
+    let clip = |t: &mut Timeline| only_clip(t).to = Seconds(r(-1, 1));
+    assert_eq!(silent(&clip), (vec![3], 1, 1));
+    // The order on the screen, the marks and what a note stands for in a row are heard nowhere, and a clip has values for a lane
+    // that has gone, or is of a later version, without being heard otherwise.
+    assert_eq!(silent(&|t| t.order.clear()), (vec![], 4, 1));
+    let row = |t: &mut Timeline| {
+        let statement = id(999);
+        first_note(t).rows = vec![Member { statement, at: 0 }];
+    };
+    assert_eq!(silent(&row), (vec![], 1, 1));
+    let gone = |t: &mut Timeline| {
+        put(&mut only_clip(t).controls, id(998), Points::default());
+    };
+    assert_eq!(silent(&gone), (vec![], 1, 1));
+    // The lanes that go by a tempo which is not there, or makes no map: all that have something at a beat. Marks have none that is
+    // heard.
+    let lost = |t: &mut Timeline| put(&mut t.goes_by, Role::Tempo, id(997));
+    let (lanes, problems, clocks) = silent(&lost);
+    assert_eq!((lanes, problems, clocks), (vec![1, 2, 3], 1, 1));
+    let still = |t: &mut Timeline| {
+        let stopped = Tempo {
+            origin: Seconds::ZERO,
+            points: vec![tempo(0.0)],
+        };
+        own(t, Role::Tempo, 53, GuideContent::Tempo(stopped));
+    };
+    assert_eq!(silent(&still), (vec![1], 1, 1));
+    // One that goes by none has no need of any.
+    let by_none = |t: &mut Timeline| {
+        lost(t);
+        put(&mut t.lanes.get_mut(&id(2)).expect("a lane").goes_by, Role::Tempo, None);
+    };
+    assert_eq!(silent(&by_none), (vec![1, 3], 1, 1));
+}
+
+/// A number tells how high a note is, whatever becomes of the tuning, and a name does not.
+#[test]
+fn a_name_is_not_heard_without_its_tuning() {
+    for (pitch, is_heard) in [(height(60.5), true), (Pitch::natural(Letter::C, 4), false)] {
+        let mut timeline = timeline();
+        put(&mut timeline.goes_by, Role::Tuning, id(997));
+        for (_, layer) in notes(&mut timeline).layers.entries_mut() {
+            for (_, note) in layer.notes.entries_mut() {
+                note.pitch = Some(pitch.clone());
+            }
+        }
+        let heard = timeline.rest().expect("no number twice");
+        assert_eq!(heard.silent, if is_heard { vec![] } else { vec![id(1)] }, "{pitch:?}");
+        let (lane, note) = (lane(&timeline), first_note(&mut timeline.clone()).clone());
+        assert_eq!(timeline.height(lane, &note).is_some(), is_heard, "{pitch:?}");
+        assert!(timeline.tuning(lane, beat(0)).is_none());
+        // It is still written.
+        assert!(timeline.spelling(lane, &note).is_some());
+    }
+    // A number that comes twice tells of nothing any more.
+    let mut timeline = timeline();
+    let marks = Content::Marks(table([(
+        id(1),
+        Mark {
+            at: beat(0),
+            length: beat(1),
+            sort: name("a"),
+            says: Constant::Thing(id(1)),
+        },
+    )]));
+    timeline.lanes.get_mut(&id(4)).expect("a lane").content = marks;
+    assert_eq!(timeline.rest().err(), timeline.check().err());
+    assert!(timeline.rest().is_err());
+}
+
 fn problems(change: impl FnOnce(&mut Timeline)) -> Vec<Problem> {
     let mut timeline = timeline();
     change(&mut timeline);

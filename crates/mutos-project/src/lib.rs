@@ -29,6 +29,7 @@ mod manifest;
 mod meta;
 mod music;
 mod reader;
+mod rest;
 mod scales;
 mod settings;
 mod values;

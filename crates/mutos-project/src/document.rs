@@ -331,6 +331,7 @@ impl Document {
         })?;
         let unknown = document.unknown().max();
         document.pass(unknown).map_err(Unread::Number)?;
+        document.project.beyond = document.beyond_with(document.unknown())?;
         let notices = reading.notices;
         Ok(Found { document, notices })
     }
@@ -422,6 +423,19 @@ impl Document {
             _ => None,
         });
         self.kept.numbers().chain(others)
+    }
+
+    /// The numbers of what the project does not know, and these.
+    pub(crate) fn beyond_with(&self, more: impl Iterator<Item = Id>) -> Result<Table<Id, ()>, TryReserveError> {
+        let mut all = Vec::new();
+        let beyond = self.project.beyond.entries().iter().map(|(id, ())| *id);
+        for id in beyond.chain(more) {
+            push(&mut all, (id, ()))?;
+        }
+        all.sort_unstable();
+        all.dedup();
+        // They are all different now, and in order.
+        Ok(Table::of(all).unwrap_or_default())
     }
 
     /// The next number that is given is none of these.

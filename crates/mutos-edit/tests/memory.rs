@@ -95,6 +95,16 @@ fn steps_are_made_and_undone_with_any_memory() {
             let scope = history.redo(&mut project).expect("a step");
             after(&undone, project, Ok(scope))
         });
+        // What can be computed is told, where something is wrong as well.
+        let mut wrong = begun(1).0;
+        with_all(|| _ = wrong.timeline.lanes.remove(&Id::FIRST));
+        for project in [&last, &wrong] {
+            whatever_is_refused(&what, || match project.rest(&Rich) {
+                Err(Refused::Memory) => None,
+                Err(refused) => Some(with_all(|| format!("{refused:?}"))),
+                Ok(rest) => Some(with_all(|| format!("{:?} {:?}", rest.silent, rest.aside))),
+            });
+        }
         // Nor where there is no memory at all.
         let (mut project, mut history) = begun(1);
         let undone = with_none(|| history.undo(&mut project)).expect("a step");

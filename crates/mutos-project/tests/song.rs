@@ -13,8 +13,8 @@ use std::fmt::Write as _;
 
 use mutos_edit::Moment;
 use mutos_graph::{
-    Constant, Constants, Domain, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output, Parameter, Real, Slot,
-    Space, Table, Takes, Unit, Value,
+    Constant, Constants, Domain, Entrance, Id, Input, Interface, Kind, Kinds, Layout, Name, Node, Output, Parameter,
+    Real, Setting, Slot, Space, Table, Takes, Unit, Value,
 };
 use mutos_hash::sha512;
 use mutos_project::{
@@ -562,6 +562,113 @@ fn a_comment_stands_still_before_the_first_definition() {
     }
 }
 
+/// What a node is set to where this version cannot read it.
+fn unknown(node: &Node, slot: &str) -> Option<String> {
+    match node.settings.get(&name(slot).into()) {
+        Some(Setting::Constant(Constant::Unknown(text))) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// What this version cannot read is no less there: a node is set to something that it does not know, and a definition has a port
+/// of which it does not know what goes through. All that stands further in belongs to that, whatever its kind.
+#[test]
+fn what_cannot_be_read_is_there_as_it_is_told() {
+    let file = "mutos graph 1\n\n\
+                node #1 filter\n\
+                \x20 set gain ratio 5  4 x-a=1\n\
+                \x20 set shape table:2 !later=1\n\
+                \x20     cells 1 2\n\
+                \x20   // what follows is no parameter of the node\n\
+                \x20   set gain 1.0\n\
+                \x20 !set taps @what?\n\
+                \n\
+                definition #2\n\
+                \x20 input a scene objects=5\n\
+                \x20   node #9 gain\n\
+                \x20 input b level\n\
+                \x20 input c\n\
+                \x20 !output a scene\n\
+                \x20 output b audio stereo 7\n\
+                \x20 parameter a tables !default=5\n\
+                \x20 parameter b linear default=what?\n";
+    let Read { file: read, notices } = GraphFile::read(file).expect("a graph");
+    assert_eq!(read.write().as_deref(), Ok(file));
+    let told: Vec<(usize, bool, bool)> = notices
+        .iter()
+        .map(|notice| (notice.line, notice.why.is_some(), notice.is_vital))
+        .collect();
+    let of_lines = [4, 5, 5, 9, 12, 14, 15, 16, 17, 18, 19];
+    assert_eq!(told.iter().map(|(line, ..)| *line).collect::<Vec<_>>(), of_lines);
+    // Those that are marked, and those with such an attribute.
+    let vital = told.iter().filter(|(.., is_vital)| *is_vital).map(|(line, ..)| *line);
+    assert_eq!(vital.collect::<Vec<_>>(), [5, 9, 16, 18]);
+    let node = read.graph.network.nodes.get(&id(1)).expect("a node");
+    for (slot, text) in [
+        ("gain", "ratio 5  4"),
+        (
+            "shape",
+            "table:2\n    cells 1 2\n  // what follows is no parameter of the node\n  set gain 1.0",
+        ),
+        ("taps", "@what?"),
+    ] {
+        assert_eq!(unknown(node, slot).as_deref(), Some(text), "{slot}");
+    }
+    let definition = read.graph.definitions.get(&id(2)).expect("a definition");
+    let inputs = definition.inputs.entries().iter().map(|(_, input)| match input {
+        Entrance::Unknown(text) => text.as_str(),
+        other => panic!("{other:?}"),
+    });
+    assert!(inputs.eq(["scene objects=5\n  node #9 gain", "level", ""]));
+    let outputs = definition.outputs.entries().iter().map(|(_, output)| match output {
+        Output::Unknown(text) => text.as_str(),
+        other => panic!("{other:?}"),
+    });
+    assert!(outputs.eq(["scene", "audio stereo 7"]));
+    let parameters = definition
+        .parameters
+        .entries()
+        .iter()
+        .map(|(_, own)| match &own.domain {
+            Domain::Unknown(text) => text.as_str(),
+            other => panic!("{other:?}"),
+        });
+    assert!(parameters.eq(["tables !default=5", "linear default=what?"]));
+    // Once it is told otherwise, nothing is left of it but for what stands beside it.
+    let mut changed = read;
+    let node = changed.graph.network.nodes.get_mut(&id(1)).expect("a node");
+    let one = || Setting::Constant(Constant::Value(Value::Whole(1)));
+    for slot in ["gain", "shape", "taps"] {
+        node.settings.insert(name(slot).into(), one()).expect("memory");
+    }
+    let written = changed.write().expect("memory");
+    let expected = "node #1 filter\n  set gain 1 x-a=1\n  set shape 1 !later=1\n  !set taps 1\n\n";
+    assert!(written.contains(expected), "{written}");
+    // A row of a list may be marked, and one that cannot be read may stand no further in than the list.
+    let file = "mutos settings 1\n\nset taps numbers:1\n  numbers 0.5\n  !numbers 1.0 later=1\n";
+    assert_eq!(
+        SettingsFile::read(file).map(|read| read.file.write()),
+        Ok(Ok(file.to_owned()))
+    );
+    let file = "mutos settings 1\n\nset taps numbers:1\nnumbers 0.5\nnumbers half\n//numbers 1\nnumbers 2.0\n";
+    let expected = "mutos settings 1\n\nset taps numbers:1\n numbers 0.5\n numbers half\n //numbers 1\n numbers 2.0\n";
+    for file in [file, expected] {
+        assert_eq!(
+            SettingsFile::read(file).map(|read| read.file.write()),
+            Ok(Ok(expected.to_owned()))
+        );
+    }
+    // The same of a setting of the project, and of what a mark says.
+    for file in [
+        "mutos settings 1\n\nset rate 1:2\nset shape curve:\n  point 0.0 what\n",
+        "mutos lane 1\n\nlane #1 marks\nmark #2 0 1 picture 5:5\n  what 1\n",
+    ] {
+        let written = SettingsFile::read(file).map(|read| read.file.write());
+        let written = written.or_else(|_| LaneFile::read(file).map(|read| read.file.write()));
+        assert_eq!(written, Ok(Ok(file.to_owned())));
+    }
+}
+
 #[test]
 fn a_line_that_cannot_be_read_is_kept_where_its_kind_belongs() {
     // A note of a later version, whose pitch this one cannot read, with its own controls. It takes no other note with it.
@@ -599,7 +706,8 @@ fn a_line_that_cannot_be_read_is_kept_where_its_kind_belongs() {
     let read = GraphFile::read(file).expect("a graph");
     assert_eq!(read.file.write().as_deref(), Ok(file));
     let node = read.file.graph.network.nodes.get(&id(1)).expect("a node");
-    assert_eq!(node.settings.len(), 1);
+    let taps = "numbers:2\n  numbers 0.0 0.5\n  numbers 1.0 half\n  numbers 2.0 0.5";
+    assert_eq!(unknown(node, "taps").as_deref(), Some(taps));
     let (line, why, is_vital) = (5, Some(Fault::Number), false);
     assert_eq!(read.notices, [Notice { line, why, is_vital }]);
     // Two short rows do not make a whole one.
@@ -673,10 +781,10 @@ fn what_is_vital_and_what_is_a_users_is_told_apart() {
         .map(|notice| (notice.line, notice.is_vital))
         .collect();
     assert_eq!(vital, [(5, true), (7, true)]);
-    // A later version may mark something so that this one knows: it is that.
+    // A later version may mark something so that this one knows: it is that. The mark of a line stays, for others.
     let known_here = "mutos lane 1\n!lane #1 notes\n!layer #2\nnote #3 0 1 C4 !velocity=1.0\n";
     let lane = known(LaneFile::read(known_here));
-    let expected = "mutos lane 1\n\nlane #1 notes\nlayer #2\n  note #3 0 1 C4 velocity=1.0\n";
+    let expected = "mutos lane 1\n\n!lane #1 notes\n!layer #2\n  note #3 0 1 C4 velocity=1.0\n";
     assert_eq!(lane.write().as_deref(), Ok(expected));
 }
 
@@ -891,7 +999,12 @@ fn parameters_of_all_sorts_come_back() {
             (read.file.write().as_deref(), read.notices.len()),
             (Ok(file.as_str()), 1)
         );
-        assert!(read.file.graph.definitions.entries()[0].1.inputs.is_empty());
+        let inputs = read.file.graph.definitions.entries()[0].1.inputs.entries();
+        let told = format!("{sort} default=1.0");
+        assert!(
+            matches!(inputs, [(_, Entrance::Unknown(text))] if **text == told),
+            "{inputs:?}"
+        );
     }
     // Settings can be lists too.
     let file = "mutos settings 1\n\nset taps numbers:2\n  numbers 0.0 1.0\n  numbers 0.5 0.25\n";

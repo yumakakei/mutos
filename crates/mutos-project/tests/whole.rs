@@ -61,12 +61,12 @@ fn whatever_is_done_comes_back_from_the_files() {
     let mut counts = documents::Counts::default();
     for round in 0..240 {
         let bytes = bytes(&mut state, 60);
-        let mut document = documents::begun();
+        let (mut document, mut notices) = (documents::begun(), 0);
         if round % 2 == 0 {
             let (manifest, texts) = song().sealed().expect("a manifest");
-            document = documents::read(manifest, &texts).expect("a project").0;
+            (document, notices) = documents::read(manifest, &texts).expect("a project");
         }
-        let more = documents::work(&mut document, usize::MAX, &mut Hand::new(&bytes));
+        let more = documents::work(&mut document, notices, &mut Hand::new(&bytes));
         counts.made += more.made;
         counts.refused += more.refused;
         counts.undone += more.undone;
@@ -110,7 +110,7 @@ fn what_a_later_version_puts_in_stays_whatever_is_done() {
                 assert!(own.contains(&piece), "{piece} is lost of {path}:\n{own}");
             }
         }
-        _ = documents::work(&mut document, usize::MAX, &mut Hand::new(&bytes(&mut state, 30)));
+        _ = documents::work(&mut document, notices, &mut Hand::new(&bytes(&mut state, 30)));
     }
 }
 
@@ -301,7 +301,11 @@ fn a_project_goes_into_a_folder_and_comes_back() {
         let now = written(document);
         assert_eq!(digest(&now.manifest, lane).is_some(), has_lane);
         assert_eq!(save(&mut disk, Last::Manifest(&last), &now, &[], &[]), Ok(Saved::Whole));
-        let (again, opened) = in_folder(&disk);
+        let (mut again, opened) = in_folder(&disk);
+        // What is told of the lane is unknown there, and once nothing tells of it, no one knows its number any more.
+        let beyond = document.project.beyond.clone();
+        assert_eq!(again.project.beyond.len(), usize::from(has_lane));
+        again.project.beyond = beyond;
         assert_eq!(
             (&again.project, opened.missing.len()),
             (&document.project, usize::from(has_lane))

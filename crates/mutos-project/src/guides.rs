@@ -198,7 +198,7 @@ impl Place {
                 let word = if is_none { None } else { words.try_next()? };
                 if word.is_none() && !is_none {
                     let (parts, unknown) = (Parts::Groups(Vec::new()), rest(words)?);
-                    self.filling = Some(Filling::new(beat, at, parts, unknown)?);
+                    self.filling = Some(Filling::new(beat, at, ("", parts), unknown)?);
                     return Ok(());
                 }
                 let metre = word.map(metre).transpose()?;

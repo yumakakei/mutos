@@ -130,6 +130,7 @@ impl<'a> Plain<'a> {
                 let own = self.own(path).and_then(|own| own.parameters.get(name));
                 own.is_some_and(|parameter| match (&parameter.domain, domain) {
                     (Domain::Values(given), Domain::Values(taken)) => is_among(given, taken),
+                    (_, Domain::Unknown(_)) => true,
                     (given, taken) => given == taken,
                 })
             }
@@ -270,9 +271,10 @@ impl<'a> Plain<'a> {
     fn told(&self, port: &Port) -> Result<Option<Told>, String> {
         let exact = |layout: &Option<Layout>| layout.clone().map(|layout| vec![layout]);
         let of_output = |output: &Output| match output {
-            Output::Audio(layout) => (Type::Audio, exact(layout)),
-            Output::Notes => (Type::Notes, None),
-            Output::Control(space) => (Type::Control(space.clone()), None),
+            Output::Audio(layout) => Ok(Some((Type::Audio, exact(layout)))),
+            Output::Notes => Ok(Some((Type::Notes, None))),
+            Output::Control(space) => Ok(Some((Type::Control(space.clone()), None))),
+            Output::Unknown(what) => Err(format!("{port:?} gives {what}")),
         };
         let missing = || format!("there is no {port:?}");
         match port {
@@ -284,13 +286,14 @@ impl<'a> Plain<'a> {
                 Entrance::Audio(layout) => Ok(Some((Type::Audio, exact(layout)))),
                 Entrance::Notes => Ok(Some((Type::Notes, None))),
                 Entrance::Control { space, .. } => Ok(Some((Type::Control(space.clone()), None))),
+                Entrance::Unknown(what) => Err(format!("{port:?} takes {what}")),
             },
             Port::Exit(path, name) => {
                 let output = self
                     .own(path)
                     .and_then(|own| own.outputs.get(name))
                     .ok_or_else(missing)?;
-                Ok(Some(of_output(output)))
+                of_output(output)
             }
             Port::Into(path, id, slot) | Port::OutOf(path, id, slot) => {
                 let node = self.network(path).nodes.get(id).ok_or_else(missing)?;
@@ -298,7 +301,7 @@ impl<'a> Plain<'a> {
                     return Ok(None);
                 };
                 if matches!(port, Port::OutOf(..)) {
-                    return Ok(Some(of_output(interface.outputs.get(slot).ok_or_else(missing)?)));
+                    return of_output(interface.outputs.get(slot).ok_or_else(missing)?);
                 }
                 Ok(Some(match interface.inputs.get(slot).ok_or_else(missing)? {
                     Input::Audio(Takes::OneOf(layouts)) => (Type::Audio, Some(layouts.clone())),
